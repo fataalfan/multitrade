@@ -1,9 +1,13 @@
-"""Shared Gemini Interactions API client wrapper using the official google-genai SDK."""
+"""Shared multi-provider AI client (Google GenAI Interactions API + Sumopod/OpenAI-compatible)."""
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from typing import Any, Optional, Type, TypeVar
+
+import requests
 from google import genai
 from pydantic import BaseModel
 
@@ -11,24 +15,77 @@ logger = logging.getLogger("xauusd_bot.gemini")
 
 T = TypeVar("T", bound=BaseModel)
 
+SUMOPOD_BASE_URL = "https://ai.sumopod.com/v1"
+GOOGLE_DEFAULT_MODELS = [
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+]
+
+
+def resolve_provider_and_base_url(
+    api_key: str,
+    provider: str = "auto",
+    base_url: str = "",
+) -> tuple[str, str]:
+    """Resolve effective provider ('google' or 'sumopod'/'openai') and optional OpenAI base URL."""
+    prov = (provider or "auto").strip().lower()
+    url = (base_url or "").strip().rstrip("/")
+    key = (api_key or "").strip()
+
+    if prov == "google":
+        return "google", ""
+    if prov == "sumopod":
+        return "sumopod", url or SUMOPOD_BASE_URL
+    if prov in {"openai", "custom", "openai_compat"}:
+        return "openai", url or SUMOPOD_BASE_URL
+
+    # Auto mode: explicit base_url -> openai-compat; sk-* key -> Sumopod; otherwise Google Gemini
+    if url:
+        return ("sumopod" if "sumopod" in url.lower() else "openai"), url
+    if key.startswith("sk-"):
+        return "sumopod", SUMOPOD_BASE_URL
+    return "google", ""
+
+
+def _strip_json_fences(raw_text: str) -> str:
+    txt = (raw_text or "").strip()
+    m = re.match(r"^```(?:json)?\s*\n?(.*?)\n?```$", txt, flags=re.DOTALL | re.IGNORECASE)
+    if m:
+        return m.group(1).strip()
+    return txt
+
 
 class GeminiStructuredClient:
-    """Calls Gemini models via Interactions API with fast retry & automatic fallback."""
+    """Calls Google Gemini or OpenAI-compatible gateways (e.g., Sumopod) with structured JSON & fallback."""
 
     def __init__(
         self,
         api_key: str,
         fallback_model: str = "gemini-3.5-flash-lite",
         client: Optional[Any] = None,
+        provider: str = "auto",
+        base_url: str = "",
     ) -> None:
-        if client is None and (not api_key or api_key == "your_gemini_api_key_here"):
-            raise ValueError("GEMINI_API_KEY belum dikonfigurasi di .env atau environment.")
+        clean_key = (api_key or "").strip()
+        if client is None and (not clean_key or clean_key == "your_gemini_api_key_here"):
+            raise ValueError("API Key AI (GEMINI_API_KEY) belum dikonfigurasi di .env atau Web Dashboard.")
+        self.api_key = clean_key
         self.fallback_model = fallback_model
-        self._client = client or genai.Client(
-            api_key=api_key,
-            http_options={"timeout": 25000},
+        self.provider, self.base_url = resolve_provider_and_base_url(
+            clean_key, provider=provider, base_url=base_url
         )
-        if client is None:
+        self.is_openai_compat = bool(self.base_url) and client is None
+        self._client = None
+
+        if client is not None:
+            self._client = client
+        elif not self.is_openai_compat:
+            self._client = genai.Client(
+                api_key=clean_key,
+                http_options={"timeout": 25000},
+            )
             self._configure_fast_retry()
 
     def _configure_fast_retry(self) -> None:
@@ -63,6 +120,99 @@ class GeminiStructuredClient:
             )
         )
 
+    @staticmethod
+    def list_available_models(
+        api_key: str,
+        provider: str = "auto",
+        base_url: str = "",
+    ) -> dict[str, Any]:
+        """Fetch live models list from Sumopod/OpenAI-compatible endpoint or Google Gemini."""
+        prov, url = resolve_provider_and_base_url(api_key, provider=provider, base_url=base_url)
+        clean_key = (api_key or "").strip()
+        if url:
+            if not clean_key:
+                raise ValueError("API Key wajib diisi untuk memuat daftar model.")
+            resp = requests.get(
+                f"{url}/models",
+                headers={"Authorization": f"Bearer {clean_key}"},
+                timeout=15,
+            )
+            if not resp.ok:
+                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+            payload = resp.json()
+            rows = payload.get("data") if isinstance(payload, dict) else payload
+            models = sorted(
+                {
+                    str(item.get("id") or item.get("name") or "").strip()
+                    for item in (rows or [])
+                    if isinstance(item, dict) and (item.get("id") or item.get("name"))
+                }
+            )
+            return {"provider": prov, "base_url": url, "models": models}
+
+        models_out: list[str] = list(GOOGLE_DEFAULT_MODELS)
+        if clean_key and clean_key != "your_gemini_api_key_here":
+            try:
+                cli = genai.Client(api_key=clean_key, http_options={"timeout": 12000})
+                fetched = []
+                for m in cli.models.list():
+                    name = str(getattr(m, "name", "") or "").replace("models/", "").strip()
+                    if name and "gemini" in name.lower():
+                        fetched.append(name)
+                if fetched:
+                    models_out = sorted(set(models_out + fetched))
+            except Exception:
+                pass
+        return {"provider": "google", "base_url": "", "models": models_out}
+
+    def _openai_chat(
+        self,
+        *,
+        model: str,
+        system_instruction: str,
+        prompt: str,
+        temperature: float,
+        json_mode: bool = False,
+    ) -> str:
+        url = f"{self.base_url}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_instruction},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": temperature,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+
+        resp = requests.post(url, headers=headers, json=payload, timeout=30)
+        # Some models on OpenAI-compatible proxies reject response_format=json_object -> retry cleanly without it
+        if json_mode and resp.status_code == 400 and "response_format" in resp.text.lower():
+            payload.pop("response_format", None)
+            resp = requests.post(url, headers=headers, json=payload, timeout=30)
+
+        if not resp.ok:
+            raise RuntimeError(f"Error code: {resp.status_code} ({self.provider}) - {resp.text[:400]}")
+
+        data = resp.json()
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError(f"Model '{model}' ({self.provider}) mengembalikan choices kosong.")
+        msg = choices[0].get("message") or {}
+        content = msg.get("content")
+        if isinstance(content, list):
+            content = "".join(
+                str(part.get("text") or "") for part in content if isinstance(part, dict)
+            )
+        if not content:
+            raise RuntimeError(f"Model '{model}' ({self.provider}) mengembalikan content kosong.")
+        return str(content).strip()
+
     def _call_once(
         self,
         *,
@@ -73,6 +223,22 @@ class GeminiStructuredClient:
         tools: Optional[list[dict[str, Any]]],
         temperature: float,
     ) -> T:
+        if self.is_openai_compat:
+            schema_json = json.dumps(schema_model.model_json_schema(), ensure_ascii=False)
+            strict_sys = (
+                f"{system_instruction}\n\n"
+                "CRITICAL: Respond ONLY with valid raw JSON (no markdown fences) matching this JSON Schema:\n"
+                f"{schema_json}"
+            )
+            raw_json = self._openai_chat(
+                model=model,
+                system_instruction=strict_sys,
+                prompt=prompt,
+                temperature=temperature,
+                json_mode=True,
+            )
+            return schema_model.model_validate_json(_strip_json_fences(raw_json))
+
         kwargs: dict[str, Any] = {
             "model": model,
             "system_instruction": system_instruction,
@@ -104,7 +270,7 @@ class GeminiStructuredClient:
         tools: Optional[list[dict[str, Any]]] = None,
         temperature: float = 0.2,
     ) -> T:
-        """Create a Gemini interaction enforcing structured JSON output with model fallback."""
+        """Create a model interaction enforcing structured JSON output with automatic fallback."""
         try:
             return self._call_once(
                 model=model,
@@ -144,9 +310,17 @@ class GeminiStructuredClient:
         prompt: str,
         temperature: float = 0.3,
     ) -> str:
-        """Create a free-form text Gemini interaction with automatic fallback."""
+        """Create a free-form text AI interaction with automatic fallback."""
 
         def _call(target_model: str) -> str:
+            if self.is_openai_compat:
+                return self._openai_chat(
+                    model=target_model,
+                    system_instruction=system_instruction,
+                    prompt=prompt,
+                    temperature=temperature,
+                    json_mode=False,
+                )
             interaction = self._client.interactions.create(
                 model=target_model,
                 system_instruction=system_instruction,

@@ -11,7 +11,7 @@ from agents.meta_brain_agent import MetaBrainAgent
 from agents.news_agent import NewsResearchAgent
 from agents.pnl_agent import PnLAuditorAgent
 from agents.risk_agent import MoneyManagementAgent
-from config import Settings, apply_account_profile
+from config import Settings, apply_account_profile, apply_llm_profile
 from gemini_client import GeminiStructuredClient
 from models import ExecutionResult, NewsAssessment, PnLSnapshot, RiskDecision, TradeSignal
 from mt5_bridge import MT5Bridge
@@ -29,19 +29,30 @@ class TradingOrchestrator:
         self.storage = BotStorage(settings.db_path)
         self.storage.ensure_default_mt5_account(settings)
         self._account_epoch = self.storage.get_mt5_account_epoch()
+        self._llm_epoch = self.storage.get_llm_epoch()
         resolved = apply_account_profile(settings, self.storage.get_active_mt5_account())
+        resolved = apply_llm_profile(resolved, self.storage.get_llm_settings())
         self.settings = resolved
         self.mt5 = MT5Bridge(resolved)
         self.risk_agent = MoneyManagementAgent(resolved)
         self.pnl_agent = PnLAuditorAgent(self.mt5, self.storage)
         self._gemini: Optional[GeminiStructuredClient] = None
 
+    def _sync_llm_settings(self) -> None:
+        llm_epoch = self.storage.get_llm_epoch()
+        if llm_epoch != self._llm_epoch:
+            self.settings = apply_llm_profile(self.settings, self.storage.get_llm_settings())
+            self._llm_epoch = llm_epoch
+            self._gemini = None
+
     def sync_active_account(self, reconnect: bool = True) -> bool:
-        """Reload active saved MT5 account if switched from Web Dashboard."""
+        """Reload active saved MT5 account or AI model settings if switched from Web Dashboard."""
+        self._sync_llm_settings()
         epoch = self.storage.get_mt5_account_epoch()
         if epoch == self._account_epoch:
             return False
         resolved = apply_account_profile(self.base_settings, self.storage.get_active_mt5_account())
+        resolved = apply_llm_profile(resolved, self.storage.get_llm_settings())
         was_connected = self.mt5._connected
         if was_connected:
             self.mt5.shutdown()
@@ -62,10 +73,13 @@ class TradingOrchestrator:
         return True
 
     def _get_gemini(self) -> GeminiStructuredClient:
+        self._sync_llm_settings()
         if self._gemini is None:
             self._gemini = GeminiStructuredClient(
                 self.settings.gemini_api_key,
                 fallback_model=self.settings.gemini_fallback_model,
+                provider=self.settings.llm_provider,
+                base_url=self.settings.llm_base_url,
             )
         return self._gemini
 
@@ -304,6 +318,7 @@ class TradingOrchestrator:
 
     def run_self_learning(self, auto_apply: bool = True) -> dict[str, object]:
         """Run Development Agent autonomous trade audit & skill adaptation."""
+        self._sync_llm_settings()
         gemini = None
         if self.settings.gemini_api_key and self.settings.gemini_api_key != "your_gemini_api_key_here":
             try:

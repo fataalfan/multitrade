@@ -1376,3 +1376,89 @@ class BotStorage:
                 raise ValueError("Akun yang sedang aktif tidak boleh dihapus. Switch ke akun lain dulu.")
             cur = conn.execute("DELETE FROM mt5_accounts WHERE account_id = ?", (account_id,))
         return int(cur.rowcount or 0) > 0
+
+    def get_llm_epoch(self) -> str:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'llm_settings_epoch'"
+            ).fetchone()
+        return str(row["value"]) if row is not None else "0"
+
+    def get_llm_settings(self) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'llm_settings'"
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            data = json.loads(str(row["value"]))
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def mask_api_key(key: str) -> str:
+        clean = (key or "").strip()
+        if not clean or clean == "your_gemini_api_key_here":
+            return ""
+        if len(clean) <= 8:
+            return "••••" + clean[-2:]
+        return f"{clean[:4]}••••{clean[-4:]}"
+
+    def save_llm_settings(
+        self,
+        *,
+        provider: str,
+        base_url: str,
+        api_key: str,
+        analyst_model: str,
+        news_model: str,
+        brain_model: str,
+        fallback_model: str,
+    ) -> dict[str, Any]:
+        with self._connect() as conn:
+            existing_row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'llm_settings'"
+            ).fetchone()
+            existing: dict[str, Any] = {}
+            if existing_row is not None:
+                try:
+                    existing = json.loads(str(existing_row["value"])) or {}
+                except Exception:
+                    existing = {}
+
+            final_key = api_key.strip() if api_key.strip() else str(existing.get("api_key") or "").strip()
+            payload = {
+                "provider": (provider or "auto").strip().lower(),
+                "base_url": (base_url or "").strip(),
+                "api_key": final_key,
+                "analyst_model": analyst_model.strip(),
+                "news_model": news_model.strip(),
+                "brain_model": brain_model.strip(),
+                "fallback_model": fallback_model.strip(),
+                "updated_at_utc": datetime.now(timezone.utc).isoformat(),
+            }
+            cur_epoch_row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'llm_settings_epoch'"
+            ).fetchone()
+            next_epoch = (
+                str(int(cur_epoch_row["value"]) + 1)
+                if cur_epoch_row is not None and str(cur_epoch_row["value"]).isdigit()
+                else "1"
+            )
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES ('llm_settings', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (json.dumps(payload),),
+            )
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES ('llm_settings_epoch', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (next_epoch,),
+            )
+        return payload

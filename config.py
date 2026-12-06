@@ -59,7 +59,9 @@ class Settings:
     proposals_dir: Path = BASE_DIR / "skills" / "proposals"
     backups_dir: Path = BASE_DIR / "skills" / "backups"
 
-    # Gemini
+    # Gemini / Multi-Provider AI
+    llm_provider: str = os.getenv("LLM_PROVIDER", "auto").strip().lower()
+    llm_base_url: str = os.getenv("LLM_BASE_URL", "").strip()
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
     gemini_analyst_model: str = os.getenv("GEMINI_ANALYST_MODEL", "gemini-4-hydrogen")
     gemini_news_model: str = os.getenv("GEMINI_NEWS_MODEL", "gemini-4-hydrogen")
@@ -163,4 +165,27 @@ def apply_account_profile(settings: Settings, profile: dict[str, Any] | None) ->
         mt5_server=str(profile["server"]),
         mt5_symbol=str(profile.get("symbol") or settings.mt5_symbol or "XAUUSD"),
         demo_only=effective_demo_only,
+    )
+
+
+def apply_llm_profile(settings: Settings, profile: dict[str, Any] | None) -> Settings:
+    """Return a Settings copy overridden by saved web AI provider/model settings."""
+    if not profile:
+        return settings
+    api_key = str(profile.get("api_key") or "").strip() or settings.gemini_api_key
+    provider = str(profile.get("provider") or settings.llm_provider or "auto").strip().lower()
+    base_url = str(profile.get("base_url") if profile.get("base_url") is not None else settings.llm_base_url).strip()
+    analyst_model = str(profile.get("analyst_model") or settings.gemini_analyst_model).strip()
+    news_model = str(profile.get("news_model") or settings.gemini_news_model).strip()
+    brain_model = str(profile.get("brain_model") or settings.gemini_brain_model).strip()
+    fallback_model = str(profile.get("fallback_model") or settings.gemini_fallback_model).strip()
+    return replace(
+        settings,
+        llm_provider=provider,
+        llm_base_url=base_url,
+        gemini_api_key=api_key,
+        gemini_analyst_model=analyst_model,
+        gemini_news_model=news_model,
+        gemini_brain_model=brain_model,
+        gemini_fallback_model=fallback_model,
     )

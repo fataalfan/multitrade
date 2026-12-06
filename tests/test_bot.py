@@ -1234,6 +1234,150 @@ class TestFallbackAndNewsFeed(unittest.TestCase):
         self.assertEqual(calls, ["gemini-4-hydrogen", "gemini-3.5-flash-lite"])
         self.assertEqual(out.sources_summary, "Fallback worked")
 
+    def test_sumopod_gateway_auto_detection_models_and_web_switcher(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import gemini_client
+        from orchestrator import TradingOrchestrator
+
+        # sk-* automatically routes to Sumopod OpenAI-compatible gateway; AIza* routes to Google
+        prov_sumo, url_sumo = gemini_client.resolve_provider_and_base_url("sk-sumopod-123456")
+        self.assertEqual(prov_sumo, "sumopod")
+        self.assertEqual(url_sumo, "https://ai.sumopod.com/v1")
+
+        prov_goog, url_goog = gemini_client.resolve_provider_and_base_url("AIzaSyFakeKey")
+        self.assertEqual(prov_goog, "google")
+        self.assertEqual(url_goog, "")
+
+        posted_models: list[str] = []
+
+        class _MockResp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self.ok = 200 <= status_code < 300
+                self._payload = payload
+                self.text = str(payload)
+
+            def json(self) -> dict:
+                return self._payload
+
+        def _fake_get(url: str, headers=None, timeout=15):
+            self.assertEqual(url, "https://ai.sumopod.com/v1/models")
+            self.assertEqual(headers["Authorization"], "Bearer sk-sumopod-9999")
+            return _MockResp(
+                200,
+                {
+                    "data": [
+                        {"id": "gpt-4o-mini"},
+                        {"id": "gemini-2.5-flash"},
+                        {"id": "deepseek-chat"},
+                    ]
+                },
+            )
+
+        def _fake_post(url: str, headers=None, json=None, timeout=30):
+            self.assertEqual(url, "https://ai.sumopod.com/v1/chat/completions")
+            posted_models.append(json["model"])
+            if json["model"] == "overloaded-model":
+                return _MockResp(429, {"error": "Too Many Requests"})
+            user_prompt = json["messages"][-1]["content"]
+            if "Reply with OK" in user_prompt:
+                return _MockResp(200, {"choices": [{"message": {"content": "OK"}}]})
+            payload = NewsAssessment(
+                timestamp_utc="2026-12-07T00:00:00+00:00",
+                risk_level="LOW",
+                macro_bias="BULLISH",
+                block_new_trades=False,
+                upcoming_events=[],
+                sources_summary="Sumopod gateway ok",
+            ).model_dump_json()
+            return _MockResp(
+                200,
+                {"choices": [{"message": {"content": f"```json\n{payload}\n```"}}]},
+            )
+
+        with patch.object(gemini_client.requests, "get", side_effect=_fake_get), patch.object(
+            gemini_client.requests, "post", side_effect=_fake_post
+        ):
+            cli = GeminiStructuredClient(
+                api_key="sk-sumopod-9999",
+                fallback_model="gpt-4o-mini",
+            )
+            self.assertTrue(cli.is_openai_compat)
+            out = cli.generate_structured(
+                model="overloaded-model",
+                system_instruction="sys",
+                prompt="Evaluate Gold",
+                schema_model=NewsAssessment,
+            )
+            self.assertEqual(posted_models, ["overloaded-model", "gpt-4o-mini"])
+            self.assertEqual(out.sources_summary, "Sumopod gateway ok")
+
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                web_dir = Path(__file__).resolve().parent.parent / "web"
+                settings = Settings(
+                    base_dir=root,
+                    data_dir=root / "data",
+                    db_path=root / "data" / "llm.db",
+                    skills_dir=root / "skills",
+                    active_skill_path=root / "skills" / "xauusd_h1_m5_m1_active.md",
+                    proposals_dir=root / "skills" / "proposals",
+                    backups_dir=root / "skills" / "backups",
+                    web_dir=web_dir,
+                )
+                settings.ensure_dirs()
+                settings.active_skill_path.write_text("# Active Skill\n", encoding="utf-8")
+
+                class _OfflineBridge:
+                    def __init__(self, _cfg) -> None:
+                        pass
+
+                    def connect(self) -> None:
+                        raise RuntimeError("MT5 offline")
+
+                    def shutdown(self) -> None:
+                        pass
+
+                orch = TradingOrchestrator(settings)
+                client = TestClient(create_app(settings, bridge_factory=_OfflineBridge))
+
+                models_res = client.post(
+                    "/api/llm/models",
+                    json={"provider": "sumopod", "base_url": "", "api_key": "sk-sumopod-9999"},
+                )
+                self.assertEqual(models_res.status_code, 200, models_res.text)
+                self.assertEqual(
+                    models_res.json()["models"],
+                    ["deepseek-chat", "gemini-2.5-flash", "gpt-4o-mini"],
+                )
+
+                save_res = client.put(
+                    "/api/llm/settings",
+                    json={
+                        "provider": "sumopod",
+                        "base_url": "https://ai.sumopod.com/v1",
+                        "api_key": "sk-sumopod-9999",
+                        "news_model": "gemini-2.5-flash",
+                        "analyst_model": "deepseek-chat",
+                        "brain_model": "gpt-4o-mini",
+                        "fallback_model": "gpt-4o-mini",
+                        "test_connection": True,
+                    },
+                )
+                self.assertEqual(save_res.status_code, 200, save_res.text)
+                self.assertEqual(save_res.json()["test_reply"], "OK")
+                llm_sanitized = save_res.json()["llm"]
+                self.assertEqual(llm_sanitized["resolved_provider"], "sumopod")
+                self.assertEqual(llm_sanitized["news_model"], "gemini-2.5-flash")
+                self.assertNotIn("sk-sumopod-9999", str(llm_sanitized))
+
+                # Orchestrator hot-syncs new Sumopod key & models automatically
+                orch._sync_llm_settings()
+                self.assertEqual(orch.settings.gemini_news_model, "gemini-2.5-flash")
+                self.assertEqual(orch.settings.gemini_analyst_model, "deepseek-chat")
+                self.assertEqual(orch.settings.llm_provider, "sumopod")
+
     def test_filter_usd_events_and_parse_rss(self) -> None:
         now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
         events = [
