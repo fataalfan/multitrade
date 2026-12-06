@@ -219,6 +219,91 @@ Skill ini TIDAK mencari entry. Ia hanya mengelola posisi yang sudah terbuka dan 
 - Skill ini tidak memengaruhi backtest atau seleksi sinyal entry.
 """,
     },
+    {
+        "id": "chart_patterns",
+        "name": "Chart Patterns (Reversal, Continuation & Bilateral)",
+        "description": "Deteksi pola grafik XAUUSD: Head & Shoulders, Double/Triple Top-Bottom, Wedge, Flag/Pennant, Cup & Handle, Rectangle, Triangle & Megaphone.",
+        "enabled": True,
+        "use_in_aggressive": True,
+        "use_in_conservative": True,
+        "weight": 8,
+        "params": {
+            "enable_reversal": True,
+            "enable_continuation": True,
+            "enable_bilateral": True,
+            "require_htf_alignment": False,
+            "lookback_bars": 60,
+            "level_tolerance_points": 30,
+            "min_breakout_points": 8,
+        },
+        "default_markdown": """# Teori Analisa: Chart Patterns (Disesuaikan untuk XAUUSD Spot)
+
+Detektor struktur geometris M5 & M1 yang memvalidasi konfirmasi **breakout neckline / garis tren** (bukan menebak sebelum tembus) agar aman terhadap noise gold.
+
+## A. Reversal Patterns (Pembalikan Arah)
+- **Head and Shoulders / Inverse H&S:** 3 puncak/lembah (tengah paling ekstrem) -> entry saat neckline ditembus sesuai arah pembalikan.
+- **Double Top (M) / Double Bottom (W) & Triple Top / Triple Bottom:** Uji support/resistance sejajar 2–3x dalam toleransi `level_tolerance_points`, entry saat support/resistance tengah jebol.
+- **Rising Wedge (Bearish) & Falling Wedge (Bullish):** Dua garis tren menyempit miring searah; entry saat garis penyangga tembus berlawanan arah kemiringan.
+- **Rounding Bottom (Saucer) / Rounding Top:** Transisi kurva melengkung bertahap (U / kubah) lalu breakout bibir pola.
+- **Diamond Top / Bottom & Bump and Run / Island Reversal:** Pelebaran lalu penyempitan volatilitas (Diamond) di akhir tren; *Island Reversal* disesuaikan untuk spot CFD 24 jam (dipicu oleh gap pembukaan sesi/weekend atau isolasi impuls ekstrem).
+
+## B. Continuation Patterns (Penerusan Arah)
+- **Bullish / Bearish Flag & Pennant:** Tiang impuls kuat (`flagpole` >= 2.5x ATR) diikuti konsolidasi sempit dalam kanal atau segitiga kecil, entry saat breakout searah tiang.
+- **Cup and Handle / Inverse Cup and Handle:** Dasar membulat + koreksi ringan (`handle`) tidak lebih dalam dari ~55% cangkir, entry saat bibir cangkir tembus.
+- **Bullish / Bearish Rectangle & Measured Move:** Konsolidasi horizontal sejajar di tengah tren berjalan (`A-B -> B-C -> breakout C-D`).
+
+## C. Bilateral Patterns (Dua Arah / Breakout)
+- **Symmetrical Triangle:** Higher Lows + Lower Highs menuju apex -> ikuti arah breakout valid.
+- **Ascending Triangle (Bias Bullish) & Descending Triangle (Bias Bearish):** Satu sisi datar + sisi lain menekan; entry mengikuti sisi yang benar-benar tembus.
+- **Broadening Formation (Megaphone):** Pelebaran swing High & Low (volatilitas tinggi); tunggu breakout garis batas luar dengan konfirmasi `min_breakout_points`.
+
+## Aturan Penyesuaian Web & Eksekusi
+- Aktifkan `require_htf_alignment` jika ingin Chart Pattern M5/M1 hanya mengeksekusi setup yang searah dengan bias `H1`.
+- Gunakan `level_tolerance_points` lebih besar di sesi volatil agar puncak/lembah XAUUSD yang sedikit meleset tetap terbaca akurat.
+""",
+    },
+    {
+        "id": "candlestick_patterns",
+        "name": "Candlestick Models (Single, Double & Multi)",
+        "description": "Psikologi candle OHLC lengkap (1, 2, 3+ lilin): Doji, Hammer/Shooting Star, Marubozu, Engulfing, Harami, Piercing/Dark Cloud, Morning/Evening Star, Soldiers/Crows & Three Methods.",
+        "enabled": True,
+        "use_in_aggressive": True,
+        "use_in_conservative": True,
+        "weight": 8,
+        "params": {
+            "enable_single": True,
+            "enable_double": True,
+            "enable_triple_multi": True,
+            "require_trend_context": True,
+            "scan_m5": True,
+            "scan_m1": True,
+            "min_wick_ratio": 2.0,
+            "level_tolerance_points": 8,
+            "gap_tolerance_points": 5,
+            "doji_max_body_ratio": 0.12,
+        },
+        "default_markdown": """# Teori Analisa: Candlestick Models (Disesuaikan untuk XAUUSD Spot)
+
+Validasi sinyal psikologi harga OHLC pada candle **tertutup** (`M5` & `M1`) plus konfirmasi arah tick berjalan. Parameter `require_trend_context` membedakan pola identik sesuai posisi trennya.
+
+## A. Single Candlestick Patterns (1 Lilin)
+- **Pembalikan Bawah (saat Downtrend):** `Hammer`, `Inverted Hammer`, `Dragonfly Doji` (bentuk T), `Bullish Belt Hold`.
+- **Pembalikan Atas (saat Uptrend):** `Hanging Man`, `Shooting Star`, `Gravestone Doji` (T terbalik), `Bearish Belt Hold`.
+- **Momentum Dominan:** `Bullish Marubozu` & `Bearish Marubozu` (body >= 85% range nyaris tanpa shadow).
+- **Indecision (Filter Netral — tidak membuka posisi sendiri):** `Standard Doji`, `Long-Legged Doji`, `Four-Price Doji`, `Spinning Top`, `High Wave`.
+
+## B. Double Candlestick Patterns (2 Lilin)
+- **Engulfing:** `Bullish Engulfing` & `Bearish Engulfing` (body candle ke-2 menelan body sebelumnya).
+- **Harami & Variannya:** `Bullish/Bearish Harami`, `Harami Cross` (candle ke-2 Doji), `Homing Pigeon`.
+- **Penetrasi & Penolakan Level:** `Piercing Line` (>50% candle merah), `Dark Cloud Cover` (>50% candle hijau), `Tweezer Bottom / Top` (low/high sejajar), `Matching Low / High`, `Bullish/Bearish Kicker`, `Counterattack Lines`.
+- *Catatan Spot XAUUSD:* Pola berbasis gap menggunakan `gap_tolerance_points` agar tetap responsif di feed broker spot 24 jam yang jarang membentuk gap lebar.
+
+## C. Triple & Multi-Candlestick Patterns (3–5 Lilin)
+- **Bintang Pembalikan:** `Morning Star`, `Evening Star`, `Morning / Evening Doji Star`, `Abandoned Baby`, `Tri-Star`.
+- **Konfirmasi Beruntun:** `Three White Soldiers`, `Three Black Crows`, `Advance Block` (pelemahan uptrend), `Three Inside Up/Down`, `Three Outside Up/Down`, `Stick Sandwich`.
+- **Penerusan Multi-Candle:** `Rising Three Methods`, `Falling Three Methods`, `Mat Hold`, `Upside / Downside Tasuki Gap`.
+""",
+    },
 ]
 
 # Kategori yang hanya mengelola posisi terbuka (bukan sumber sinyal entry).

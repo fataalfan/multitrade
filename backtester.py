@@ -25,6 +25,8 @@ from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
 from storage import BotStorage
 from strategies import (
     StrategyTrigger,
+    evaluate_candlestick_patterns_category,
+    evaluate_chart_patterns_category,
     evaluate_momentum_ema_category,
     evaluate_price_action_category,
     evaluate_smc_category,
@@ -51,7 +53,15 @@ class HistoricalBacktester:
     """Replays historical MT5 candles through the bot's trading rules and risk engine."""
 
     RULE_CATEGORY_IDS = frozenset(
-        {"smc", "snr", "price_action", "momentum_ema", "strict_execution_rules"}
+        {
+            "smc",
+            "snr",
+            "price_action",
+            "momentum_ema",
+            "strict_execution_rules",
+            "chart_patterns",
+            "candlestick_patterns",
+        }
     )
     FSM_CATEGORY_ID = "aggressive_velocity_fsm"
     BACKTESTABLE_IDS = RULE_CATEGORY_IDS | {FSM_CATEGORY_ID}
@@ -158,6 +168,29 @@ class HistoricalBacktester:
             elif cid == "momentum_ema":
                 trig = evaluate_momentum_ema_category(
                     cat=cat,
+                    m1_rates=m1_rates,
+                    bid=bid,
+                    ask=ask,
+                    prev_bid=prev_bid,
+                    prev_ask=prev_ask,
+                    point=point,
+                    used_zone_ids=used_ids,
+                )
+            elif cid == "chart_patterns":
+                trig = evaluate_chart_patterns_category(
+                    cat=cat,
+                    h1_rates=h1_rates,
+                    m5_rates=m5_rates,
+                    m1_rates=m1_rates,
+                    bid=bid,
+                    ask=ask,
+                    point=point,
+                    used_zone_ids=used_ids,
+                )
+            elif cid == "candlestick_patterns":
+                trig = evaluate_candlestick_patterns_category(
+                    cat=cat,
+                    m5_rates=m5_rates,
                     m1_rates=m1_rates,
                     bid=bid,
                     ask=ask,

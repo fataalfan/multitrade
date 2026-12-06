@@ -42,6 +42,7 @@ def _settings(root: Path, **overrides: Any) -> Settings:
         proposals_dir=root / "skills" / "proposals",
         backups_dir=root / "skills" / "backups",
         web_dir=Path(__file__).resolve().parent.parent / "web",
+        gemini_api_key="",
         dry_run=False,
         be_trigger_points=55,
         be_lock_points=5,

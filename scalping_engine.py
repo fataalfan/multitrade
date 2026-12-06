@@ -17,6 +17,8 @@ from smc import POIZone, StructureResult, detect_structure_bias, find_active_poi
 from storage import BotStorage
 from strategies import (
     StrategyTrigger,
+    evaluate_candlestick_patterns_category,
+    evaluate_chart_patterns_category,
     evaluate_momentum_ema_category,
     evaluate_price_action_category,
     evaluate_smc_category,
@@ -511,6 +513,29 @@ class SMCScalpingEngine:
                 m15_rates=self._m15_rates,
                 bid=bid,
                 ask=ask,
+                point=point,
+                used_zone_ids=used_ids,
+            )
+        if cid == "chart_patterns":
+            return evaluate_chart_patterns_category(
+                cat=cat,
+                h1_rates=self._h1_rates,
+                m5_rates=self._m5_rates,
+                m1_rates=self._m1_rates,
+                bid=bid,
+                ask=ask,
+                point=point,
+                used_zone_ids=used_ids,
+            )
+        if cid == "candlestick_patterns":
+            return evaluate_candlestick_patterns_category(
+                cat=cat,
+                m5_rates=self._m5_rates,
+                m1_rates=self._m1_rates,
+                bid=bid,
+                ask=ask,
+                prev_bid=self._prev_bid,
+                prev_ask=self._prev_ask,
                 point=point,
                 used_zone_ids=used_ids,
             )

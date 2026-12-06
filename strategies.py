@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Optional, Sequence
 
 from indicators import compute_atr, compute_ema, compute_ema_series, compute_rsi
+from pattern_detectors import detect_candlestick_pattern_signal, detect_chart_pattern_signal
 from smc import (
     detect_fvgs,
     detect_order_blocks,
@@ -669,3 +670,95 @@ def evaluate_strict_execution_rules(
         sl_distance_override=round(sl_dist, 4),
         tp_distance_override=round(tp_dist, 4),
     )
+
+
+def evaluate_chart_patterns_category(
+    *,
+    cat: dict[str, Any],
+    h1_rates: Sequence[dict],
+    m5_rates: Sequence[dict],
+    m1_rates: Sequence[dict],
+    bid: float,
+    ask: float,
+    point: float,
+    used_zone_ids: set[str],
+) -> Optional[StrategyTrigger]:
+    """Evaluate classical geometric Chart Patterns across M5 (primary) and M1."""
+    params = cat.get("params") or {}
+    req_htf = bool(params.get("require_htf_alignment", False))
+    h1_bias = detect_structure_bias(h1_rates, left=2, right=2).bias if h1_rates else "NEUTRAL"
+
+    for tf_label, rates in (("M5", m5_rates), ("M1", m1_rates)):
+        match = detect_chart_pattern_signal(
+            rates=rates,
+            tf_label=tf_label,
+            bid=bid,
+            ask=ask,
+            point=point,
+            used_zone_ids=used_zone_ids,
+            params=params,
+        )
+        if match is None:
+            continue
+        if req_htf and (
+            (match.side == "BUY" and h1_bias == "BEARISH")
+            or (match.side == "SELL" and h1_bias == "BULLISH")
+        ):
+            continue
+        return StrategyTrigger(
+            category_id=cat["id"],
+            category_name=cat["name"],
+            side=match.side,
+            zone_id=match.zone_id,
+            sl_anchor_low=match.sl_anchor_low,
+            sl_anchor_high=match.sl_anchor_high,
+            reason=f"{match.reason} | H1={h1_bias}",
+            weight=int(cat.get("weight", 8)),
+        )
+    return None
+
+
+def evaluate_candlestick_patterns_category(
+    *,
+    cat: dict[str, Any],
+    m5_rates: Sequence[dict],
+    m1_rates: Sequence[dict],
+    bid: float,
+    ask: float,
+    prev_bid: Optional[float],
+    prev_ask: Optional[float],
+    point: float,
+    used_zone_ids: set[str],
+) -> Optional[StrategyTrigger]:
+    """Evaluate Single, Double & Triple/Multi Candlestick models on closed M5/M1 bars."""
+    params = cat.get("params") or {}
+    scan_targets: list[tuple[str, Sequence[dict]]] = []
+    if bool(params.get("scan_m5", True)):
+        scan_targets.append(("M5", m5_rates))
+    if bool(params.get("scan_m1", True)):
+        scan_targets.append(("M1", m1_rates))
+
+    for tf_label, rates in scan_targets:
+        match = detect_candlestick_pattern_signal(
+            rates=rates,
+            tf_label=tf_label,
+            bid=bid,
+            ask=ask,
+            prev_bid=prev_bid,
+            prev_ask=prev_ask,
+            point=point,
+            used_zone_ids=used_zone_ids,
+            params=params,
+        )
+        if match is not None:
+            return StrategyTrigger(
+                category_id=cat["id"],
+                category_name=cat["name"],
+                side=match.side,
+                zone_id=match.zone_id,
+                sl_anchor_low=match.sl_anchor_low,
+                sl_anchor_high=match.sl_anchor_high,
+                reason=match.reason,
+                weight=int(cat.get("weight", 8)),
+            )
+    return None
