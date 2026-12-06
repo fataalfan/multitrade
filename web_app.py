@@ -455,6 +455,20 @@ def create_app(
         paused = storage.is_bot_paused()
         trading_mode = storage.get_trading_mode(rcfg.default_trading_mode)
 
+        tz_off = rcfg.account_tz_offset_hours
+        wib_start = (rcfg.session_start_utc + tz_off) % 24
+        wib_end = (rcfg.session_end_utc + tz_off) % 24
+        session_utc_label = (
+            f"{rcfg.session_start_utc:02d}:00 UTC (24h Market)"
+            if rcfg.session_start_utc == rcfg.session_end_utc
+            else f"{rcfg.session_start_utc:02d}:00-{rcfg.session_end_utc:02d}:00 UTC"
+        )
+        session_wib_label = (
+            f"Market {wib_start:02d}:00 WIB (24j)"
+            if rcfg.session_start_utc == rcfg.session_end_utc
+            else f"{wib_start:02d}:00-{wib_end:02d}:00 WIB"
+        )
+
         blockers: list[str] = []
         if not sched["online"]:
             blockers.append("Scheduler belum aktif (jalankan: python main.py run-scheduler)")
@@ -463,9 +477,14 @@ def create_app(
         if paused:
             blockers.append("Bot di-PAUSE dari Web Dashboard")
         if not in_session:
-            blockers.append(
-                f"Di luar jam sesi trading ({rcfg.session_start_utc:02d}:00-{rcfg.session_end_utc:02d}:00 UTC, sekarang {now_utc.strftime('%H:%M UTC')})"
-            )
+            if rcfg.session_start_utc == rcfg.session_end_utc:
+                blockers.append(
+                    f"Market libur akhir pekan (buka kembali Senin {wib_start:02d}:00 WIB / {rcfg.session_start_utc:02d}:00 UTC)"
+                )
+            else:
+                blockers.append(
+                    f"Di luar jam sesi trading ({session_wib_label}, sekarang {now_utc.strftime('%H:%M UTC')})"
+                )
         if not mt5_live["connected"]:
             blockers.append(f"MT5 belum terhubung: {mt5_live['error']}")
         elif mt5_live["account"] and mt5_live["account"].get("algo_trading_enabled") is False:
@@ -582,7 +601,8 @@ def create_app(
                 "max_open_positions": rcfg.max_open_positions,
                 "max_spread_points": rcfg.max_spread_points,
                 "min_rr_ratio": rcfg.min_rr_ratio,
-                "session_utc": f"{rcfg.session_start_utc:02d}:00-{rcfg.session_end_utc:02d}:00",
+                "session_utc": session_utc_label,
+                "session_wib": session_wib_label,
                 "models": {
                     "analyst": rcfg.gemini_analyst_model,
                     "news": rcfg.gemini_news_model,

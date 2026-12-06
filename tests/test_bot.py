@@ -279,6 +279,21 @@ class TestMoneyManagementAgent(unittest.TestCase):
         self.assertFalse(cooldown_hit.approved)
         self.assertIn("Cooldown", cooldown_hit.reason)
 
+    def test_market_hours_session_starting_0400_wib(self) -> None:
+        # Default 21:00-21:00 UTC = 04:00 WIB Monday open through Friday market close
+        # Monday 04:00 WIB == Sunday 21:00 UTC
+        self.assertTrue(MoneyManagementAgent.is_within_session(datetime(2026, 12, 6, 21, 0, tzinfo=timezone.utc), 21, 21))
+        # Monday 04:55 WIB == Sunday 21:55 UTC (like 04:55 WIB right now)
+        self.assertTrue(MoneyManagementAgent.is_within_session(datetime(2026, 12, 6, 21, 55, tzinfo=timezone.utc), 21, 21))
+        # Sunday 20:00 UTC == Monday 03:00 WIB (before 04:00 WIB open -> closed)
+        self.assertFalse(MoneyManagementAgent.is_within_session(datetime(2026, 12, 6, 20, 0, tzinfo=timezone.utc), 21, 21))
+        # Mid-week Asia morning 02:00 UTC == 09:00 WIB -> open
+        self.assertTrue(MoneyManagementAgent.is_within_session(datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc), 21, 21))
+        # Saturday 10:00 UTC -> weekend closed
+        self.assertFalse(MoneyManagementAgent.is_within_session(datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc), 21, 21))
+        # Friday 22:00 UTC == Saturday 05:00 WIB -> weekend closed
+        self.assertFalse(MoneyManagementAgent.is_within_session(datetime(2026, 12, 4, 22, 0, tzinfo=timezone.utc), 21, 21))
+
 
 class TestStorageAndSkillPromotion(unittest.TestCase):
     def test_proposal_save_and_promote_creates_backup(self) -> None:

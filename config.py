@@ -115,8 +115,8 @@ class Settings:
     time_stop_no_progress_seconds: int = _get_int("TIME_STOP_NO_PROGRESS_SECONDS", 60)
     time_stop_total_seconds: int = _get_int("TIME_STOP_TOTAL_SECONDS", 240)
 
-    # Session window (UTC)
-    session_start_utc: int = _get_int("SESSION_START_UTC", 7)
+    # Session window (UTC): default 21:00-21:00 UTC = 04:00-04:00 WIB (full market hours Mon-Fri)
+    session_start_utc: int = _get_int("SESSION_START_UTC", 21)
     session_end_utc: int = _get_int("SESSION_END_UTC", 21)
     account_tz_offset_hours: int = _get_int("ACCOUNT_TZ_OFFSET_HOURS", 7)
 

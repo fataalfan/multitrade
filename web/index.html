@@ -1384,7 +1384,8 @@
       mt5El.className = "pill " + (mt5.connected ? (accountType === "REAL" ? "amber" : "green") : "red");
 
       const sessEl = document.getElementById("pill-session");
-      sessEl.textContent = cfg.in_session ? `SESI AKTIF (${cfg.session_utc})` : `LUAR SESI (${cfg.session_utc})`;
+      const sessLabel = cfg.session_wib || cfg.session_utc;
+      sessEl.textContent = cfg.in_session ? `SESI AKTIF (${sessLabel})` : `MARKET TUTUP (${sessLabel})`;
       sessEl.className = "pill " + (cfg.in_session ? "blue" : "amber");
 
       // Sidebar pause btn + badges + guardrails

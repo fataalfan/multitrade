@@ -20,7 +20,17 @@ class MoneyManagementAgent:
     @staticmethod
     def is_within_session(now_utc: datetime, start_hour: int, end_hour: int) -> bool:
         hour = now_utc.hour
-        if start_hour <= end_hour:
+        wd = now_utc.weekday()
+        if start_hour == end_hour:
+            # 24h market-hours mode starting at start_hour UTC (e.g. 21:00 UTC = 04:00 WIB Mon open)
+            if wd == 5:
+                return False
+            if wd == 4 and hour >= 22:
+                return False
+            if wd == 6 and hour < start_hour:
+                return False
+            return True
+        if start_hour < end_hour:
             return start_hour <= hour < end_hour
         return hour >= start_hour or hour < end_hour
 
