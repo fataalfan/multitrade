@@ -19,6 +19,11 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from agents.agent_hub import AGENT_PROFILES, chat_with_agent, get_agents_roster
+from agents.master_agent import (
+    DEFAULT_MASTER_SETTINGS,
+    apply_master_update,
+    merge_master_settings,
+)
 from agents.meta_brain_agent import MetaBrainAgent
 from agents.risk_agent import MoneyManagementAgent
 from analytics import _to_local, build_period_recaps_and_calendar, compute_trade_stats
@@ -58,6 +63,11 @@ class AgentChatRequest(BaseModel):
 
 class SelfLearnRequest(BaseModel):
     auto_apply: bool = True
+
+
+class MasterSettingsUpdateRequest(BaseModel):
+    enabled: Optional[bool] = None
+    modes: Optional[dict[str, dict[str, Any]]] = None
 
 
 class BacktestRequest(BaseModel):
@@ -1306,6 +1316,25 @@ def create_app(
             "llm": _sanitized_llm_info(_runtime_cfg()),
             "test_reply": test_reply,
         }
+
+    @app.get("/api/master/settings", dependencies=[Depends(verify_token)])
+    def get_master_settings_api() -> dict[str, object]:
+        rcfg = _runtime_cfg()
+        return {
+            "settings": merge_master_settings(storage.get_master_settings_raw()),
+            "defaults": DEFAULT_MASTER_SETTINGS,
+            "decisions": storage.get_master_decisions(limit=20),
+            "trading_mode": storage.get_trading_mode(rcfg.default_trading_mode),
+        }
+
+    @app.put("/api/master/settings", dependencies=[Depends(verify_token)])
+    def update_master_settings_api(body: MasterSettingsUpdateRequest) -> dict[str, object]:
+        current = merge_master_settings(storage.get_master_settings_raw())
+        updated = apply_master_update(
+            current, {"enabled": body.enabled, "modes": body.modes or {}}
+        )
+        storage.save_master_settings_raw(updated)
+        return {"ok": True, "settings": updated}
 
     @app.get("/api/agents", dependencies=[Depends(verify_token)])
     def list_agents() -> dict[str, object]:

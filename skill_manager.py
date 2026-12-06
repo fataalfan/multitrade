@@ -177,7 +177,52 @@ Eksekusi HANYA valid jika harga masuk ke POI H1 dan memenuhi minimal 2 dari 3 sy
 - **INVALIDASI:** Jika Risk-to-Reward Ratio ke TP akhir `< 1:2`, BATALKAN setup dan output `WAIT`.
 """,
     },
+    {
+        "id": "tp_trailing",
+        "name": "TP Trailing (Take Profit Ikut Bergeser)",
+        "description": (
+            "Skill manajemen posisi: TP ikut digeser searah market beriringan dengan SL trailing "
+            "(aktif setelah Auto-BE+). Ritme Agresif vs Konservatif diatur terpisah."
+        ),
+        "enabled": True,
+        "use_in_aggressive": True,
+        "use_in_conservative": True,
+        "weight": 6,
+        "params": {
+            "agg_tp_follow_ratio": 1.0,
+            "agg_tp_lead_points": 150,
+            "agg_tp_extend_step_points": 20,
+            "agg_tp_max_distance_points": 800,
+            "cons_tp_follow_ratio": 0.6,
+            "cons_tp_lead_points": 80,
+            "cons_tp_extend_step_points": 15,
+            "cons_tp_max_distance_points": 300,
+        },
+        "default_markdown": """# Skill Manajemen Posisi: TP Trailing
+
+Skill ini TIDAK mencari entry. Ia hanya mengelola posisi yang sudah terbuka dan sudah mengunci Auto-BE+.
+
+## Cara Kerja
+- **Searah dengan SL Trailing:** setiap kali SL trailing bergeser `X` points mengikuti harga, TP ikut digeser
+  `X * follow_ratio` points ke arah yang sama (BUY naik, SELL turun) dalam satu perintah modify yang sama.
+- **Lead Guard:** jika harga sudah terlalu dekat ke TP (jarak < `lead_points`), TP didorong menjauh agar
+  jarak harga ke TP kembali sebesar `lead_points` (minimal selisih `extend_step_points` supaya tidak spam modify).
+- **Batas Jarak:** TP tidak pernah lebih jauh dari `max_distance_points` dari harga berjalan, dan TP tidak pernah
+  digeser mundur (mendekati harga) oleh skill ini.
+
+## Ritme Mode
+- **Agresif (`agg_*`)**: `follow_ratio` 1.0, lead jauh (150 pts) -> membiarkan profit berlari saat tren lancar.
+- **Konservatif (`cons_*`)**: `follow_ratio` 0.6, lead dekat (80 pts) -> TP merapat sehingga profit lebih cepat diamankan.
+
+## Catatan
+- Matikan skill (OFF) untuk kembali ke TP tetap bawaan saat entry.
+- Skill ini tidak memengaruhi backtest atau seleksi sinyal entry.
+""",
+    },
 ]
+
+# Kategori yang hanya mengelola posisi terbuka (bukan sumber sinyal entry).
+MANAGEMENT_CATEGORY_IDS: frozenset[str] = frozenset({"tp_trailing"})
 
 
 class SkillManager:
@@ -341,12 +386,21 @@ class SkillManager:
         self._save_registry(items)
         return self.get_category(clean_id)
 
+    def get_registry_entry(self, category_id: str) -> dict[str, Any] | None:
+        """Lightweight registry lookup (no Markdown file reads) safe for tick-level loops."""
+        for item in self._load_registry():
+            if item.get("id") == category_id:
+                return item
+        return None
+
     def build_combined_conservative_playbook(self) -> str:
         """Assemble all enabled conservative theory playbooks sorted by weight."""
         cats = [
             c
             for c in self.list_categories()
-            if c.get("enabled") and c.get("use_in_conservative")
+            if c.get("enabled")
+            and c.get("use_in_conservative")
+            and c.get("id") not in MANAGEMENT_CATEGORY_IDS
         ]
         cats.sort(key=lambda c: int(c.get("weight", 5)), reverse=True)
         if not cats:

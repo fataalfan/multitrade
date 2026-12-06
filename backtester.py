@@ -21,7 +21,7 @@ from analytics import compute_trade_stats
 from config import Settings
 from models import ClosedTradeRecord
 from mt5_bridge import MT5Bridge, SymbolSpec
-from skill_manager import SkillManager
+from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
 from storage import BotStorage
 from strategies import (
     StrategyTrigger,
@@ -435,7 +435,9 @@ class HistoricalBacktester:
             else [
                 c
                 for c in self.skill_manager.list_categories()
-                if c.get("enabled") and c.get("use_in_aggressive")
+                if c.get("enabled")
+                and c.get("use_in_aggressive")
+                and c.get("id") not in MANAGEMENT_CATEGORY_IDS
             ]
         )
         cats.sort(key=lambda c: int(c.get("weight", 5)), reverse=True)

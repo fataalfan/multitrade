@@ -1462,3 +1462,82 @@ class BotStorage:
                 (next_epoch,),
             )
         return payload
+
+
+    # ------------------------------------------------------------------
+    # Master Agent (CEO) persistence
+    # ------------------------------------------------------------------
+    def get_master_settings_raw(self) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'master_agent_settings'"
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            data = json.loads(str(row["value"]))
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def save_master_settings_raw(self, payload: dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES ('master_agent_settings', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (json.dumps(payload),),
+            )
+
+    def append_master_decision(self, decision: dict[str, Any], keep: int = 40) -> None:
+        """Persist the latest Master Agent decisions as a capped ring buffer (newest first)."""
+        item = dict(decision)
+        item.setdefault("timestamp_utc", datetime.now(timezone.utc).isoformat())
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'master_agent_decisions'"
+            ).fetchone()
+            items: list[dict[str, Any]] = []
+            if row is not None:
+                try:
+                    loaded = json.loads(str(row["value"]))
+                    if isinstance(loaded, list):
+                        items = loaded
+                except Exception:
+                    items = []
+            items.insert(0, item)
+            items = items[: max(1, keep)]
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES ('master_agent_decisions', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (json.dumps(items),),
+            )
+
+    def get_master_decisions(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'master_agent_decisions'"
+            ).fetchone()
+        if row is None:
+            return []
+        try:
+            loaded = json.loads(str(row["value"]))
+            return loaded[: max(1, limit)] if isinstance(loaded, list) else []
+        except Exception:
+            return []
+
+    def get_recent_scalp_pnls(self, limit: int = 10) -> list[float]:
+        """Net PnL of the most recently closed scalp trades (newest first)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT net_pnl FROM scalp_trades
+                WHERE status = 'CLOSED' AND net_pnl IS NOT NULL AND closed_at_utc IS NOT NULL
+                ORDER BY closed_at_utc DESC LIMIT ?
+                """,
+                (max(1, limit),),
+            ).fetchall()
+        return [float(r["net_pnl"]) for r in rows]

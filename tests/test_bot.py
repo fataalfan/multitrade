@@ -2175,11 +2175,14 @@ class TestAggressiveScalpingFSM(unittest.TestCase):
             for tid in ("tab-dashboard", "tab-skill", "tab-tradelog", "tab-agent", "market-canvas"):
                 self.assertIn(tid, html)
 
-            # Roster lists all 4 core agents
+            # Roster lists all 5 core agents (including Master Agent CEO)
             agents_res = client.get("/api/agents")
             self.assertEqual(agents_res.status_code, 200)
             a_ids = {a["id"] for a in agents_res.json()["agents"]}
-            self.assertEqual(a_ids, {"news_research", "technical_analyst", "execution_risk", "development"})
+            self.assertEqual(
+                a_ids,
+                {"master_agent", "news_research", "technical_analyst", "execution_risk", "development"},
+            )
 
             # Trigger autonomous self-learning -> detects OB_FAKEOUT_SWEEP and adapts smc.md + params
             learn_res = client.post("/api/actions/self-learn", json={"auto_apply": True})

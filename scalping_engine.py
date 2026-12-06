@@ -7,11 +7,12 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
+from agents.master_agent import MasterAgent, apply_lot_multiplier
 from agents.risk_agent import MoneyManagementAgent
 from config import Settings
 from models import ExecutionResult, RiskDecision, TradeSignal
 from mt5_bridge import MT5Bridge, SymbolSpec
-from skill_manager import SkillManager
+from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
 from smc import POIZone, StructureResult, detect_structure_bias, find_active_poi_zones
 from storage import BotStorage
 from strategies import (
@@ -22,6 +23,7 @@ from strategies import (
     evaluate_snr_category,
     evaluate_strict_execution_rules,
 )
+from trade_management import TP_TRAILING_ID, compute_tp_trail, resolve_tp_trailing_params
 
 logger = logging.getLogger("xauusd_bot.scalper")
 
@@ -62,7 +64,8 @@ class SMCScalpingEngine:
         self._active_pois: list[POIZone] = []
         self._prev_bid: Optional[float] = None
         self._prev_ask: Optional[float] = None
-
+        self._master = MasterAgent(settings, storage, gemini=None)
+        self._master_veto_until: dict[str, datetime] = {}
     def refresh_smc_context(self, now_utc: datetime, force: bool = False) -> None:
         """Refresh H1/M5/M1 bars, SMC structure, and category readiness safely."""
         if (
@@ -115,7 +118,9 @@ class SMCScalpingEngine:
         active_cats = [
             c["id"]
             for c in self.skill_manager.list_categories()
-            if c.get("enabled") and c.get("use_in_aggressive")
+            if c.get("enabled")
+            and c.get("use_in_aggressive")
+            and c.get("id") not in MANAGEMENT_CATEGORY_IDS
         ]
         self.storage.save_smc_state(
             {
@@ -209,6 +214,13 @@ class SMCScalpingEngine:
         point = spec.point
         min_stop_dist = max(spec.trade_stops_level, 5) * point
 
+        mode = self.storage.get_trading_mode(self.settings.default_trading_mode)
+        master_active = self._master.is_active(mode)
+        master_news = self.storage.get_latest_news() if master_active else None
+        tp_params = resolve_tp_trailing_params(
+            self.skill_manager.get_registry_entry(TP_TRAILING_ID), mode
+        )
+
         for pos in open_positions:
             ticket = int(pos["ticket"])
             side = str(pos["type"]).upper()
@@ -221,6 +233,40 @@ class SMCScalpingEngine:
             profit_pts = ((bid - entry) if side == "BUY" else (entry - ask)) / point
             self.storage.update_scalp_max_profit_points(ticket, profit_pts)
             be_locked = self.risk_agent.is_position_at_breakeven(pos)
+
+            # 0. Master Agent (CEO) supervision: may overrule the original trade decision
+            if master_active:
+                try:
+                    verdict = self._master.review_position(
+                        mode=mode,
+                        pos=pos,
+                        profit_pts=profit_pts,
+                        hold_seconds=hold_secs,
+                        be_locked=be_locked,
+                        h1_bias=self._h1_struct.bias,
+                        m5_bias=self._m5_struct.bias,
+                        news=master_news,
+                        now=now_utc,
+                    )
+                    if verdict.action != "HOLD":
+                        closed, new_sl = self._apply_master_position_verdict(
+                            mode=mode,
+                            pos=pos,
+                            verdict=verdict,
+                            spec=spec,
+                            bid=bid,
+                            ask=ask,
+                            hold_secs=hold_secs,
+                            min_stop_dist=min_stop_dist,
+                        )
+                        if closed:
+                            continue
+                        if new_sl is not None:
+                            cur_sl = new_sl
+                            pos = {**pos, "sl": new_sl}
+                            be_locked = self.risk_agent.is_position_at_breakeven(pos)
+                except Exception:
+                    logger.exception("[Scalper] Master Agent review gagal untuk #%s", ticket)
 
             # 1. Time-Stop Stagnan
             if not be_locked and hold_secs >= self.settings.time_stop_no_progress_seconds:
@@ -276,7 +322,7 @@ class SMCScalpingEngine:
                         logger.info("[Scalper] Auto-BE+ aktif #%s -> SL=%s", ticket, be_sl)
                 continue
 
-            # 4. Stepped Tick Trailing
+            # 4. Stepped Tick Trailing (SL) + TP Trailing skill (TP follows SL / keeps a lead ahead of price)
             if be_locked:
                 trail_dist = self.settings.trailing_distance_points * point
                 step_dist = self.settings.trailing_step_points * point
@@ -289,11 +335,186 @@ class SMCScalpingEngine:
                     improved = cur_sl == 0.0 or (cur_sl - candidate_sl) >= step_dist
                     valid_dist = (candidate_sl - ask) >= min_stop_dist
 
-                if improved and valid_dist:
+                sl_move = improved and valid_dist
+                sl_gain = 0.0
+                if sl_move and cur_sl != 0.0:
+                    sl_gain = (candidate_sl - cur_sl) if side == "BUY" else (cur_sl - candidate_sl)
+
+                new_tp: Optional[float] = None
+                if tp_params is not None:
+                    new_tp = compute_tp_trail(
+                        side=side,
+                        bid=bid,
+                        ask=ask,
+                        cur_tp=cur_tp,
+                        sl_gain_price=sl_gain,
+                        point=point,
+                        digits=spec.digits,
+                        min_stop_dist=min_stop_dist,
+                        params=tp_params,
+                    )
+
+                if sl_move or new_tp is not None:
+                    send_sl = candidate_sl if sl_move else cur_sl
+                    send_tp = new_tp if new_tp is not None else cur_tp
                     with self.lock:
-                        mod = self.mt5.modify_position_sl_tp(ticket, candidate_sl, cur_tp)
+                        mod = self.mt5.modify_position_sl_tp(ticket, send_sl, send_tp)
                     if mod.executed:
-                        logger.info("[Scalper] Trailing SL #%s -> %s", ticket, candidate_sl)
+                        if sl_move:
+                            logger.info("[Scalper] Trailing SL #%s -> %s", ticket, send_sl)
+                        if new_tp is not None:
+                            logger.info("[Scalper] Trailing TP #%s -> %s (%s)", ticket, send_tp, mode)
+
+    def _apply_master_position_verdict(
+        self,
+        *,
+        mode: str,
+        pos: dict[str, Any],
+        verdict: Any,
+        spec: SymbolSpec,
+        bid: float,
+        ask: float,
+        hold_secs: float,
+        min_stop_dist: float,
+    ) -> tuple[bool, Optional[float]]:
+        """Execute a Master Agent position verdict. Returns (position_closed, new_sl_if_tightened)."""
+        ticket = int(pos["ticket"])
+        side = str(pos["type"]).upper()
+        entry = float(pos["price_open"])
+        cur_sl = float(pos["sl"] or 0.0)
+        cur_tp = float(pos["tp"] or 0.0)
+        point = spec.point
+
+        if verdict.action == "CLOSE":
+            executed = False
+            try:
+                with self.lock:
+                    res = self.mt5.close_position(ticket)
+                executed = bool(res.executed)
+                if executed:
+                    net_est = float(pos.get("profit", 0.0)) + float(pos.get("swap", 0.0))
+                    self.storage.record_scalp_close(
+                        ticket=ticket,
+                        close_price=res.price,
+                        net_pnl=round(net_est, 2),
+                        hold_seconds=hold_secs,
+                        exit_reason="MASTER_EXIT",
+                    )
+            except Exception:
+                logger.exception("[Master] Gagal close #%s", ticket)
+            self._master.log_position_action(mode, ticket, verdict, executed)
+            logger.info("[Master] CLOSE #%s executed=%s | %s", ticket, executed, verdict.reason)
+            return executed, None
+
+        if verdict.action == "TIGHTEN":
+            be_sl = (
+                entry + self.settings.be_lock_points * point
+                if side == "BUY"
+                else entry - self.settings.be_lock_points * point
+            )
+            be_sl = round(be_sl, spec.digits)
+            better = (
+                cur_sl == 0.0 or be_sl > cur_sl
+                if side == "BUY"
+                else cur_sl == 0.0 or be_sl < cur_sl
+            )
+            valid_dist = (bid - be_sl >= min_stop_dist) if side == "BUY" else (be_sl - ask >= min_stop_dist)
+            locked = False
+            if better and valid_dist:
+                try:
+                    with self.lock:
+                        mod = self.mt5.modify_position_sl_tp(ticket, be_sl, cur_tp)
+                    locked = bool(mod.executed)
+                    if locked:
+                        self.storage.mark_scalp_be_locked(ticket)
+                except Exception:
+                    logger.exception("[Master] Gagal tighten #%s", ticket)
+            self._master.log_position_action(mode, ticket, verdict, locked)
+            logger.info("[Master] TIGHTEN #%s locked=%s -> SL=%s | %s", ticket, locked, be_sl, verdict.reason)
+            return False, (be_sl if locked else None)
+
+        return False, None
+
+    def _active_entry_categories(self) -> list[dict[str, Any]]:
+        cats = [
+            c
+            for c in self.skill_manager.list_categories()
+            if c.get("enabled")
+            and c.get("use_in_aggressive")
+            and c.get("id") not in MANAGEMENT_CATEGORY_IDS
+        ]
+        cats.sort(key=lambda c: int(c.get("weight", 5)), reverse=True)
+        return cats
+
+    def _eval_category(
+        self,
+        cat: dict[str, Any],
+        *,
+        bid: float,
+        ask: float,
+        point: float,
+        used_ids: set[str],
+    ) -> Optional[StrategyTrigger]:
+        cid = cat["id"]
+        if cid == "smc":
+            return evaluate_smc_category(
+                cat=cat,
+                h1_rates=self._h1_rates,
+                m5_rates=self._m5_rates,
+                m1_rates=self._m1_rates,
+                bid=bid,
+                ask=ask,
+                prev_bid=self._prev_bid,
+                prev_ask=self._prev_ask,
+                point=point,
+                used_zone_ids=used_ids,
+            )
+        if cid == "snr":
+            return evaluate_snr_category(
+                cat=cat,
+                h1_rates=self._h1_rates,
+                m5_rates=self._m5_rates,
+                m1_rates=self._m1_rates,
+                bid=bid,
+                ask=ask,
+                prev_bid=self._prev_bid,
+                prev_ask=self._prev_ask,
+                point=point,
+                used_zone_ids=used_ids,
+            )
+        if cid == "price_action":
+            return evaluate_price_action_category(
+                cat=cat,
+                m1_rates=self._m1_rates,
+                bid=bid,
+                ask=ask,
+                prev_bid=self._prev_bid,
+                prev_ask=self._prev_ask,
+                used_zone_ids=used_ids,
+            )
+        if cid == "momentum_ema":
+            return evaluate_momentum_ema_category(
+                cat=cat,
+                m1_rates=self._m1_rates,
+                bid=bid,
+                ask=ask,
+                prev_bid=self._prev_bid,
+                prev_ask=self._prev_ask,
+                point=point,
+                used_zone_ids=used_ids,
+            )
+        if cid == "strict_execution_rules":
+            return evaluate_strict_execution_rules(
+                cat=cat,
+                h4_rates=self._h4_rates,
+                h1_rates=self._h1_rates,
+                m15_rates=self._m15_rates,
+                bid=bid,
+                ask=ask,
+                point=point,
+                used_zone_ids=used_ids,
+            )
+        return None
 
     def _evaluate_categories(
         self,
@@ -306,77 +527,31 @@ class SMCScalpingEngine:
         if not (self._h1_rates and self._m5_rates and self._m1_rates):
             return None
 
-        cats = [
-            c
-            for c in self.skill_manager.list_categories()
-            if c.get("enabled") and c.get("use_in_aggressive")
-        ]
-        cats.sort(key=lambda c: int(c.get("weight", 5)), reverse=True)
-
-        for cat in cats:
-            cid = cat["id"]
-            trig: Optional[StrategyTrigger] = None
-            if cid == "smc":
-                trig = evaluate_smc_category(
-                    cat=cat,
-                    h1_rates=self._h1_rates,
-                    m5_rates=self._m5_rates,
-                    m1_rates=self._m1_rates,
-                    bid=bid,
-                    ask=ask,
-                    prev_bid=self._prev_bid,
-                    prev_ask=self._prev_ask,
-                    point=point,
-                    used_zone_ids=used_ids,
-                )
-            elif cid == "snr":
-                trig = evaluate_snr_category(
-                    cat=cat,
-                    h1_rates=self._h1_rates,
-                    m5_rates=self._m5_rates,
-                    m1_rates=self._m1_rates,
-                    bid=bid,
-                    ask=ask,
-                    prev_bid=self._prev_bid,
-                    prev_ask=self._prev_ask,
-                    point=point,
-                    used_zone_ids=used_ids,
-                )
-            elif cid == "price_action":
-                trig = evaluate_price_action_category(
-                    cat=cat,
-                    m1_rates=self._m1_rates,
-                    bid=bid,
-                    ask=ask,
-                    prev_bid=self._prev_bid,
-                    prev_ask=self._prev_ask,
-                    used_zone_ids=used_ids,
-                )
-            elif cid == "momentum_ema":
-                trig = evaluate_momentum_ema_category(
-                    cat=cat,
-                    m1_rates=self._m1_rates,
-                    bid=bid,
-                    ask=ask,
-                    prev_bid=self._prev_bid,
-                    prev_ask=self._prev_ask,
-                    point=point,
-                    used_zone_ids=used_ids,
-                )
-            elif cid == "strict_execution_rules":
-                trig = evaluate_strict_execution_rules(
-                    cat=cat,
-                    h4_rates=self._h4_rates,
-                    h1_rates=self._h1_rates,
-                    m15_rates=self._m15_rates,
-                    bid=bid,
-                    ask=ask,
-                    point=point,
-                    used_zone_ids=used_ids,
-                )
+        for cat in self._active_entry_categories():
+            trig = self._eval_category(cat, bid=bid, ask=ask, point=point, used_ids=used_ids)
             if trig is not None:
                 return trig
         return None
+
+    def _collect_skill_votes(
+        self,
+        *,
+        bid: float,
+        ask: float,
+        point: float,
+        used_ids: set[str],
+    ) -> dict[str, dict[str, Any]]:
+        """Ask every enabled entry skill which side it currently favours (used by the Master Agent)."""
+        votes: dict[str, dict[str, Any]] = {}
+        for cat in self._active_entry_categories():
+            side: Optional[str] = None
+            try:
+                trig = self._eval_category(cat, bid=bid, ask=ask, point=point, used_ids=used_ids)
+                side = trig.side if trig is not None else None
+            except Exception:
+                side = None
+            votes[str(cat["id"])] = {"side": side, "weight": int(cat.get("weight", 5))}
+        return votes
 
     def step_once(self, now_utc: Optional[datetime] = None) -> Optional[dict[str, Any]]:
         """Execute one sub-second tick evaluation + position management + entry check."""
@@ -394,6 +569,7 @@ class SMCScalpingEngine:
             if new_settings is not None:
                 self.settings = new_settings
                 self.risk_agent.settings = new_settings
+                self._master.settings = new_settings
                 self._spec = None
                 self._last_smc_refresh = None
 
@@ -497,6 +673,10 @@ class SMCScalpingEngine:
         if trig is None:
             return None
 
+        veto_until = self._master_veto_until.get(trig.zone_id)
+        if veto_until is not None and now < veto_until:
+            return None
+
         point = spec.point
         buffer_px = (spread_pts + self.settings.sl_buffer_points) * point
         min_sl_px = self.settings.min_sl_points * point
@@ -533,6 +713,37 @@ class SMCScalpingEngine:
         if lot_err is not None or lot_size <= 0:
             logger.warning("[Scalper] Lot ditolak: %s", lot_err)
             return None
+
+        # Master Agent (CEO) final gate: merges news, bias, spread, loss streak and all skill votes
+        if self._master.is_active("AGGRESSIVE"):
+            votes = self._collect_skill_votes(bid=bid, ask=ask, point=point, used_ids=used_ids)
+            verdict = self._master.review_entry(
+                mode="AGGRESSIVE",
+                side=trig.side,
+                confidence=0.85,
+                h1_bias=self._h1_struct.bias,
+                m5_bias=self._m5_struct.bias,
+                spread_points=spread_pts,
+                max_spread_points=self.settings.max_spread_points,
+                news=self.storage.get_latest_news(),
+                skill_votes=votes,
+                setup=trig.category_id.upper(),
+                allow_llm=False,
+            )
+            if verdict is not None:
+                if verdict.action == "VETO":
+                    self._master_veto_until[trig.zone_id] = now + timedelta(seconds=45)
+                    logger.info("[Master] VETO %s %s | %s", trig.side, trig.category_id, verdict.summary)
+                    return None
+                if verdict.action == "REDUCE":
+                    old_lot = lot_size
+                    lot_size = apply_lot_multiplier(
+                        lot_size, verdict.lot_multiplier, spec.volume_min, spec.volume_step
+                    )
+                    if old_lot > 0:
+                        risk_usd = risk_usd * (lot_size / old_lot)
+                        risk_pct = risk_pct * (lot_size / old_lot)
+                    logger.info("[Master] REDUCE lot %.2f -> %.2f | %s", old_lot, lot_size, verdict.summary)
 
         with self.lock:
             execution: ExecutionResult = self.mt5.send_market_order(

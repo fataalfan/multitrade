@@ -7,6 +7,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from agents.master_agent import merge_master_settings
 from agents.meta_brain_agent import MetaBrainAgent
 from config import Settings
 from gemini_client import GeminiStructuredClient
@@ -15,6 +16,22 @@ from storage import BotStorage
 
 
 AGENT_PROFILES: dict[str, dict[str, str]] = {
+    "master_agent": {
+        "id": "master_agent",
+        "name": "Master Agent (CEO)",
+        "role": "Pemimpin Tim Agent: Gerbang Keputusan Akhir Entry & Supervisor Posisi Terbuka",
+        "icon": "👑",
+        "default_task": (
+            "Menggabungkan berita makro/mikro, bias multi-timeframe, konsensus seluruh skill, spread "
+            "dan performa terbaru untuk menyetujui, mengecilkan lot, atau memveto entry; serta mengubah "
+            "keputusan trade saat market tidak sesuai ekspektasi."
+        ),
+        "system_prompt": (
+            "Anda adalah Master Agent (CEO) dari tim agent trading XAUUSD. Jelaskan dalam bahasa Indonesia "
+            "keputusan terbaru Anda (APPROVE/REDUCE/VETO untuk entry; HOLD/TIGHTEN/CLOSE untuk posisi), "
+            "alasan di balik keputusan tersebut, dan kondisi on/off yang aktif saat ini, berdasarkan data live."
+        ),
+    },
     "news_research": {
         "id": "news_research",
         "name": "Research News Agent",
@@ -84,9 +101,16 @@ def get_agents_roster(
     open_pos = mt5_live.get("open_positions") or []
 
     roster: list[dict[str, Any]] = []
+    master_cfg = merge_master_settings(storage.get_master_settings_raw())
+    master_active = bool(master_cfg["enabled"]) and bool(
+        (master_cfg["modes"].get(mode) or {}).get("enabled")
+    )
+    decisions = storage.get_master_decisions(limit=1)
     for aid, prof in AGENT_PROFILES.items():
         st = statuses.get(aid) or {}
-        if paused and aid in ("technical_analyst", "execution_risk"):
+        if aid == "master_agent" and not master_active:
+            live_status = "OFF"
+        elif paused and aid in ("technical_analyst", "execution_risk"):
             live_status = "PAUSED"
         elif st.get("status"):
             live_status = str(st["status"])
@@ -98,7 +122,18 @@ def get_agents_roster(
         task = str(st.get("current_task") or prof["default_task"])
         last_out = str(st.get("last_output") or "")
 
-        if aid == "news_research" and latest_news:
+        if aid == "master_agent":
+            if not master_cfg["enabled"]:
+                task = "Master Agent dimatikan (switch global OFF). Entry & posisi berjalan tanpa supervisi CEO."
+            elif not master_active:
+                task = f"Master Agent OFF untuk mode {mode}. Nyalakan profil {mode} untuk mengaktifkannya."
+            else:
+                task = f"Mode {mode} · mengawasi entry baru & posisi terbuka ({len(open_pos)} posisi)"
+            if not last_out and decisions:
+                last_out = f"{decisions[0].get('action')}: {decisions[0].get('detail', '')}"[:180]
+            if not last_out:
+                last_out = "Belum ada keputusan. Menunggu sinyal entry berikutnya."
+        elif aid == "news_research" and latest_news:
             if not last_out:
                 last_out = (
                     f"Risk: {latest_news.risk_level} | Macro Bias: {latest_news.macro_bias} | "
@@ -130,18 +165,26 @@ def get_agents_roster(
                     f"(terakhir audit {eff.get('closed_count', 0)} trade)."
                 )
 
-        roster.append(
-            {
-                "id": aid,
-                "name": prof["name"],
-                "role": prof["role"],
-                "icon": prof["icon"],
-                "status": live_status,
-                "current_task": task,
-                "last_output": last_out,
-                "updated_at_utc": st.get("updated_at_utc"),
+        item: dict[str, Any] = {
+            "id": aid,
+            "name": prof["name"],
+            "role": prof["role"],
+            "icon": prof["icon"],
+            "status": live_status,
+            "current_task": task,
+            "last_output": last_out,
+            "updated_at_utc": st.get("updated_at_utc"),
+        }
+        if aid == "master_agent":
+            item["master"] = {
+                "enabled": bool(master_cfg["enabled"]),
+                "active_for_mode": master_active,
+                "mode": mode,
+                "mode_enabled": {
+                    k: bool(v.get("enabled")) for k, v in master_cfg["modes"].items()
+                },
             }
-        )
+        roster.append(item)
     return roster
 
 
@@ -158,7 +201,18 @@ def _build_agent_context(
         "paused": storage.is_bot_paused(),
         "now_utc": datetime.now(timezone.utc).isoformat(),
     }
-    if agent_id == "news_research":
+    if agent_id == "master_agent":
+        base["master_settings"] = merge_master_settings(storage.get_master_settings_raw())
+        base["recent_decisions"] = storage.get_master_decisions(limit=10)
+        base["latest_news"] = (storage.get_latest_news().model_dump() if storage.get_latest_news() else None)
+        base["smc_state"] = storage.get_smc_state()
+        base["open_positions"] = mt5_live.get("open_positions")
+        base["effectiveness"] = storage.get_effectiveness_metrics(limit=10)
+        base["skills"] = [
+            {"id": c["id"], "name": c["name"], "enabled": c["enabled"], "weight": c["weight"]}
+            for c in skill_mgr.list_categories()
+        ]
+    elif agent_id == "news_research":
         news = storage.get_latest_news()
         base["latest_news"] = news.model_dump() if news else None
     elif agent_id == "technical_analyst":
@@ -202,6 +256,22 @@ def _fallback_agent_reply(
     action_note: str = "",
 ) -> str:
     prefix = f"{action_note}\n\n" if action_note else ""
+    if agent_id == "master_agent":
+        cfg = ctx.get("master_settings") or {}
+        mode = str(ctx.get("trading_mode") or "")
+        mprof = (cfg.get("modes") or {}).get(mode, {})
+        decisions = ctx.get("recent_decisions") or []
+        lines = [
+            f"{prefix}[Master Agent (CEO)]",
+            f"Switch global: {'ON' if cfg.get('enabled') else 'OFF'} | Profil {mode}: "
+            f"{'ON' if mprof.get('enabled') else 'OFF'} | LLM: {'ON' if mprof.get('use_llm') else 'OFF'}",
+        ]
+        if decisions:
+            top = decisions[0]
+            lines.append(f"Keputusan terakhir ({top.get('kind')}): {top.get('action')} - {top.get('detail')}")
+        else:
+            lines.append("Belum ada keputusan tercatat.")
+        return "\n".join(lines)
     if agent_id == "news_research":
         n = ctx.get("latest_news")
         if n:
@@ -341,7 +411,7 @@ def chat_with_agent(
                 if agent_id == "news_research"
                 else (
                     settings.gemini_brain_model
-                    if agent_id == "development"
+                    if agent_id in ("development", "master_agent")
                     else settings.gemini_analyst_model
                 )
             )

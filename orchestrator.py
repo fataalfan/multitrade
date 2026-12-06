@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from agents.analyst_agent import MarketAnalystAgent
+from agents.master_agent import MasterAgent, apply_lot_multiplier
 from agents.meta_brain_agent import MetaBrainAgent
 from agents.news_agent import NewsResearchAgent
 from agents.pnl_agent import PnLAuditorAgent
@@ -234,6 +235,47 @@ class TradingOrchestrator:
             last_output=f"Approved={risk.approved} | Lot={risk.lot_size} | {risk.reason[:120]}",
         )
         logger.info("[RiskAgent] approved=%s | %s", risk.approved, risk.reason)
+
+        # Master Agent (CEO): final gate merging news, bias, spread, loss streak and analyst confidence
+        if risk.approved and signal.action in ("BUY", "SELL"):
+            try:
+                master_llm = self._get_gemini()
+            except Exception:
+                master_llm = None
+            master = MasterAgent(self.settings, self.storage, master_llm)
+            verdict = master.review_entry(
+                mode="CONSERVATIVE",
+                side=signal.action,
+                confidence=signal.confidence,
+                h1_bias=signal.h1_bias,
+                m5_bias=snapshot.m5.trend_label,
+                spread_points=snapshot.spread_points,
+                max_spread_points=self.settings.max_spread_points,
+                news=news,
+                setup=signal.setup_name,
+            )
+            if verdict is not None:
+                logger.info("[MasterAgent] %s | %s", verdict.action, verdict.summary)
+                if verdict.action == "VETO":
+                    risk = risk.model_copy(
+                        update={
+                            "approved": False,
+                            "reason": f"Master Agent VETO: {'; '.join(verdict.reasons[:3])}",
+                        }
+                    )
+                elif verdict.action == "REDUCE":
+                    new_lot = apply_lot_multiplier(
+                        risk.lot_size, verdict.lot_multiplier, spec.volume_min, spec.volume_step
+                    )
+                    ratio = (new_lot / risk.lot_size) if risk.lot_size > 0 else 1.0
+                    risk = risk.model_copy(
+                        update={
+                            "lot_size": new_lot,
+                            "risk_amount_usd": risk.risk_amount_usd * ratio,
+                            "risk_percent": risk.risk_percent * ratio,
+                            "reason": f"{risk.reason} | Master Agent REDUCE x{verdict.lot_multiplier}",
+                        }
+                    )
 
         execution: Optional[ExecutionResult] = None
         if risk.approved and signal.stop_loss is not None and signal.take_profit is not None:

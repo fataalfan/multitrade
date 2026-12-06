@@ -431,7 +431,7 @@
           </button>
           <button class="nav-btn" data-tab="agent" onclick="switchTab('agent', this)">
             <span>🤖 Agent &amp; Belajar</span>
-            <span class="nav-badge" id="badge-agents-count">4</span>
+            <span class="nav-badge" id="badge-agents-count">5</span>
           </button>
         </nav>
       </div>
@@ -444,6 +444,8 @@
         <button class="btn-block" onclick="triggerAction('/api/actions/run-once', {bypass_prefilter: true}, 'Siklus Analisa AI')">▶ Jalankan 1 Siklus AI</button>
         <button class="btn-block" onclick="openLlmModal()">⚙️ Ganti Model &amp; API AI</button>
         <div class="mode-hint mono" id="sidebar-llm-info">AI: memuat...</div>
+        <button class="btn-block" onclick="openMasterModal()">👑 Atur Master Agent</button>
+        <div class="mode-hint mono" id="sidebar-master-info">Master: memuat...</div>
       </div>
 
       <div class="side-box">
@@ -470,7 +472,8 @@
           <span class="pill" id="pill-session">SESSION</span>
         </div>
         <div class="topbar-right">
-          <button class="pill blue" id="topbar-llm-btn" onclick="openLlmModal()" title="Ganti Model & API Key AI (Sumopod / Gemini)" style="cursor:pointer;">🤖 AI Model</button>
+          <button class="pill green" id="topbar-master-btn" onclick="openMasterModal()" title="Switch &amp; Pengaturan Master Agent (CEO)" style="cursor:pointer;">👑 CEO: ...</button>
+          <button class="pill blue" id="topbar-llm-btn" onclick="openLlmModal()" title="Ganti Model &amp; API Key AI (Sumopod / Gemini)" style="cursor:pointer;">🤖 AI Model</button>
           <span class="mono kpi-sub" id="mt5-tick-info">Quote: -</span>
           <span class="mono kpi-sub" id="last-refresh">-</span>
           <span class="pill blue" id="auth-user-pill" style="display:none;"></span>
@@ -828,7 +831,7 @@
 
       <!-- ================= TAB 4: AGENT ================= -->
       <div class="tab-pane" id="tab-agent">
-        <div class="grid-4" id="agents-roster-grid">
+        <div class="grid-4" id="agents-roster-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
           <div class="agent-card"><div class="empty">Memuat status agent...</div></div>
         </div>
 
@@ -1016,6 +1019,36 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="master-modal">
+    <div class="modal-card" style="max-width:920px;">
+      <div class="modal-head">
+        <div>
+          <strong style="font-size:15px;">👑 Master Agent (CEO) — Switch &amp; Pengaturan</strong>
+          <div class="kpi-sub">Gerbang keputusan akhir: menggabungkan berita makro/mikro + konsensus skill, bisa mengecilkan lot, memveto entry, dan mengubah keputusan posisi saat market tidak sesuai ekspektasi.</div>
+        </div>
+        <button onclick="closeMasterModal()">✕ Tutup</button>
+      </div>
+
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;">
+        <input type="checkbox" id="master-global-enabled" />
+        <strong>SWITCH GLOBAL: Master Agent ON</strong>
+        <span class="kpi-sub">(OFF = semua mode berjalan tanpa supervisi CEO)</span>
+      </label>
+
+      <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:12px;" id="master-profile-grid"></div>
+
+      <div class="sec-title" style="margin-top:12px;">Keputusan Terakhir Master Agent</div>
+      <div class="scroll-box" style="max-height:170px;" id="master-decisions-box">
+        <div class="empty">Belum ada keputusan.</div>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button type="button" onclick="closeMasterModal()">Batal</button>
+        <button type="button" class="primary" id="btn-save-master" onclick="saveMasterSettings()">💾 Simpan Pengaturan Master Agent</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
@@ -1048,6 +1081,11 @@
     } catch (_) { btSelectedSkills = null; }
 
     const QUICK_PROMPTS = {
+      master_agent: [
+        "Apa keputusan terakhir Master Agent dan kenapa?",
+        "Apakah Master Agent aktif di mode saya sekarang?",
+        "Rangkum konsensus skill & risiko berita untuk entry berikutnya"
+      ],
       news_research: [
         "Apa risiko berita USD & XAUUSD hari ini?",
         "Apakah aman entry sekarang atau ada blackout news?",
@@ -1458,6 +1496,125 @@
       }
     }
 
+    /* ================= MASTER AGENT (CEO) ================= */
+    const MASTER_FIELDS = [
+      { k: "enabled", label: "Aktifkan Master Agent di mode ini", t: "bool" },
+      { k: "use_llm", label: "Minta opini LLM (CEO-AI) sebelum entry", t: "bool" },
+      { k: "min_confidence", label: "Min. confidence sinyal (0-1)", t: "num", step: 0.05 },
+      { k: "max_news_risk", label: "Risiko berita maksimum yang diizinkan", t: "sel", opts: ["LOW", "MEDIUM", "HIGH", "BLACKOUT"] },
+      { k: "require_macro_alignment", label: "Veto jika macro bias berlawanan", t: "bool" },
+      { k: "require_htf_alignment", label: "Veto jika bias H1/M5 berlawanan", t: "bool" },
+      { k: "max_spread_ratio", label: "Spread maks (× batas spread)", t: "num", step: 0.05 },
+      { k: "loss_streak_limit", label: "Istirahat setelah N loss beruntun (0=off)", t: "num", step: 1 },
+      { k: "max_opposition_ratio", label: "Veto jika bobot skill berlawanan ≥ rasio × searah", t: "num", step: 0.1 },
+      { k: "medium_risk_lot_multiplier", label: "Pengali lot saat berita MEDIUM", t: "num", step: 0.05 },
+      { k: "position_review", label: "Supervisi posisi terbuka", t: "bool" },
+      { k: "exit_on_thesis_break", label: "Close posisi minus jika H1+M5 berbalik", t: "bool" },
+      { k: "close_on_news_blackout_loss", label: "Cut loss saat BLACKOUT & macro melawan", t: "bool" },
+      { k: "lock_profit_on_news_risk", label: "Kunci profit (BE+) saat berita berisiko", t: "bool" },
+      { k: "confirm_reviews", label: "Konfirmasi berturut-turut sebelum bertindak", t: "num", step: 1 },
+      { k: "min_hold_seconds", label: "Tahan minimal (detik) sebelum dievaluasi", t: "num", step: 1 },
+    ];
+    const MASTER_MODE_LABEL = { CONSERVATIVE: "🛡️ Profil Konservatif", AGGRESSIVE: "⚡ Profil Agresif" };
+
+    function masterControlsHtml(m) {
+      const modeBtn = (key, label) => {
+        const on = !!(m.mode_enabled && m.mode_enabled[key]);
+        return `<button type="button" class="pill ${on ? "green" : "red"}" style="cursor:pointer;" onclick="event.stopPropagation();toggleMasterMode('${key}', ${!on})">${label}: ${on ? "ON" : "OFF"}</button>`;
+      };
+      return `
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;align-items:center;">
+          <button type="button" class="pill ${m.enabled ? "green" : "red"}" style="cursor:pointer;" onclick="event.stopPropagation();toggleMasterGlobal(${!m.enabled})">⏻ MASTER: ${m.enabled ? "ON" : "OFF"}</button>
+          ${modeBtn("CONSERVATIVE", "🛡️ Konservatif")}
+          ${modeBtn("AGGRESSIVE", "⚡ Agresif")}
+          <button type="button" style="padding:2px 8px;font-size:11px;" onclick="event.stopPropagation();openMasterModal()">⚙ Atur</button>
+        </div>`;
+    }
+
+    async function toggleMasterGlobal(on) {
+      try {
+        await apiFetch("/api/master/settings", { method: "PUT", body: JSON.stringify({ enabled: on }) });
+        showToast(`Master Agent global ${on ? "DIAKTIFKAN" : "DIMATIKAN"}.`);
+        await loadOverview();
+      } catch (err) { showToast(err.message, true); }
+    }
+
+    async function toggleMasterMode(mode, on) {
+      try {
+        await apiFetch("/api/master/settings", {
+          method: "PUT",
+          body: JSON.stringify({ modes: { [mode]: { enabled: on } } }),
+        });
+        showToast(`Master Agent mode ${mode === "CONSERVATIVE" ? "Konservatif" : "Agresif"} ${on ? "ON" : "OFF"}.`);
+        await loadOverview();
+      } catch (err) { showToast(err.message, true); }
+    }
+
+    function renderMasterProfiles(settings) {
+      const grid = document.getElementById("master-profile-grid");
+      grid.innerHTML = ["CONSERVATIVE", "AGGRESSIVE"].map(mode => {
+        const prof = (settings.modes || {})[mode] || {};
+        const rows = MASTER_FIELDS.map(f => {
+          const id = `mf-${mode}-${f.k}`;
+          const v = prof[f.k];
+          let input = "";
+          if (f.t === "bool") input = `<input type="checkbox" id="${id}" data-mode="${mode}" data-key="${f.k}" data-type="bool" ${v ? "checked" : ""} />`;
+          else if (f.t === "sel") input = `<select id="${id}" data-mode="${mode}" data-key="${f.k}" data-type="sel" style="width:96px;">${f.opts.map(o => `<option value="${o}" ${o === v ? "selected" : ""}>${o}</option>`).join("")}</select>`;
+          else input = `<input type="number" id="${id}" step="${f.step}" data-mode="${mode}" data-key="${f.k}" data-type="num" value="${escapeHtml(v)}" style="width:76px;" />`;
+          return `<label class="cat-param-item"><span>${escapeHtml(f.label)}</span>${input}</label>`;
+        }).join("");
+        return `<div class="card" style="margin:0;"><h2><span>${MASTER_MODE_LABEL[mode]}</span></h2>${rows}</div>`;
+      }).join("");
+    }
+
+    async function openMasterModal() {
+      document.getElementById("master-modal").classList.add("open");
+      try {
+        const res = await apiFetch("/api/master/settings");
+        document.getElementById("master-global-enabled").checked = !!res.settings.enabled;
+        renderMasterProfiles(res.settings);
+        const box = document.getElementById("master-decisions-box");
+        const decs = res.decisions || [];
+        box.innerHTML = decs.length ? decs.map(d => `
+          <div class="lesson-item">
+            <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+              <strong style="font-size:12px;">${escapeHtml(d.kind)} · ${escapeHtml(d.action)}</strong>
+              <span class="kpi-sub mono">${escapeHtml(d.mode || "")} · ${fmtTimeLocal(d.timestamp_utc)}</span>
+            </div>
+            <div class="kpi-sub" style="color:var(--text);">${escapeHtml(d.detail || "")}</div>
+          </div>`).join("") : `<div class="empty">Belum ada keputusan.</div>`;
+      } catch (err) { showToast(err.message, true); }
+    }
+
+    function closeMasterModal() {
+      document.getElementById("master-modal").classList.remove("open");
+    }
+
+    async function saveMasterSettings() {
+      const modes = { CONSERVATIVE: {}, AGGRESSIVE: {} };
+      document.querySelectorAll("#master-profile-grid [data-key]").forEach(el => {
+        const mode = el.getAttribute("data-mode");
+        const key = el.getAttribute("data-key");
+        const type = el.getAttribute("data-type");
+        modes[mode][key] = type === "bool" ? el.checked : (type === "num" ? Number(el.value) : el.value);
+      });
+      const btn = document.getElementById("btn-save-master");
+      btn.disabled = true;
+      try {
+        await apiFetch("/api/master/settings", {
+          method: "PUT",
+          body: JSON.stringify({ enabled: document.getElementById("master-global-enabled").checked, modes }),
+        });
+        showToast("Pengaturan Master Agent disimpan & langsung aktif.");
+        closeMasterModal();
+        await loadOverview();
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     async function apiFetch(url, opts = {}) {
       const res = await fetch(url, { ...opts, headers: { ...getHeaders(), ...(opts.headers || {}) } });
       if (res.status === 401) {
@@ -1679,7 +1836,8 @@
         el.innerHTML = `<div class="empty">Belum ada skill terdaftar.</div>`;
         return;
       }
-      el.innerHTML = categories.map(c => {
+      const stripCats = categories.filter(c => c.id !== "tp_trailing");
+      el.innerHTML = stripCats.map(c => {
         const p = perfMap[c.id] || {};
         const dTrades = p.daily_trades || 0;
         const tTrades = p.total_trades || 0;
@@ -1819,8 +1977,10 @@
             </div>
             <div class="kpi-sub" style="margin-bottom:6px;">${escapeHtml(c.description || "")}</div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
-              <span class="pill blue">WR Harian: ${escapeHtml(dWr)}</span>
-              <span class="pill green">WR Total: ${escapeHtml(tWr)}</span>
+              ${c.id === "tp_trailing"
+                ? `<span class="pill purple">🎯 Skill Manajemen Posisi (bukan sinyal entry)</span>`
+                : `<span class="pill blue">WR Harian: ${escapeHtml(dWr)}</span>
+              <span class="pill green">WR Total: ${escapeHtml(tWr)}</span>`}
             </div>
             <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
               <span class="pill gold">Bobot ${c.weight}/10</span>
@@ -2016,7 +2176,7 @@
 
       grid.innerHTML = agents.map(a => {
         const isSel = a.id === selectedAgentId;
-        const stCls = a.status === "WORKING" ? "purple" : (a.status === "ACTIVE" ? "green" : (a.status === "PAUSED" ? "amber" : "blue"));
+        const stCls = a.status === "WORKING" ? "purple" : (a.status === "ACTIVE" ? "green" : (a.status === "PAUSED" ? "amber" : (a.status === "OFF" ? "red" : "blue")));
         return `
           <div class="agent-card ${isSel ? "selected" : ""}" onclick="selectAgent('${escapeHtml(a.id)}')">
             <div class="agent-head">
@@ -2025,8 +2185,26 @@
             </div>
             <div class="kpi-sub" style="color:var(--text);">${escapeHtml(a.current_task)}</div>
             <div class="kpi-sub" style="font-size:11px;">${escapeHtml(a.last_output || a.role)}</div>
+            ${a.master ? masterControlsHtml(a.master) : ""}
           </div>`;
       }).join("");
+
+      const masterAgent = agents.find(a => a.id === "master_agent");
+      const masterInfoEl = document.getElementById("sidebar-master-info");
+      const topMasterBtn = document.getElementById("topbar-master-btn");
+      if (masterAgent && masterAgent.master) {
+        const mm = masterAgent.master;
+        const mLabel = mm.mode === "CONSERVATIVE" ? "Konservatif" : "Agresif";
+        if (masterInfoEl) {
+          masterInfoEl.textContent = !mm.enabled
+            ? "Master: OFF (global)"
+            : `Master: ${mm.active_for_mode ? "ON" : "OFF"} · mode ${mLabel}`;
+        }
+        if (topMasterBtn) {
+          topMasterBtn.textContent = mm.active_for_mode ? `👑 CEO: ON (${mLabel})` : "👑 CEO: OFF";
+          topMasterBtn.className = `pill ${mm.active_for_mode ? "green" : "red"}`;
+        }
+      }
 
       const active = agents.find(a => a.id === selectedAgentId);
       if (active) {
