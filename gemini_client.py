@@ -54,7 +54,87 @@ def _strip_json_fences(raw_text: str) -> str:
     m = re.match(r"^```(?:json)?\s*\n?(.*?)\n?```$", txt, flags=re.DOTALL | re.IGNORECASE)
     if m:
         return m.group(1).strip()
+    start = txt.find("{")
+    end = txt.rfind("}")
+    if start != -1 and end > start and (start > 0 or end < len(txt) - 1):
+        return txt[start : end + 1].strip()
     return txt
+
+
+class _SchemaEchoError(ValueError):
+    """Raised when an LLM returns the JSON Schema definition instead of filled data."""
+
+
+def _describe_schema_field(prop: dict[str, Any], defs: dict[str, Any]) -> Any:
+    if "$ref" in prop:
+        ref_name = str(prop["$ref"]).split("/")[-1]
+        prop = defs.get(ref_name, prop)
+    if "enum" in prop and isinstance(prop["enum"], list):
+        return " | ".join(str(x) for x in prop["enum"])
+    if "anyOf" in prop and isinstance(prop["anyOf"], list):
+        parts = []
+        nullable = False
+        for opt in prop["anyOf"]:
+            if isinstance(opt, dict) and opt.get("type") == "null":
+                nullable = True
+            elif isinstance(opt, dict):
+                parts.append(_describe_schema_field(opt, defs))
+        base = parts[0] if len(parts) == 1 else parts
+        return f"{base} (or null)" if nullable and not isinstance(base, (dict, list)) else base
+    t = prop.get("type")
+    if t == "boolean":
+        return False
+    if t in ("number", "float"):
+        return 0.0
+    if t == "integer":
+        return 0
+    if t == "array":
+        return []
+    if t == "object":
+        return {}
+    return str(prop.get("description") or "string")[:80]
+
+
+def _build_json_template_instruction(schema_model: Type[BaseModel]) -> str:
+    schema = schema_model.model_json_schema()
+    props = schema.get("properties") or {}
+    defs = schema.get("$defs") or {}
+    template: dict[str, Any] = {}
+    field_notes: list[str] = []
+    for key, prop in props.items():
+        if not isinstance(prop, dict):
+            continue
+        template[key] = _describe_schema_field(prop, defs)
+        desc = str(prop.get("description") or "").strip()
+        if desc:
+            field_notes.append(f"- {key}: {desc}")
+    notes_block = ("\nField notes:\n" + "\n".join(field_notes)) if field_notes else ""
+    return (
+        "CRITICAL OUTPUT FORMAT:\n"
+        "Respond ONLY with a single raw JSON DATA OBJECT (no markdown fences, no commentary) "
+        "filling in actual values for these exact keys:\n"
+        f"{json.dumps(template, ensure_ascii=False, indent=2)}"
+        f"{notes_block}\n"
+        'NEVER echo a JSON Schema (do NOT output top-level keys like "properties", "$defs", "required", "title", or "description" unless listed above).'
+    )
+
+
+def _extract_model_dict(raw_text: str, schema_model: Type[BaseModel]) -> dict[str, Any]:
+    cleaned = _strip_json_fences(raw_text)
+    obj = json.loads(cleaned)
+    if not isinstance(obj, dict):
+        raise ValueError(f"Expected JSON object, got {type(obj).__name__}")
+    expected_keys = set(schema_model.model_fields.keys())
+    # Unwrap common proxy/assistant wrappers like {"data": {...}} or {"TradeSignal": {...}}
+    for wrapper_key in ("data", "result", "output", "response", schema_model.__name__):
+        inner = obj.get(wrapper_key)
+        if isinstance(inner, dict) and (set(inner.keys()) & expected_keys):
+            obj = inner
+            break
+    # Detect echoed JSON Schema (`{"description": ..., "properties": {...}, "type": "object"}`)
+    if not (set(obj.keys()) & expected_keys) and ("properties" in obj or ("description" in obj and "type" in obj)):
+        raise _SchemaEchoError("Model returned JSON Schema definition instead of data.")
+    return obj
 
 
 class GeminiStructuredClient:
@@ -224,12 +304,8 @@ class GeminiStructuredClient:
         temperature: float,
     ) -> T:
         if self.is_openai_compat:
-            schema_json = json.dumps(schema_model.model_json_schema(), ensure_ascii=False)
-            strict_sys = (
-                f"{system_instruction}\n\n"
-                "CRITICAL: Respond ONLY with valid raw JSON (no markdown fences) matching this JSON Schema:\n"
-                f"{schema_json}"
-            )
+            format_guide = _build_json_template_instruction(schema_model)
+            strict_sys = f"{system_instruction}\n\n{format_guide}"
             raw_json = self._openai_chat(
                 model=model,
                 system_instruction=strict_sys,
@@ -237,7 +313,25 @@ class GeminiStructuredClient:
                 temperature=temperature,
                 json_mode=True,
             )
-            return schema_model.model_validate_json(_strip_json_fences(raw_json))
+            try:
+                parsed = _extract_model_dict(raw_json, schema_model)
+                return schema_model.model_validate(parsed)
+            except Exception as first_err:
+                retry_prompt = (
+                    f"{prompt}\n\n"
+                    f"PREVIOUS RESPONSE FAILED VALIDATION ({type(first_err).__name__}: {str(first_err)[:220]}).\n"
+                    "You MUST output ONLY a single valid JSON data object with filled values for keys: "
+                    f"{list(schema_model.model_fields.keys())}. Do NOT return a schema."
+                )
+                raw_retry = self._openai_chat(
+                    model=model,
+                    system_instruction=strict_sys,
+                    prompt=retry_prompt,
+                    temperature=min(temperature, 0.1),
+                    json_mode=True,
+                )
+                parsed_retry = _extract_model_dict(raw_retry, schema_model)
+                return schema_model.model_validate(parsed_retry)
 
         kwargs: dict[str, Any] = {
             "model": model,

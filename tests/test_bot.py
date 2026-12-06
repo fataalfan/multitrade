@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -1377,6 +1378,52 @@ class TestFallbackAndNewsFeed(unittest.TestCase):
                 self.assertEqual(orch.settings.gemini_news_model, "gemini-2.5-flash")
                 self.assertEqual(orch.settings.gemini_analyst_model, "deepseek-chat")
                 self.assertEqual(orch.settings.llm_provider, "sumopod")
+
+    def test_sumopod_schema_echo_retry_and_wrapped_json(self) -> None:
+        cli = GeminiStructuredClient("sk-sumopod-test", fallback_model="gpt-4o-mini")
+        responses = [
+            json.dumps(
+                {
+                    "description": "Structured output from the Market Analyst Agent.",
+                    "properties": {"action": {"type": "string"}},
+                    "type": "object",
+                }
+            ),
+            json.dumps(
+                {
+                    "data": {
+                        "action": "WAIT",
+                        "confidence": 0.42,
+                        "setup_name": "NO_SETUP",
+                        "entry_price": None,
+                        "stop_loss": None,
+                        "take_profit": None,
+                        "h1_bias": "BULLISH",
+                        "m5_structure": "Consolidation",
+                        "m1_trigger": "None",
+                        "reasoning": "Belum ada setup valid",
+                    }
+                }
+            ),
+        ]
+        captured_sys: list[str] = []
+
+        def fake_openai_chat(**kwargs):
+            captured_sys.append(kwargs["system_instruction"])
+            return responses.pop(0)
+
+        cli._openai_chat = fake_openai_chat  # type: ignore[method-assign]
+        res = cli.generate_structured(
+            model="gpt-4o-mini",
+            system_instruction="Analyze XAUUSD.",
+            prompt="Analyze now.",
+            schema_model=TradeSignal,
+        )
+        self.assertEqual(res.action, "WAIT")
+        self.assertEqual(res.h1_bias, "BULLISH")
+        self.assertEqual(len(captured_sys), 2)
+        self.assertIn("NEVER echo a JSON Schema", captured_sys[0])
+
 
     def test_filter_usd_events_and_parse_rss(self) -> None:
         now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)

@@ -1836,8 +1836,19 @@
         el.innerHTML = `<div class="empty">Belum ada skill terdaftar.</div>`;
         return;
       }
-      const stripCats = categories.filter(c => c.id !== "tp_trailing");
-      el.innerHTML = stripCats.map(c => {
+      el.innerHTML = categories.map(c => {
+        if (c.id === "tp_trailing") {
+          const modes = [c.use_in_aggressive ? "Agresif" : "", c.use_in_conservative ? "Konservatif" : ""].filter(Boolean).join(" · ") || "-";
+          return `
+          <div class="skill-mini">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:5px;">
+              <strong style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</strong>
+              <span class="pill ${c.enabled ? "green" : "red"}" style="padding:1px 6px;font-size:10px;">${c.enabled ? "ON" : "OFF"}</span>
+            </div>
+            <div class="kv-row"><span>Fungsi</span><span>Manajemen TP</span></div>
+            <div class="kv-row"><span>Ritme</span><span>${escapeHtml(modes)}</span></div>
+          </div>`;
+        }
         const p = perfMap[c.id] || {};
         const dTrades = p.daily_trades || 0;
         const tTrades = p.total_trades || 0;
