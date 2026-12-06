@@ -4,6 +4,7 @@ set -euo pipefail
 export WINEPREFIX="${WINEPREFIX:-/mt5/wineprefix}"
 export WINEARCH=win64
 export WINEDEBUG=-all
+export WINEDLLOVERRIDES="mscoree,mshtml="
 export DISPLAY=:99
 
 MT5_EXE="${WINEPREFIX}/drive_c/Program Files/MetaTrader 5/terminal64.exe"

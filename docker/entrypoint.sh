@@ -4,6 +4,7 @@ set -euo pipefail
 export WINEPREFIX="${WINEPREFIX:-/mt5/wineprefix}"
 export WINEARCH=win64
 export WINEDEBUG=-all
+export WINEDLLOVERRIDES="mscoree,mshtml="
 export DISPLAY=:99
 
 mkdir -p /mt5 /app/data /app/skills /app/mt5_installer /var/log/supervisor
