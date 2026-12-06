@@ -345,6 +345,33 @@
     .tab-pane, .sub-pane { display: none; }
     .tab-pane.active, .sub-pane.active { display: block; }
 
+    /* ACCOUNT MODAL */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(4, 7, 13, 0.78);
+      display: none; align-items: center; justify-content: center; padding: 16px; z-index: 60;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%; max-width: 780px; max-height: 90vh; overflow-y: auto;
+      background: var(--panel); border: 1px solid var(--border-strong); border-radius: 14px;
+      padding: 18px 20px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+    .modal-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding-bottom: 10px; margin-bottom: 14px; border-bottom: 1px solid var(--border);
+    }
+    .acc-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+      background: var(--panel-2); margin-bottom: 8px;
+    }
+    .acc-item.active { border-color: rgba(34, 197, 94, 0.65); background: rgba(34, 197, 94, 0.07); }
+    .acc-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .acc-form-grid label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .acc-form-grid input[type="text"], .acc-form-grid input[type="number"], .acc-form-grid input[type="password"] {
+      width: 100%; padding: 7px 9px;
+    }
+
     @media (max-width: 1160px) {
       .app-shell { grid-template-columns: 1fr; }
       aside.sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
@@ -375,6 +402,16 @@
           <button class="mode-btn" id="btn-mode-conservative" onclick="setTradingMode('CONSERVATIVE')">🛡️ Konservatif</button>
         </div>
         <div class="mode-hint" id="mode-hint">Memuat karakter trading...</div>
+      </div>
+
+      <div class="side-box">
+        <div class="sec-title">Akun MT5 Tersimpan</div>
+        <select id="sidebar-account-select" style="width:100%;margin-bottom:7px;"></select>
+        <div class="mode-grid" style="margin-bottom:6px;">
+          <button class="primary" id="btn-quick-switch" onclick="quickSwitchAccount()">⇄ Switch</button>
+          <button onclick="openAccountModal()">⚙ Kelola</button>
+        </div>
+        <div class="mode-hint mono" id="sidebar-account-info">Memuat akun aktif...</div>
       </div>
 
       <div>
@@ -842,6 +879,65 @@
     </main>
   </div>
 
+  <div class="modal-backdrop" id="account-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <strong style="font-size:15px;">Kelola &amp; Switch Akun MT5</strong>
+          <div class="kpi-sub">Simpan beberapa akun Demo/Live secara persisten dan pindah akun dalam 1 klik.</div>
+        </div>
+        <button onclick="closeAccountModal()">✕ Tutup</button>
+      </div>
+
+      <div class="grid-equal" style="gap:16px;">
+        <div>
+          <div class="sec-title" style="margin-bottom:8px;">Daftar Akun Tersimpan</div>
+          <div id="saved-accounts-list" class="scroll-box" style="max-height:360px;">
+            <div class="empty">Belum ada akun tersimpan.</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-title" style="margin-bottom:8px;" id="acc-form-title">Tambah Akun Baru</div>
+          <input type="hidden" id="acc-edit-id" value="" />
+          <div class="acc-form-grid">
+            <div>
+              <label for="acc-label">Label Akun</label>
+              <input type="text" id="acc-label" placeholder="Misal: HFM Demo Scalping" />
+            </div>
+            <div>
+              <label for="acc-login">Nomor Login MT5</label>
+              <input type="number" id="acc-login" placeholder="235403088" />
+            </div>
+            <div>
+              <label for="acc-password">Password MT5</label>
+              <input type="password" id="acc-password" placeholder="Password trader MT5" />
+            </div>
+            <div>
+              <label for="acc-server">Server Broker</label>
+              <input type="text" id="acc-server" placeholder="HFMarketsGlobal-Demo4" />
+            </div>
+            <div>
+              <label for="acc-symbol">Symbol Default</label>
+              <input type="text" id="acc-symbol" value="XAUUSD" />
+            </div>
+            <div style="display:flex;align-items:flex-end;padding-bottom:6px;">
+              <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--text);">
+                <input type="checkbox" id="acc-demo-only" checked />
+                <span>Demo Only (blokir Real)</span>
+              </label>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+            <button onclick="saveAccountProfile(false)">💾 Simpan</button>
+            <button class="primary" onclick="saveAccountProfile(true)">⇄ Simpan &amp; Aktifkan</button>
+            <button onclick="resetAccountForm()">Reset Form</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
@@ -852,6 +948,8 @@
     let latestSkillPerf = {};
     let latestLessons = [];
     let latestAgents = [];
+    let latestAccounts = [];
+    let latestActiveAccountId = null;
     let selectedCategoryId = localStorage.getItem("mt5_selected_category") || "strict_execution_rules";
     let selectedAgentId = localStorage.getItem("mt5_selected_agent") || "development";
     let activeChartTf = localStorage.getItem("mt5_chart_tf") || "M1";
@@ -981,6 +1079,180 @@
       window.location.href = "/";
     }
 
+    function renderAccountsUI(accounts, activeId, cfg) {
+      const sel = document.getElementById("sidebar-account-select");
+      const infoEl = document.getElementById("sidebar-account-info");
+      if (!sel || !infoEl) return;
+
+      const prevChoice = sel.value;
+      if (!accounts.length) {
+        sel.innerHTML = `<option value="">Belum ada akun tersimpan</option>`;
+        infoEl.textContent = "Klik ⚙ Kelola untuk menambah akun MT5.";
+      } else {
+        sel.innerHTML = accounts.map(a => {
+          const modeTag = a.demo_only ? "DEMO" : "LIVE";
+          const activeTag = a.is_active ? " ★" : "";
+          return `<option value="${escapeHtml(a.account_id)}">${escapeHtml(a.label)} (#${a.login} · ${modeTag})${activeTag}</option>`;
+        }).join("");
+        const hasPrev = accounts.some(a => a.account_id === prevChoice);
+        if (hasPrev && document.activeElement === sel) sel.value = prevChoice;
+        else if (activeId) sel.value = activeId;
+
+        const cur = accounts.find(a => a.is_active) || accounts[0];
+        infoEl.textContent = `Aktif: #${cur.login} · ${cur.server} (${cur.demo_only ? "DEMO" : "LIVE"})`;
+      }
+
+      const listEl = document.getElementById("saved-accounts-list");
+      if (!listEl) return;
+      if (!accounts.length) {
+        listEl.innerHTML = `<div class="empty">Belum ada akun tersimpan. Tambahkan akun di formulir sebelah kanan.</div>`;
+        return;
+      }
+      listEl.innerHTML = accounts.map(a => {
+        const modePill = a.demo_only
+          ? `<span class="pill blue">DEMO</span>`
+          : `<span class="pill red">LIVE</span>`;
+        const activePill = a.is_active
+          ? `<span class="pill green">AKTIF</span>`
+          : `<button class="primary" onclick="activateSavedAccount('${escapeHtml(a.account_id)}')">Aktifkan</button>`;
+        const delBtn = a.is_active
+          ? ""
+          : `<button class="danger" onclick="deleteSavedAccount('${escapeHtml(a.account_id)}')">Hapus</button>`;
+        return `
+          <div class="acc-item ${a.is_active ? "active" : ""}">
+            <div>
+              <div><strong>${escapeHtml(a.label)}</strong> ${modePill}</div>
+              <div class="kpi-sub mono">#${a.login} · ${escapeHtml(a.server)} · ${escapeHtml(a.symbol || "XAUUSD")}</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              ${activePill}
+              <button onclick="editSavedAccount('${escapeHtml(a.account_id)}')">Edit</button>
+              ${delBtn}
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function openAccountModal() {
+      document.getElementById("account-modal").classList.add("open");
+      renderAccountsUI(latestAccounts, latestActiveAccountId, latestOverview ? latestOverview.config : {});
+    }
+
+    function closeAccountModal() {
+      document.getElementById("account-modal").classList.remove("open");
+    }
+
+    function resetAccountForm() {
+      document.getElementById("acc-form-title").textContent = "Tambah Akun Baru";
+      document.getElementById("acc-edit-id").value = "";
+      document.getElementById("acc-label").value = "";
+      document.getElementById("acc-login").value = "";
+      document.getElementById("acc-password").value = "";
+      document.getElementById("acc-password").placeholder = "Password trader MT5";
+      document.getElementById("acc-server").value = "";
+      document.getElementById("acc-symbol").value = "XAUUSD";
+      document.getElementById("acc-demo-only").checked = true;
+    }
+
+    function editSavedAccount(accountId) {
+      const a = latestAccounts.find(x => x.account_id === accountId);
+      if (!a) return;
+      document.getElementById("acc-form-title").textContent = `Edit Akun: ${a.label}`;
+      document.getElementById("acc-edit-id").value = a.account_id;
+      document.getElementById("acc-label").value = a.label;
+      document.getElementById("acc-login").value = a.login;
+      document.getElementById("acc-password").value = "";
+      document.getElementById("acc-password").placeholder = "(Biarkan kosong jika password tidak berubah)";
+      document.getElementById("acc-server").value = a.server;
+      document.getElementById("acc-symbol").value = a.symbol || "XAUUSD";
+      document.getElementById("acc-demo-only").checked = !!a.demo_only;
+    }
+
+    async function quickSwitchAccount() {
+      const sel = document.getElementById("sidebar-account-select");
+      const accountId = sel ? sel.value : "";
+      if (!accountId) return openAccountModal();
+      await activateSavedAccount(accountId);
+    }
+
+    async function activateSavedAccount(accountId) {
+      const acc = latestAccounts.find(x => x.account_id === accountId);
+      if (acc && !acc.demo_only && !confirm(`Pindah ke akun LIVE/REAL #${acc.login} (${acc.server})? Trading akan dieksekusi di akun REAL!`)) {
+        return;
+      }
+      try {
+        showToast("Menghubungkan MT5 ke akun pilihan...");
+        const res = await apiFetch(`/api/accounts/${encodeURIComponent(accountId)}/activate`, {
+          method: "POST",
+          body: JSON.stringify({ verify_connection: true }),
+        });
+        const bal = res.account_info && res.account_info.balance !== undefined
+          ? ` (Balance: ${res.account_info.balance} ${res.account_info.currency || ""})`
+          : "";
+        showToast(`Berhasil switch ke akun #${res.account.login}${bal}`);
+        await loadOverview();
+        loadMarketChart();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function saveAccountProfile(activateNow) {
+      const editId = document.getElementById("acc-edit-id").value.trim() || null;
+      const label = document.getElementById("acc-label").value.trim();
+      const login = Number(document.getElementById("acc-login").value);
+      const password = document.getElementById("acc-password").value;
+      const server = document.getElementById("acc-server").value.trim();
+      const symbol = document.getElementById("acc-symbol").value.trim() || "XAUUSD";
+      const demoOnly = document.getElementById("acc-demo-only").checked;
+
+      if (!label || !login || !server) {
+        showToast("Label, Nomor Login MT5, dan Server wajib diisi.", true);
+        return;
+      }
+      if (!demoOnly && activateNow && !confirm(`Aktifkan akun LIVE/REAL #${login} (${server})?`)) {
+        return;
+      }
+      try {
+        if (activateNow) showToast("Menyimpan & memverifikasi login MT5...");
+        const res = await apiFetch("/api/accounts", {
+          method: "POST",
+          body: JSON.stringify({
+            account_id: editId,
+            label,
+            login,
+            password,
+            server,
+            symbol,
+            demo_only: demoOnly,
+            activate: activateNow,
+            verify_connection: activateNow,
+          }),
+        });
+        showToast(activateNow
+          ? `Akun #${res.account.login} tersimpan & aktif!`
+          : `Akun "${res.account.label}" tersimpan.`);
+        resetAccountForm();
+        await loadOverview();
+        if (activateNow) loadMarketChart();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function deleteSavedAccount(accountId) {
+      const acc = latestAccounts.find(x => x.account_id === accountId);
+      if (!confirm(`Hapus akun tersimpan "${acc ? acc.label : accountId}"?`)) return;
+      try {
+        await apiFetch(`/api/accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" });
+        showToast("Akun tersimpan dihapus.");
+        await loadOverview();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
     async function apiFetch(url, opts = {}) {
       const res = await fetch(url, { ...opts, headers: { ...getHeaders(), ...(opts.headers || {}) } });
       if (res.status === 401) {
@@ -1047,6 +1319,9 @@
       latestSkillPerf = data.skill_performance || {};
       latestLessons = data.lessons || [];
       latestAgents = data.agents || [];
+      latestAccounts = data.accounts || [];
+      latestActiveAccountId = data.active_account ? data.active_account.account_id : null;
+      renderAccountsUI(latestAccounts, latestActiveAccountId, cfg);
       accountCurrency = String(cfg.currency || (mt5.account && mt5.account.currency) || "USD").toUpperCase();
 
       currentPaused = !!cfg.paused;

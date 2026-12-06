@@ -431,6 +431,220 @@ class TestWebDashboard(unittest.TestCase):
             auth = client.get("/api/overview", headers={"X-Dashboard-Token": "secret-vps-token"})
             self.assertEqual(auth.status_code, 200)
 
+    def test_username_password_login_and_session_auth(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            web_dir = Path(__file__).resolve().parent.parent / "web"
+            settings = Settings(
+                base_dir=root,
+                data_dir=root / "data",
+                db_path=root / "data" / "dash.db",
+                skills_dir=root / "skills",
+                active_skill_path=root / "skills" / "xauusd_h1_m5_m1_active.md",
+                proposals_dir=root / "skills" / "proposals",
+                backups_dir=root / "skills" / "backups",
+                web_dir=web_dir,
+                web_username="trader",
+                web_password="SuperSecretPassword123!",
+            )
+            settings.ensure_dirs()
+            settings.active_skill_path.write_text("# Active Skill\n", encoding="utf-8")
+
+            class _OfflineBridge:
+                def __init__(self, _cfg) -> None:
+                    pass
+
+                def connect(self) -> None:
+                    raise RuntimeError("MT5 offline in unit test")
+
+                def shutdown(self) -> None:
+                    pass
+
+            client = TestClient(create_app(settings, bridge_factory=_OfflineBridge))
+
+            # Unauthenticated GET / serves login form (not dashboard HTML)
+            login_page = client.get("/")
+            self.assertEqual(login_page.status_code, 200)
+            self.assertIn('id="login-form"', login_page.text)
+            self.assertNotIn("sidebar-guardrails", login_page.text)
+
+            # Unauthenticated API and auth status
+            self.assertEqual(client.get("/api/overview").status_code, 401)
+            st_before = client.get("/api/auth/status").json()
+            self.assertTrue(st_before["password_login_enabled"])
+            self.assertFalse(st_before["authenticated"])
+
+            # Wrong credentials -> 401
+            bad_login = client.post(
+                "/api/auth/login",
+                json={"username": "trader", "password": "wrong"},
+            )
+            self.assertEqual(bad_login.status_code, 401)
+
+            # Valid credentials -> sets HttpOnly session cookie
+            ok_login = client.post(
+                "/api/auth/login",
+                json={"username": "trader", "password": "SuperSecretPassword123!"},
+            )
+            self.assertEqual(ok_login.status_code, 200)
+            self.assertTrue(ok_login.json()["ok"])
+            self.assertIn("mt5_session", client.cookies)
+
+            # Authenticated GET / and /api/overview succeed
+            dash_page = client.get("/")
+            self.assertEqual(dash_page.status_code, 200)
+            self.assertIn("sidebar-guardrails", dash_page.text)
+            self.assertEqual(client.get("/api/overview").status_code, 200)
+            st_after = client.get("/api/auth/status").json()
+            self.assertTrue(st_after["authenticated"])
+            self.assertEqual(st_after["username"], "trader")
+
+            # Logout clears cookie and locks access again
+            logout_res = client.post("/api/auth/logout")
+            self.assertEqual(logout_res.status_code, 200)
+            self.assertEqual(client.get("/api/overview").status_code, 401)
+            self.assertIn('id="login-form"', client.get("/").text)
+
+            # Rate limiting after 5 failed attempts
+            for _ in range(5):
+                r = client.post(
+                    "/api/auth/login",
+                    json={"username": "trader", "password": "wrong-again"},
+                )
+                self.assertEqual(r.status_code, 401)
+            blocked = client.post(
+                "/api/auth/login",
+                json={"username": "trader", "password": "SuperSecretPassword123!"},
+            )
+            self.assertEqual(blocked.status_code, 429)
+
+    def test_saved_mt5_accounts_and_hot_switch(self) -> None:
+        from orchestrator import TradingOrchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            web_dir = Path(__file__).resolve().parent.parent / "web"
+            settings = Settings(
+                base_dir=root,
+                data_dir=root / "data",
+                db_path=root / "data" / "dash.db",
+                skills_dir=root / "skills",
+                active_skill_path=root / "skills" / "xauusd_h1_m5_m1_active.md",
+                proposals_dir=root / "skills" / "proposals",
+                backups_dir=root / "skills" / "backups",
+                web_dir=web_dir,
+                mt5_login=235403088,
+                mt5_password="init-password",
+                mt5_server="HFMarketsGlobal-Demo4",
+                mt5_symbol="XAUUSD",
+                demo_only=True,
+            )
+            settings.ensure_dirs()
+            settings.active_skill_path.write_text("# Active Skill\n", encoding="utf-8")
+
+            seen_logins: list[int | None] = []
+
+            class _MultiAccBridge:
+                def __init__(self, cfg: Settings) -> None:
+                    self.cfg = cfg
+
+                def connect(self) -> None:
+                    seen_logins.append(self.cfg.mt5_login)
+                    if self.cfg.mt5_login == 99999999:
+                        raise PermissionError("DEMO_ONLY blocked non-demo test account")
+
+                def shutdown(self) -> None:
+                    pass
+
+                def get_account_info(self) -> dict:
+                    return {
+                        "login": self.cfg.mt5_login,
+                        "server": self.cfg.mt5_server,
+                        "balance": 5000.0 if self.cfg.mt5_login == 235403088 else 12000.0,
+                        "equity": 5000.0 if self.cfg.mt5_login == 235403088 else 12000.0,
+                        "currency": "USD",
+                        "is_demo": True,
+                        "algo_trading_enabled": True,
+                    }
+
+                def get_open_positions(self, magic_only: bool = False) -> list:
+                    return []
+
+                def get_closed_trades(self, **kwargs) -> list:
+                    return []
+
+                def get_market_snapshot(self, bars: int = 30):
+                    raise RuntimeError("Snapshot not needed in account switch test")
+
+            client = TestClient(create_app(settings, bridge_factory=_MultiAccBridge))
+
+            # Seeded default account from .env without leaking plaintext password
+            listed = client.get("/api/accounts")
+            self.assertEqual(listed.status_code, 200)
+            accs = listed.json()["accounts"]
+            self.assertEqual(len(accs), 1)
+            self.assertEqual(accs[0]["login"], 235403088)
+            self.assertTrue(accs[0]["is_active"])
+            self.assertTrue(accs[0]["has_password"])
+            self.assertNotIn("password", accs[0])
+
+            # Orchestrator tracks epoch from DB
+            orch = TradingOrchestrator(settings)
+            self.assertEqual(orch.settings.mt5_login, 235403088)
+
+            # Save second demo account and activate it immediately
+            save2 = client.post(
+                "/api/accounts",
+                json={
+                    "label": "Demo Scalping #2",
+                    "login": 77889900,
+                    "password": "second-password",
+                    "server": "HFMarketsGlobal-Demo4",
+                    "symbol": "XAUUSD",
+                    "demo_only": True,
+                    "activate": True,
+                    "verify_connection": True,
+                },
+            )
+            self.assertEqual(save2.status_code, 200, save2.text)
+            acc2_id = save2.json()["account"]["account_id"]
+            self.assertTrue(save2.json()["account"]["is_active"])
+            self.assertEqual(save2.json()["account_info"]["login"], 77889900)
+            self.assertIn(77889900, seen_logins)
+
+            # Orchestrator detects epoch bump and updates settings automatically
+            self.assertTrue(orch.sync_active_account(reconnect=False))
+            self.assertEqual(orch.settings.mt5_login, 77889900)
+            self.assertEqual(orch.mt5.settings.mt5_password, "second-password")
+            self.assertFalse(orch.sync_active_account(reconnect=False))
+
+            # Cannot delete currently active account
+            del_active = client.delete(f"/api/accounts/{acc2_id}")
+            self.assertEqual(del_active.status_code, 400)
+
+            # Failing verification keeps previous active account intact
+            bad_save = client.post(
+                "/api/accounts",
+                json={
+                    "label": "Blocked Real",
+                    "login": 99999999,
+                    "password": "pw",
+                    "server": "HFMarketsGlobal-Live",
+                    "demo_only": True,
+                    "activate": True,
+                    "verify_connection": True,
+                },
+            )
+            self.assertEqual(bad_save.status_code, 400)
+            self.assertEqual(client.get("/api/accounts").json()["active_account_id"], acc2_id)
+
+            # Switch back to default 235403088 and delete #2
+            default_id = accs[0]["account_id"]
+            act_back = client.post(f"/api/accounts/{default_id}/activate")
+            self.assertEqual(act_back.status_code, 200)
+            self.assertEqual(client.get("/api/accounts").json()["active_account_id"], default_id)
+            self.assertEqual(client.delete(f"/api/accounts/{acc2_id}").status_code, 200)
+
     def test_skill_editor_and_position_controls(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
