@@ -58,6 +58,8 @@ nano /opt/mt5-bot/.env
 Isi dengan kredensial Anda (baris `BOT_IMAGE` & `BOT_VERSION` nanti akan diperbarui otomatis oleh GitHub Actions setiap deploy):
 ```env
 VPS_DOMAIN=bot.domainanda.com
+WEB_USERNAME=admin
+WEB_PASSWORD=isi_password_web_yang_kuat
 WEB_DASHBOARD_TOKEN=isi_token_rahasia_minimal_32_karakter
 VNC_PASSWORD=isi_password_vnc_yang_kuat
 

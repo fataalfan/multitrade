@@ -130,6 +130,9 @@ class Settings:
     web_host: str = os.getenv("WEB_HOST", "127.0.0.1")
     web_port: int = _get_int("WEB_PORT", 8000)
     web_dashboard_token: str = os.getenv("WEB_DASHBOARD_TOKEN", "")
+    web_username: str = os.getenv("WEB_USERNAME", "").strip()
+    web_password: str = os.getenv("WEB_PASSWORD", "")
+    web_session_secret: str = os.getenv("WEB_SESSION_SECRET", "").strip()
     web_dir: Path = BASE_DIR / "web"
 
     def ensure_dirs(self) -> None:

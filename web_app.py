@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import hmac
+import secrets
 import shutil
+import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -94,6 +98,70 @@ class CategoryCreateRequest(BaseModel):
     weight: int = 5
     use_in_aggressive: bool = False
     use_in_conservative: bool = True
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=1, max_length=256)
+
+
+_SESSION_COOKIE_NAME = "mt5_session"
+_SESSION_TTL_SECONDS = 7 * 24 * 3600
+_LOGIN_WINDOW_SECONDS = 60
+_LOGIN_MAX_ATTEMPTS = 5
+_FALLBACK_LOGIN_HTML = """<!DOCTYPE html><html><body style="background:#080c14;color:#e8eef7;font-family:sans-serif;display:grid;place-items:center;min-height:100vh;">
+<form id="login-form" method="post" action="/api/auth/login"><h2>Login Required</h2>
+<input name="username" placeholder="Username" required /><input name="password" type="password" placeholder="Password" required />
+<button type="submit">Masuk</button></form></body></html>"""
+
+
+def _constant_time_eq(a: str, b: str) -> bool:
+    return hmac.compare_digest(
+        hashlib.sha256(a.encode("utf-8")).digest(),
+        hashlib.sha256(b.encode("utf-8")).digest(),
+    )
+
+
+def _load_or_create_session_secret(cfg: Settings) -> str:
+    if cfg.web_session_secret:
+        return cfg.web_session_secret
+    if cfg.web_dashboard_token.strip():
+        return cfg.web_dashboard_token.strip()
+    secret_path = cfg.data_dir / ".web_session_secret"
+    if secret_path.exists():
+        stored = secret_path.read_text(encoding="utf-8").strip()
+        if stored:
+            return stored
+    generated = secrets.token_hex(32)
+    secret_path.parent.mkdir(parents=True, exist_ok=True)
+    secret_path.write_text(generated, encoding="utf-8")
+    try:
+        secret_path.chmod(0o600)
+    except OSError:
+        pass
+    return generated
+
+
+def _sign_session_cookie(username: str, secret: str, ttl_seconds: int = _SESSION_TTL_SECONDS) -> str:
+    exp_ts = int(time.time()) + ttl_seconds
+    payload_b64 = base64.urlsafe_b64encode(f"{username}\n{exp_ts}".encode("utf-8")).decode("ascii")
+    sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{payload_b64}.{sig}"
+
+
+def _verify_session_cookie(cookie_val: Optional[str], expected_username: str, secret: str) -> bool:
+    if not cookie_val or "." not in cookie_val or not expected_username or not secret:
+        return False
+    payload_b64, sig = cookie_val.rsplit(".", 1)
+    expected_sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        return False
+    try:
+        decoded = base64.urlsafe_b64decode(payload_b64.encode("ascii")).decode("utf-8")
+        username, exp_raw = decoded.rsplit("\n", 1)
+        return int(time.time()) < int(exp_raw) and _constant_time_eq(username, expected_username)
+    except Exception:
+        return False
 
 
 def _tail_lines(file_path: Path, max_lines: int = 120) -> list[str]:
@@ -228,24 +296,105 @@ def create_app(
     mk_bridge = bridge_factory or MT5Bridge
 
     app = FastAPI(title="XAUUSD Multi-Agent MT5 Dashboard", version="1.1.0")
+    password_login_enabled = bool(cfg.web_username and cfg.web_password)
+    token_auth_enabled = bool(cfg.web_dashboard_token.strip())
+    session_secret = _load_or_create_session_secret(cfg) if password_login_enabled else ""
+    login_failures: dict[str, deque[float]] = {}
+
+    def _is_cookie_valid(session_cookie: Optional[str]) -> bool:
+        return password_login_enabled and _verify_session_cookie(
+            session_cookie, cfg.web_username, session_secret
+        )
+
+    def _is_token_valid(supplied: Optional[str]) -> bool:
+        expected = cfg.web_dashboard_token.strip()
+        return bool(expected and supplied and _constant_time_eq(supplied.strip(), expected))
+
+    def _is_authenticated(
+        x_dashboard_token: Optional[str],
+        token: Optional[str],
+        session_cookie: Optional[str],
+    ) -> bool:
+        if not password_login_enabled and not token_auth_enabled:
+            return True
+        return _is_cookie_valid(session_cookie) or _is_token_valid(x_dashboard_token or token)
 
     def verify_token(
         x_dashboard_token: Optional[str] = Header(default=None),
         token: Optional[str] = Query(default=None),
+        mt5_session: Optional[str] = Cookie(default=None),
     ) -> None:
-        expected = cfg.web_dashboard_token.strip()
-        if not expected:
-            return
-        supplied = (x_dashboard_token or token or "").strip()
-        if not hmac.compare_digest(supplied, expected):
-            raise HTTPException(status_code=401, detail="Invalid or missing dashboard token.")
+        if not _is_authenticated(x_dashboard_token, token, mt5_session):
+            raise HTTPException(status_code=401, detail="Invalid or missing authentication.")
 
     @app.get("/", response_class=HTMLResponse)
-    def index() -> HTMLResponse:
+    def index(
+        x_dashboard_token: Optional[str] = Header(default=None),
+        token: Optional[str] = Query(default=None),
+        mt5_session: Optional[str] = Cookie(default=None),
+    ) -> HTMLResponse:
+        if password_login_enabled and not _is_authenticated(x_dashboard_token, token, mt5_session):
+            login_path = cfg.web_dir / "login.html"
+            html = login_path.read_text(encoding="utf-8") if login_path.exists() else _FALLBACK_LOGIN_HTML
+            return HTMLResponse(html, headers={"Cache-Control": "no-store"})
         html_path = cfg.web_dir / "index.html"
         if not html_path.exists():
             raise HTTPException(status_code=404, detail="web/index.html tidak ditemukan.")
-        return HTMLResponse(html_path.read_text(encoding="utf-8"))
+        headers = {"Cache-Control": "no-store"} if password_login_enabled else {}
+        return HTMLResponse(html_path.read_text(encoding="utf-8"), headers=headers)
+
+    @app.get("/api/auth/status")
+    def auth_status(
+        x_dashboard_token: Optional[str] = Header(default=None),
+        token: Optional[str] = Query(default=None),
+        mt5_session: Optional[str] = Cookie(default=None),
+    ) -> dict[str, object]:
+        authed = _is_authenticated(x_dashboard_token, token, mt5_session)
+        return {
+            "auth_required": password_login_enabled or token_auth_enabled,
+            "password_login_enabled": password_login_enabled,
+            "authenticated": authed,
+            "username": cfg.web_username if _is_cookie_valid(mt5_session) else None,
+        }
+
+    @app.post("/api/auth/login")
+    def login(body: LoginRequest, request: Request, response: Response) -> dict[str, object]:
+        if not password_login_enabled:
+            raise HTTPException(status_code=400, detail="Login username/password belum dikonfigurasi.")
+        client_ip = request.client.host if request.client else "unknown"
+        now_mono = time.monotonic()
+        attempts = login_failures.setdefault(client_ip, deque())
+        while attempts and (now_mono - attempts[0]) > _LOGIN_WINDOW_SECONDS:
+            attempts.popleft()
+        if len(attempts) >= _LOGIN_MAX_ATTEMPTS:
+            raise HTTPException(
+                status_code=429,
+                detail="Terlalu banyak percobaan login gagal. Coba lagi dalam 1 menit.",
+            )
+
+        user_ok = _constant_time_eq(body.username.strip(), cfg.web_username)
+        pass_ok = _constant_time_eq(body.password, cfg.web_password)
+        if not (user_ok and pass_ok):
+            attempts.append(now_mono)
+            raise HTTPException(status_code=401, detail="Username atau password salah.")
+
+        login_failures.pop(client_ip, None)
+        proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip().lower()
+        response.set_cookie(
+            key=_SESSION_COOKIE_NAME,
+            value=_sign_session_cookie(cfg.web_username, session_secret),
+            max_age=_SESSION_TTL_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=(proto == "https"),
+            path="/",
+        )
+        return {"ok": True, "username": cfg.web_username}
+
+    @app.post("/api/auth/logout")
+    def logout(response: Response) -> dict[str, object]:
+        response.delete_cookie(key=_SESSION_COOKIE_NAME, path="/")
+        return {"ok": True}
 
     @app.get("/api/overview", dependencies=[Depends(verify_token)])
     def overview() -> dict[str, object]:
@@ -796,6 +945,13 @@ def create_app(
     @app.websocket("/ws/ticks")
     async def ws_ticks(websocket: WebSocket) -> None:
         """Stream real-time MT5 XAUUSD ticks over WebSocket for the FSM Analytical Layer."""
+        if not _is_authenticated(
+            websocket.headers.get("x-dashboard-token"),
+            websocket.query_params.get("token"),
+            websocket.cookies.get(_SESSION_COOKIE_NAME),
+        ):
+            await websocket.close(code=1008)
+            return
         await websocket.accept()
         bridge = mk_bridge(cfg)
         last_msc: Optional[int] = None

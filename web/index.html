@@ -433,6 +433,8 @@
         <div class="topbar-right">
           <span class="mono kpi-sub" id="mt5-tick-info">Quote: -</span>
           <span class="mono kpi-sub" id="last-refresh">-</span>
+          <span class="pill blue" id="auth-user-pill" style="display:none;"></span>
+          <button class="danger" id="btn-logout" onclick="logoutDashboard()" style="display:none; padding:5px 10px; font-size:12px;">Logout</button>
         </div>
       </div>
 
@@ -954,9 +956,38 @@
       loadOverview();
     }
 
+    async function loadAuthStatus() {
+      try {
+        const res = await fetch("/api/auth/status", { headers: getHeaders() });
+        if (!res.ok) return;
+        const st = await res.json();
+        window.__passwordLoginEnabled = Boolean(st.password_login_enabled);
+        if (st.password_login_enabled) {
+          document.getElementById("btn-logout").style.display = "inline-flex";
+          const pill = document.getElementById("auth-user-pill");
+          if (st.username) {
+            pill.textContent = `👤 ${st.username}`;
+            pill.style.display = "inline-flex";
+          }
+        }
+      } catch (_) {}
+    }
+
+    async function logoutDashboard() {
+      try {
+        await fetch("/api/auth/logout", { method: "POST", headers: getHeaders() });
+      } catch (_) {}
+      localStorage.removeItem("mt5_dashboard_token");
+      window.location.href = "/";
+    }
+
     async function apiFetch(url, opts = {}) {
       const res = await fetch(url, { ...opts, headers: { ...getHeaders(), ...(opts.headers || {}) } });
       if (res.status === 401) {
+        if (window.__passwordLoginEnabled) {
+          window.location.href = "/";
+          throw new Error("Sesi login berakhir (401).");
+        }
         document.getElementById("token-bar").style.display = "flex";
         throw new Error("Token dashboard diperlukan (401).");
       }
@@ -2127,6 +2158,7 @@
     }
 
     initBacktestControls();
+    loadAuthStatus();
     loadOverview();
     loadMarketChart();
     loadAgentMessages(selectedAgentId);
