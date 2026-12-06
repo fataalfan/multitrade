@@ -33,18 +33,25 @@ RUN dpkg --add-architecture i386 \
     && wget -qO /etc/apt/keyrings/winehq-archive.key https://dl.winehq.org/wine-builds/winehq.key \
     && wget -qNP /etc/apt/sources.list.d/ https://dl.winehq.org/wine-builds/ubuntu/dists/jammy/winehq-jammy.sources \
     && apt-get update \
-    && apt-get install -y --install-recommends winehq-stable \
+    && apt-get install -y --install-recommends \
+        winehq-stable=9.0.0.0~jammy-1 \
+        wine-stable=9.0.0.0~jammy-1 \
+        wine-stable-amd64=9.0.0.0~jammy-1 \
+        wine-stable-i386=9.0.0.0~jammy-1 \
+    && apt-mark hold winehq-stable wine-stable wine-stable-amd64 wine-stable-i386 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 
-# 2. Initialize 64-bit Windows 10 Wine prefix headlessly (without Mono/Gecko popups)
+# 2. Initialize 64-bit Windows 10 Wine 9.0 prefix headlessly (avoids MT5 Wine 11 VMProtect false debugger trigger)
 RUN mkdir -p /opt/wineprefix-template /mt5 /app/data /app/skills /app/mt5_installer \
     && xvfb-run -a wineboot --init \
     && wineserver -w \
     && xvfb-run -a wine reg add "HKCU\\Software\\Wine" /v Version /t REG_SZ /d win10 /f \
-    && wineserver -w
+    && xvfb-run -a wine reg add "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AeDebug" /v Auto /t REG_SZ /d 0 /f \
+    && wineserver -w \
+    && wine --version > /opt/wineprefix-template/.wine-version
 
 # 3. Install official Windows Python 3.10.11 via NuGet ZIP (no GUI installer) + pip + requirements
 RUN curl -fsSL "https://www.nuget.org/api/v2/package/python/${PYTHON_WIN_VERSION}" -o /tmp/python.nupkg \

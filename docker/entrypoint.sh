@@ -9,9 +9,19 @@ export DISPLAY=:99
 
 mkdir -p /mt5 /app/data /app/skills /app/mt5_installer /var/log/supervisor
 
-# Seed persistent Wine prefix from image template on first run
+# Seed or refresh persistent Wine prefix if MT5 is not installed yet and Wine version changed
+MT5_EXE="${WINEPREFIX}/drive_c/Program Files/MetaTrader 5/terminal64.exe"
+NEED_SEED=0
 if [ ! -f "${WINEPREFIX}/drive_c/Program Files/Python310/python.exe" ]; then
-    echo "[entrypoint] First boot: menyalin template Wine + Windows Python ke volume persisten ${WINEPREFIX}..."
+    NEED_SEED=1
+elif [ ! -f "${MT5_EXE}" ] && ! cmp -s /opt/wineprefix-template/.wine-version "${WINEPREFIX}/.wine-version" 2>/dev/null; then
+    echo "[entrypoint] Memperbarui Wine prefix ke versi baru ($(cat /opt/wineprefix-template/.wine-version))..."
+    rm -rf "${WINEPREFIX}"
+    NEED_SEED=1
+fi
+
+if [ "${NEED_SEED}" = "1" ]; then
+    echo "[entrypoint] Menyalin template Wine + Windows Python ke volume persisten ${WINEPREFIX}..."
     mkdir -p "${WINEPREFIX}"
     cp -a /opt/wineprefix-template/. "${WINEPREFIX}/"
 fi
