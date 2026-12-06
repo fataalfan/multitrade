@@ -1,0 +1,841 @@
+"""FastAPI local/VPS monitoring dashboard for the XAUUSD Multi-Agent MT5 Bot."""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import shutil
+from collections import deque
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from agents.agent_hub import AGENT_PROFILES, chat_with_agent, get_agents_roster
+from agents.meta_brain_agent import MetaBrainAgent
+from agents.risk_agent import MoneyManagementAgent
+from analytics import _to_local, build_period_recaps_and_calendar, compute_trade_stats
+from backtester import HistoricalBacktester
+from config import Settings
+from gemini_client import GeminiStructuredClient
+from indicators import compute_ema_series
+from mt5_bridge import MT5Bridge
+from orchestrator import TradingOrchestrator
+from skill_manager import SkillManager
+from smc import (
+    detect_fvgs,
+    detect_order_blocks,
+    detect_structure_bias,
+    detect_swings,
+    find_active_poi_zones,
+)
+from storage import BotStorage
+from strategies import detect_price_action_markers, extract_snr_levels
+
+
+class PauseRequest(BaseModel):
+    paused: bool
+
+
+class TradingModeRequest(BaseModel):
+    mode: str
+
+
+class RunOnceRequest(BaseModel):
+    bypass_prefilter: bool = True
+
+
+class AgentChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class SelfLearnRequest(BaseModel):
+    auto_apply: bool = True
+
+
+class BacktestRequest(BaseModel):
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    days: int = Field(default=3, ge=1, le=60)
+    mode: str = "multi_category"
+    categories: Optional[list[str]] = None
+    spread_points: int = Field(default=36, ge=5, le=250)
+    clear_previous: bool = False
+
+
+class SkillUpdateRequest(BaseModel):
+    content: str = Field(min_length=20)
+
+
+class ModifyPositionRequest(BaseModel):
+    stop_loss: Optional[float] = None
+    take_profit: Optional[float] = None
+
+
+class CategoryUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    enabled: Optional[bool] = None
+    use_in_aggressive: Optional[bool] = None
+    use_in_conservative: Optional[bool] = None
+    weight: Optional[int] = None
+    params: Optional[dict[str, Any]] = None
+    markdown: Optional[str] = None
+
+
+class CategoryCreateRequest(BaseModel):
+    id: str = Field(min_length=2)
+    name: str = Field(min_length=2)
+    description: str = ""
+    markdown: str = "# Teori Analisa Baru\n"
+    weight: int = 5
+    use_in_aggressive: bool = False
+    use_in_conservative: bool = True
+
+
+def _tail_lines(file_path: Path, max_lines: int = 120) -> list[str]:
+    if not file_path.exists():
+        return []
+    with file_path.open("r", encoding="utf-8", errors="replace") as fh:
+        return [line.rstrip("\r\n") for line in deque(fh, maxlen=max_lines)]
+
+
+def _read_mt5_live(
+    cfg: Settings,
+    bridge_factory: Callable[[Settings], Any],
+    storage: Optional[BotStorage] = None,
+) -> dict[str, Any]:
+    bridge = bridge_factory(cfg)
+    try:
+        bridge.connect()
+        acc = bridge.get_account_info()
+        open_positions = bridge.get_open_positions(magic_only=False)
+        closed_30d = bridge.get_closed_trades(days=30, magic_only=False, all_symbols=True)
+        closed_trades = [t.model_dump() for t in closed_30d]
+        snap = bridge.get_market_snapshot(bars=30)
+
+        now_utc = datetime.now(timezone.utc)
+        tz_offset = cfg.account_tz_offset_hours
+        today_local = (now_utc + timedelta(hours=tz_offset)).strftime("%Y-%m-%d")
+        floating_pnl = round(sum(p["profit"] + p["swap"] for p in open_positions), 2)
+        daily_realized = round(
+            sum(
+                t.net_pnl
+                for t in closed_30d
+                if _to_local(t.time_utc, tz_offset).strftime("%Y-%m-%d") == today_local
+            ),
+            2,
+        )
+        daily_total = round(daily_realized + floating_pnl, 2)
+        equity = float(acc["equity"])
+        start_equity = (
+            storage.get_or_set_daily_start_equity(today_local, equity)
+            if storage is not None
+            else equity
+        )
+        daily_dd_pct = (
+            round(abs(daily_total) / start_equity * 100.0, 2)
+            if start_equity > 0 and daily_total < 0
+            else 0.0
+        )
+        stats = compute_trade_stats(closed_30d)
+        live_pnl = {
+            "timestamp_utc": now_utc.isoformat(),
+            "currency": str(acc.get("currency") or "USD"),
+            "balance": round(float(acc["balance"]), 2),
+            "equity": round(equity, 2),
+            "margin_free": round(float(acc.get("margin_free", equity)), 2),
+            "floating_pnl": floating_pnl,
+            "daily_realized_pnl": daily_realized,
+            "daily_total_pnl": daily_total,
+            "daily_drawdown_pct": daily_dd_pct,
+            "open_positions_count": len(open_positions),
+            "total_closed_trades": stats["total_trades"],
+            "win_rate_pct": stats["win_rate_pct"],
+            "profit_factor": stats["profit_factor"],
+            "avg_win_usd": stats["avg_win"],
+            "avg_loss_usd": stats["avg_loss"],
+        }
+
+        return {
+            "connected": True,
+            "error": None,
+            "account": acc,
+            "open_positions": open_positions,
+            "closed_trades": closed_trades[:30],
+            "live_pnl": live_pnl,
+            "market": {
+                "symbol": snap.symbol,
+                "bid": snap.bid,
+                "ask": snap.ask,
+                "spread_points": snap.spread_points,
+                "h4_trend": snap.h4.trend_label if snap.h4 else None,
+                "h4_rsi": snap.h4.rsi_14 if snap.h4 else None,
+                "h4_atr": snap.h4.atr_14 if snap.h4 else None,
+                "h1_trend": snap.h1.trend_label,
+                "h1_rsi": snap.h1.rsi_14,
+                "h1_atr": snap.h1.atr_14,
+                "m15_trend": snap.m15.trend_label if snap.m15 else None,
+                "m5_trend": snap.m5.trend_label,
+                "m5_rsi": snap.m5.rsi_14,
+                "m1_trend": snap.m1.trend_label,
+            },
+        }
+    except Exception as exc:
+        return {
+            "connected": False,
+            "error": str(exc),
+            "account": None,
+            "open_positions": [],
+            "closed_trades": [],
+            "live_pnl": None,
+            "market": None,
+        }
+    finally:
+        try:
+            bridge.shutdown()
+        except Exception:
+            pass
+
+
+def _compute_scheduler_status(heartbeat_iso: Optional[str]) -> dict[str, Any]:
+    if not heartbeat_iso:
+        return {"online": False, "last_heartbeat_utc": None, "age_seconds": None}
+    try:
+        hb = datetime.fromisoformat(heartbeat_iso.replace("Z", "+00:00"))
+        age = max(0, int((datetime.now(timezone.utc) - hb).total_seconds()))
+        return {
+            "online": age <= 120,
+            "last_heartbeat_utc": heartbeat_iso,
+            "age_seconds": age,
+        }
+    except ValueError:
+        return {"online": False, "last_heartbeat_utc": heartbeat_iso, "age_seconds": None}
+
+
+def create_app(
+    settings: Optional[Settings] = None,
+    bridge_factory: Optional[Callable[[Settings], Any]] = None,
+) -> FastAPI:
+    """Create configured FastAPI monitoring app."""
+    cfg = settings or Settings()
+    cfg.ensure_dirs()
+    storage = BotStorage(cfg.db_path)
+    skill_mgr = SkillManager(cfg)
+    mk_bridge = bridge_factory or MT5Bridge
+
+    app = FastAPI(title="XAUUSD Multi-Agent MT5 Dashboard", version="1.1.0")
+
+    def verify_token(
+        x_dashboard_token: Optional[str] = Header(default=None),
+        token: Optional[str] = Query(default=None),
+    ) -> None:
+        expected = cfg.web_dashboard_token.strip()
+        if not expected:
+            return
+        supplied = (x_dashboard_token or token or "").strip()
+        if not hmac.compare_digest(supplied, expected):
+            raise HTTPException(status_code=401, detail="Invalid or missing dashboard token.")
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        html_path = cfg.web_dir / "index.html"
+        if not html_path.exists():
+            raise HTTPException(status_code=404, detail="web/index.html tidak ditemukan.")
+        return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+    @app.get("/api/overview", dependencies=[Depends(verify_token)])
+    def overview() -> dict[str, object]:
+        latest_pnl = storage.get_latest_pnl()
+        latest_news = storage.get_latest_news()
+        pnl_history = storage.get_pnl_history(limit=100)
+        cycles = storage.get_recent_cycles(limit=35)
+        proposals = storage.list_skill_proposals(limit=20)
+        active_skill = (
+            cfg.active_skill_path.read_text(encoding="utf-8")
+            if cfg.active_skill_path.exists()
+            else ""
+        )
+        logs = _tail_lines(cfg.data_dir / "bot.log", max_lines=100)
+        mt5_live = _read_mt5_live(cfg, mk_bridge, storage=storage)
+        sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
+        now_utc = datetime.now(timezone.utc)
+        in_session = MoneyManagementAgent.is_within_session(
+            now_utc, cfg.session_start_utc, cfg.session_end_utc
+        )
+        paused = storage.is_bot_paused()
+        trading_mode = storage.get_trading_mode(cfg.default_trading_mode)
+
+        blockers: list[str] = []
+        if not sched["online"]:
+            blockers.append("Scheduler belum aktif (jalankan: python main.py run-scheduler)")
+        if cfg.dry_run:
+            blockers.append("DRY_RUN=true (mode simulasi, belum kirim order ke MT5)")
+        if paused:
+            blockers.append("Bot di-PAUSE dari Web Dashboard")
+        if not in_session:
+            blockers.append(
+                f"Di luar jam sesi trading ({cfg.session_start_utc:02d}:00-{cfg.session_end_utc:02d}:00 UTC, sekarang {now_utc.strftime('%H:%M UTC')})"
+            )
+        if not mt5_live["connected"]:
+            blockers.append(f"MT5 belum terhubung: {mt5_live['error']}")
+        elif mt5_live["account"] and mt5_live["account"].get("algo_trading_enabled") is False:
+            blockers.append("Tombol 'Algo Trading' di terminal MT5 belum aktif (klik sampai hijau)!")
+
+        effective_pnl = mt5_live.get("live_pnl") or (
+            latest_pnl.model_dump() if latest_pnl else None
+        )
+        currency = (
+            (mt5_live["account"] or {}).get("currency")
+            if mt5_live.get("account")
+            else (effective_pnl or {}).get("currency", "USD")
+        ) or "USD"
+
+        return {
+            "config": {
+                "version": cfg.app_version,
+                "symbol": cfg.mt5_symbol,
+                "currency": currency,
+                "tz_offset_hours": cfg.account_tz_offset_hours,
+                "timeframes": ["H1", "M5", "M1"],
+                "trading_mode": trading_mode,
+                "smc_scalping_enabled": cfg.smc_scalping_enabled,
+                "tick_poll_ms": cfg.tick_poll_ms,
+                "trade_cooldown_seconds": cfg.trade_cooldown_seconds,
+                "min_lot": cfg.min_lot,
+                "max_lot": cfg.max_lot,
+                "be_trigger_points": cfg.be_trigger_points,
+                "trailing_distance_points": cfg.trailing_distance_points,
+                "trailing_step_points": cfg.trailing_step_points,
+                "demo_only": cfg.demo_only,
+                "dry_run": cfg.dry_run,
+                "paused": paused,
+                "in_session": in_session,
+                "now_utc": now_utc.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                "risk_per_trade_pct": cfg.risk_per_trade_pct,
+                "max_daily_loss_pct": cfg.max_daily_loss_pct,
+                "max_open_positions": cfg.max_open_positions,
+                "max_spread_points": cfg.max_spread_points,
+                "min_rr_ratio": cfg.min_rr_ratio,
+                "session_utc": f"{cfg.session_start_utc:02d}:00-{cfg.session_end_utc:02d}:00",
+                "models": {
+                    "analyst": cfg.gemini_analyst_model,
+                    "news": cfg.gemini_news_model,
+                    "meta_brain": cfg.gemini_brain_model,
+                    "fallback": cfg.gemini_fallback_model,
+                },
+                "auth_enabled": bool(cfg.web_dashboard_token.strip()),
+            },
+            "scheduler": sched,
+            "readiness_notes": blockers,
+            "mt5_live": mt5_live,
+            "smc_state": storage.get_smc_state(),
+            "fsm_state": storage.get_fsm_state(),
+            "effectiveness": storage.get_effectiveness_metrics(),
+            "pnl": effective_pnl,
+            "news": latest_news.model_dump() if latest_news else None,
+            "pnl_history": pnl_history,
+            "cycles": cycles,
+            "proposals": proposals,
+            "skill_categories": skill_mgr.list_categories(),
+            "skill_performance": storage.get_skill_performance(cfg.account_tz_offset_hours),
+            "agents": get_agents_roster(cfg, storage, mt5_live, bool(sched["online"])),
+            "lessons": storage.list_agent_lessons(limit=25),
+            "active_skill": active_skill,
+            "logs": logs,
+        }
+
+    @app.get("/api/chart", dependencies=[Depends(verify_token)])
+    def chart_data(
+        tf: str = Query(default="M1"),
+        bars: int = Query(default=70, ge=30, le=120),
+    ) -> dict[str, object]:
+        timeframe = tf.upper()
+        if timeframe not in {"M1", "M5", "M15", "H1", "H4"}:
+            raise HTTPException(status_code=400, detail="Timeframe harus M1, M5, M15, H1, atau H4.")
+
+        bridge = mk_bridge(cfg)
+        try:
+            bridge.connect()
+            spec = bridge.get_symbol_spec()
+            tick = bridge.get_tick(spec)
+            fetch_bars = bars + (160 if timeframe == "H4" else 30)
+            raw_rates = bridge.get_rates(timeframe, bars=fetch_bars)
+            open_positions = bridge.get_open_positions(magic_only=False)
+        except Exception as exc:
+            return {"connected": False, "error": str(exc), "timeframe": timeframe}
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
+
+        visible = raw_rates[-bars:]
+        closes = [float(r["close"]) for r in raw_rates]
+        ema_fast_p = 9 if timeframe == "M1" else (50 if timeframe == "H4" else 20)
+        ema_slow_p = 21 if timeframe == "M1" else (200 if timeframe == "H4" else 50)
+        ema_fast_full = compute_ema_series(closes, ema_fast_p)
+        ema_slow_full = compute_ema_series(closes, ema_slow_p)
+
+        struct = detect_structure_bias(raw_rates, left=2, right=2)
+        swings = detect_swings(visible, left=2, right=2)
+        obs = detect_order_blocks(raw_rates, bias_filter=None, lookback=bars)
+        fvgs = detect_fvgs(raw_rates, bias_filter=None, lookback=bars)
+        used_ids = storage.get_used_poi_ids()
+        pois = []
+        if struct.bias in ("BULLISH", "BEARISH"):
+            pois = find_active_poi_zones(raw_rates, struct.bias, used_ids, lookback=bars)
+
+        snr = extract_snr_levels(raw_rates, min_gap_price=0.60 if timeframe == "M1" else 1.20)
+        pa_markers = detect_price_action_markers(visible)
+        vis_times = {int(c["time"]) for c in visible}
+
+        return {
+            "connected": True,
+            "symbol": spec.name,
+            "timeframe": timeframe,
+            "digits": spec.digits,
+            "tick": tick,
+            "candles": visible,
+            "ema_fast": ema_fast_full[-len(visible):],
+            "ema_slow": ema_slow_full[-len(visible):],
+            "structure": {
+                "bias": struct.bias,
+                "last_event": struct.last_event,
+                "swings": [
+                    {"time": s.time, "price": round(s.price, spec.digits), "kind": s.kind}
+                    for s in swings
+                ],
+            },
+            "obs": [
+                {"bias": z.bias, "time": z.time, "low": round(z.low, spec.digits), "high": round(z.high, spec.digits)}
+                for z in obs
+                if z.time in vis_times or z.time >= int(visible[0]["time"])
+            ][-8:],
+            "fvgs": [
+                {"bias": z.bias, "time": z.time, "low": round(z.low, spec.digits), "high": round(z.high, spec.digits)}
+                for z in fvgs
+                if z.time in vis_times or z.time >= int(visible[0]["time"])
+            ][-8:],
+            "pois": [
+                {"bias": p.bias, "low": round(p.low, spec.digits), "high": round(p.high, spec.digits)}
+                for p in pois[:5]
+            ],
+            "snr": snr,
+            "price_action": pa_markers,
+            "open_positions": open_positions,
+        }
+
+    @app.get("/api/pnl/recap", dependencies=[Depends(verify_token)])
+    def pnl_recap(
+        month: Optional[str] = Query(default=None, description="YYYY-MM"),
+        days: int = Query(default=120, ge=30, le=365),
+        source: str = Query(default="all", description="all | live | backtest"),
+    ) -> dict[str, object]:
+        """Return real-time Daily, Weekly, Monthly recaps and Monthly PnL Calendar."""
+        src = source.strip().lower()
+        if src not in {"all", "live", "backtest"}:
+            src = "all"
+        bt_trades = storage.get_backtest_trades(days=days)
+        bt_runs = storage.list_backtest_runs(limit=10)
+        available_skills = [
+            {
+                "id": c["id"],
+                "name": c["name"],
+                "enabled": bool(c.get("enabled")),
+                "weight": int(c.get("weight", 5)),
+                "backtestable": c["id"] in HistoricalBacktester.BACKTESTABLE_IDS,
+            }
+            for c in skill_mgr.list_categories()
+        ]
+
+        def _pick_trades(live_list: list[Any]) -> list[Any]:
+            if src == "live":
+                return live_list
+            if src == "backtest":
+                return bt_trades
+            return sorted([*live_list, *bt_trades], key=lambda t: t.time_utc, reverse=True)
+
+        bridge = mk_bridge(cfg)
+        try:
+            bridge.connect()
+            acc = bridge.get_account_info()
+            currency = str(acc.get("currency") or "USD")
+            live_trades = bridge.get_closed_trades(
+                days=days, magic_only=False, all_symbols=True
+            )
+            combined = _pick_trades(live_trades)
+            recap = build_period_recaps_and_calendar(
+                combined,
+                tz_offset_hours=cfg.account_tz_offset_hours,
+                month_str=month,
+            )
+            return {
+                "connected": True,
+                "currency": currency,
+                "account_balance": round(float(acc["balance"]), 2),
+                "account_equity": round(float(acc["equity"]), 2),
+                "source": src,
+                "live_trade_count": len(live_trades),
+                "backtest_trade_count": len(bt_trades),
+                "backtest_runs": bt_runs,
+                "available_skills": available_skills,
+                **recap,
+            }
+        except Exception as exc:
+            latest = storage.get_latest_pnl()
+            live_fallback = latest.recent_trades if latest else []
+            combined = _pick_trades(live_fallback)
+            recap = build_period_recaps_and_calendar(
+                combined,
+                tz_offset_hours=cfg.account_tz_offset_hours,
+                month_str=month,
+            )
+            fallback_curr = (
+                latest.currency
+                if latest
+                else (str(bt_runs[0]["currency"]) if bt_runs else "USD")
+            )
+            return {
+                "connected": False,
+                "error": str(exc),
+                "currency": fallback_curr,
+                "source": src,
+                "live_trade_count": len(live_fallback),
+                "backtest_trade_count": len(bt_trades),
+                "backtest_runs": bt_runs,
+                "available_skills": available_skills,
+                **recap,
+            }
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
+
+    @app.post("/api/control/pause", dependencies=[Depends(verify_token)])
+    def set_pause(body: PauseRequest) -> dict[str, object]:
+        storage.set_bot_paused(body.paused)
+        return {"paused": storage.is_bot_paused()}
+
+    @app.post("/api/control/mode", dependencies=[Depends(verify_token)])
+    def set_trading_mode(body: TradingModeRequest) -> dict[str, object]:
+        try:
+            mode = storage.set_trading_mode(body.mode)
+            return {"trading_mode": mode}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.put("/api/skill/active", dependencies=[Depends(verify_token)])
+    def update_active_skill(body: SkillUpdateRequest) -> dict[str, object]:
+        if cfg.active_skill_path.exists():
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            backup_path = cfg.backups_dir / f"xauusd_h1_m5_m1_{stamp}.md"
+            shutil.copy2(cfg.active_skill_path, backup_path)
+        cfg.active_skill_path.write_text(body.content, encoding="utf-8")
+        return {"ok": True, "path": str(cfg.active_skill_path)}
+
+    @app.get("/api/skills/categories", dependencies=[Depends(verify_token)])
+    def list_skill_categories() -> dict[str, object]:
+        return {"categories": skill_mgr.list_categories()}
+
+    @app.post("/api/skills/categories", dependencies=[Depends(verify_token)])
+    def create_skill_category(body: CategoryCreateRequest) -> dict[str, object]:
+        try:
+            cat = skill_mgr.create_category(
+                category_id=body.id,
+                name=body.name,
+                description=body.description,
+                markdown=body.markdown,
+                weight=body.weight,
+                use_in_aggressive=body.use_in_aggressive,
+                use_in_conservative=body.use_in_conservative,
+            )
+            return {"ok": True, "category": cat}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.put("/api/skills/categories/{category_id}", dependencies=[Depends(verify_token)])
+    def update_skill_category(category_id: str, body: CategoryUpdateRequest) -> dict[str, object]:
+        try:
+            cat = skill_mgr.update_category(
+                category_id,
+                name=body.name,
+                description=body.description,
+                enabled=body.enabled,
+                use_in_aggressive=body.use_in_aggressive,
+                use_in_conservative=body.use_in_conservative,
+                weight=body.weight,
+                params=body.params,
+                markdown=body.markdown,
+            )
+            return {"ok": True, "category": cat}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/positions/{ticket}/close", dependencies=[Depends(verify_token)])
+    def close_position(ticket: int) -> dict[str, object]:
+        bridge = mk_bridge(cfg)
+        try:
+            bridge.connect()
+            res = bridge.close_position(ticket)
+            return {"ok": res.executed, "execution": res.model_dump()}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
+
+    @app.post("/api/positions/{ticket}/modify", dependencies=[Depends(verify_token)])
+    def modify_position(ticket: int, body: ModifyPositionRequest) -> dict[str, object]:
+        bridge = mk_bridge(cfg)
+        try:
+            bridge.connect()
+            res = bridge.modify_position_sl_tp(ticket, body.stop_loss, body.take_profit)
+            return {"ok": res.executed, "execution": res.model_dump()}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
+
+    @app.post("/api/proposals/{proposal_id}/promote", dependencies=[Depends(verify_token)])
+    def promote_proposal(proposal_id: str) -> dict[str, object]:
+        orch = TradingOrchestrator(cfg)
+        try:
+            active_path = orch.promote_skill(proposal_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"status": "APPROVED", "active_skill_path": active_path}
+
+    @app.post("/api/proposals/{proposal_id}/reject", dependencies=[Depends(verify_token)])
+    def reject_proposal(proposal_id: str) -> dict[str, object]:
+        row = storage.get_proposal(proposal_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Proposal '{proposal_id}' tidak ditemukan.")
+        storage.mark_proposal_status(proposal_id, "REJECTED")
+        return {"status": "REJECTED", "proposal_id": proposal_id}
+
+    @app.post("/api/actions/news-check", dependencies=[Depends(verify_token)])
+    def trigger_news_check() -> dict[str, object]:
+        orch = TradingOrchestrator(cfg)
+        try:
+            res = orch.run_news_research()
+            return {"ok": True, "news": res.model_dump()}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.post("/api/actions/pnl-report", dependencies=[Depends(verify_token)])
+    def trigger_pnl_report() -> dict[str, object]:
+        orch = TradingOrchestrator(cfg)
+        try:
+            snap = orch.run_pnl_monitor()
+            return {"ok": True, "pnl": snap.model_dump()}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        finally:
+            orch.mt5.shutdown()
+
+    @app.post("/api/actions/backtest", dependencies=[Depends(verify_token)])
+    def run_historical_backtest(body: BacktestRequest) -> dict[str, object]:
+        tz_local = timezone(timedelta(hours=cfg.account_tz_offset_hours))
+        try:
+            if body.date_from and body.date_to:
+                dt_from = (
+                    datetime.strptime(body.date_from, "%Y-%m-%d")
+                    .replace(tzinfo=tz_local)
+                    .astimezone(timezone.utc)
+                )
+                dt_to = (
+                    datetime.strptime(body.date_to, "%Y-%m-%d")
+                    .replace(hour=23, minute=59, second=59, tzinfo=tz_local)
+                    .astimezone(timezone.utc)
+                )
+            else:
+                dt_to = datetime.now(timezone.utc)
+                dt_from = dt_to - timedelta(days=body.days)
+            if dt_to <= dt_from:
+                raise ValueError("date_to harus lebih besar dari date_from.")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if body.clear_previous:
+            storage.clear_backtest_data()
+
+        bridge = mk_bridge(cfg)
+        try:
+            bridge.connect()
+            bt = HistoricalBacktester(cfg, storage)
+            result = bt.run(
+                date_from_utc=dt_from,
+                date_to_utc=dt_to,
+                mode=body.mode,
+                categories=body.categories,
+                spread_points=body.spread_points,
+                bridge=bridge,
+            )
+            return {"ok": True, "backtest": result}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
+
+    @app.delete("/api/backtest/clear", dependencies=[Depends(verify_token)])
+    def clear_historical_backtest() -> dict[str, object]:
+        deleted = storage.clear_backtest_data()
+        return {"ok": True, "deleted_trades": deleted}
+
+    @app.post("/api/actions/run-once", dependencies=[Depends(verify_token)])
+    def trigger_run_once(body: RunOnceRequest) -> dict[str, object]:
+        orch = TradingOrchestrator(cfg)
+        try:
+            res = orch.run_trading_cycle(bypass_prefilter=body.bypass_prefilter)
+            return {"ok": True, "result": res}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        finally:
+            orch.mt5.shutdown()
+
+    @app.post("/api/actions/evolve-skill", dependencies=[Depends(verify_token)])
+    def trigger_evolve_skill() -> dict[str, object]:
+        orch = TradingOrchestrator(cfg)
+        try:
+            res = orch.run_meta_brain()
+            return {"ok": True, "proposal": res}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        finally:
+            orch.mt5.shutdown()
+
+    def _optional_gemini() -> Optional[GeminiStructuredClient]:
+        key = (cfg.gemini_api_key or "").strip()
+        if not key or key == "your_gemini_api_key_here":
+            return None
+        try:
+            return GeminiStructuredClient(key, fallback_model=cfg.gemini_fallback_model)
+        except Exception:
+            return None
+
+    @app.get("/api/agents", dependencies=[Depends(verify_token)])
+    def list_agents() -> dict[str, object]:
+        mt5_live = _read_mt5_live(cfg, mk_bridge, storage=storage)
+        sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
+        return {
+            "agents": get_agents_roster(cfg, storage, mt5_live, bool(sched["online"])),
+            "lessons": storage.list_agent_lessons(limit=25),
+        }
+
+    @app.get("/api/agents/{agent_id}/messages", dependencies=[Depends(verify_token)])
+    def get_agent_chat_messages(
+        agent_id: str, limit: int = Query(default=40, ge=5, le=100)
+    ) -> dict[str, object]:
+        if agent_id not in AGENT_PROFILES:
+            raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' tidak ditemukan.")
+        return {
+            "agent_id": agent_id,
+            "messages": storage.get_agent_messages(agent_id, limit=limit),
+        }
+
+    @app.post("/api/agents/{agent_id}/chat", dependencies=[Depends(verify_token)])
+    def post_agent_chat(agent_id: str, body: AgentChatRequest) -> dict[str, object]:
+        if agent_id not in AGENT_PROFILES:
+            raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' tidak ditemukan.")
+        mt5_live = _read_mt5_live(cfg, mk_bridge, storage=storage)
+        try:
+            res = chat_with_agent(
+                agent_id=agent_id,
+                user_message=body.message,
+                settings=cfg,
+                storage=storage,
+                mt5_live=mt5_live,
+                gemini=_optional_gemini(),
+            )
+            return {"ok": True, **res}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.delete("/api/agents/{agent_id}/messages", dependencies=[Depends(verify_token)])
+    def clear_agent_chat(agent_id: str) -> dict[str, object]:
+        if agent_id not in AGENT_PROFILES:
+            raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' tidak ditemukan.")
+        deleted = storage.clear_agent_messages(agent_id)
+        return {"ok": True, "deleted": deleted}
+
+    @app.get("/api/lessons", dependencies=[Depends(verify_token)])
+    def get_lessons(skill_id: Optional[str] = Query(default=None)) -> dict[str, object]:
+        return {"lessons": storage.list_agent_lessons(skill_id=skill_id, limit=40)}
+
+    @app.post("/api/actions/self-learn", dependencies=[Depends(verify_token)])
+    def trigger_self_learning(body: SelfLearnRequest) -> dict[str, object]:
+        gemini = _optional_gemini()
+        brain = MetaBrainAgent(cfg, gemini, storage)
+        try:
+            res = brain.run_self_learning(auto_apply=body.auto_apply, use_llm=gemini is not None)
+            return {"ok": True, "learning": res}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.websocket("/ws/ticks")
+    async def ws_ticks(websocket: WebSocket) -> None:
+        """Stream real-time MT5 XAUUSD ticks over WebSocket for the FSM Analytical Layer."""
+        await websocket.accept()
+        bridge = mk_bridge(cfg)
+        last_msc: Optional[int] = None
+        prev_bid: Optional[float] = None
+        try:
+            await asyncio.to_thread(bridge.connect)
+            spec = await asyncio.to_thread(bridge.get_symbol_spec)
+            while True:
+                tick = await asyncio.to_thread(bridge.get_tick, spec)
+                cur_msc = int(tick.get("time_msc") or 0)
+                if cur_msc != last_msc:
+                    bid = float(tick["bid"])
+                    side = "UNKNOWN"
+                    if prev_bid is not None:
+                        side = "BUY" if bid > prev_bid else ("SELL" if bid < prev_bid else "UNKNOWN")
+                    prev_bid = bid
+                    last_msc = cur_msc
+                    await websocket.send_json(
+                        {
+                            "symbol": bridge.symbol,
+                            "bid": bid,
+                            "ask": float(tick["ask"]),
+                            "last": bid,
+                            "volume": 1.0,
+                            "side": side,
+                            "timestamp_ms": cur_msc,
+                        }
+                    )
+                await asyncio.sleep(0.1)
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:
+            try:
+                await websocket.send_json({"error": str(exc)})
+            except Exception:
+                pass
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
+
+    return app

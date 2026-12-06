@@ -1,0 +1,137 @@
+"""Configuration loader for the XAUUSD Multi-Agent MT5 Trading Bot."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from dotenv import load_dotenv
+
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env", override=True)
+
+
+def _get_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _get_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return int(raw)
+
+
+def _get_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return float(raw)
+
+
+def _read_app_version() -> str:
+    env_ver = os.getenv("BOT_VERSION", "").strip()
+    if env_ver:
+        return env_ver
+    ver_file = BASE_DIR / "VERSION"
+    if ver_file.exists():
+        txt = ver_file.read_text(encoding="utf-8").strip()
+        if txt:
+            return txt
+    return "1.0.0"
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Application settings loaded from environment variables."""
+
+    # Paths
+    base_dir: Path = BASE_DIR
+    data_dir: Path = BASE_DIR / "data"
+    db_path: Path = BASE_DIR / "data" / "trading_bot.db"
+    skills_dir: Path = BASE_DIR / "skills"
+    active_skill_path: Path = BASE_DIR / "skills" / "xauusd_h1_m5_m1_active.md"
+    proposals_dir: Path = BASE_DIR / "skills" / "proposals"
+    backups_dir: Path = BASE_DIR / "skills" / "backups"
+
+    # Gemini
+    gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
+    gemini_analyst_model: str = os.getenv("GEMINI_ANALYST_MODEL", "gemini-4-hydrogen")
+    gemini_news_model: str = os.getenv("GEMINI_NEWS_MODEL", "gemini-4-hydrogen")
+    gemini_brain_model: str = os.getenv("GEMINI_BRAIN_MODEL", "gemini-4-hydrogen")
+    gemini_fallback_model: str = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
+    use_google_search_tool: bool = _get_bool("USE_GOOGLE_SEARCH_TOOL", False)
+
+    # MT5
+    mt5_symbol: str = os.getenv("MT5_SYMBOL", "XAUUSD")
+    mt5_magic: int = _get_int("MT5_MAGIC", 20261204)
+    mt5_login: int | None = int(os.environ["MT5_LOGIN"]) if os.getenv("MT5_LOGIN", "").strip() else None
+    mt5_password: str = os.getenv("MT5_PASSWORD", "")
+    mt5_server: str = os.getenv("MT5_SERVER", "")
+    mt5_path: str = os.getenv("MT5_PATH", r"C:\Program Files\MetaTrader 5\terminal64.exe")
+
+    # Safety
+    demo_only: bool = _get_bool("DEMO_ONLY", True)
+    dry_run: bool = _get_bool("DRY_RUN", True)
+
+    # Risk guardrails & Dynamic Lot
+    risk_per_trade_pct: float = _get_float("RISK_PER_TRADE_PCT", 0.5)
+    dynamic_lot_based_on_equity: bool = _get_bool("DYNAMIC_LOT_BASED_ON_EQUITY", True)
+    min_lot: float = _get_float("MIN_LOT", 0.01)
+    max_lot: float = _get_float("MAX_LOT", 2.0)
+    max_daily_loss_pct: float = _get_float("MAX_DAILY_LOSS_PCT", 3.0)
+    max_open_positions: int = _get_int("MAX_OPEN_POSITIONS", 2)
+    allow_second_entry_only_if_be: bool = _get_bool("ALLOW_SECOND_ENTRY_ONLY_IF_BE", True)
+    require_htf_alignment: bool = _get_bool("REQUIRE_HTF_ALIGNMENT", True)
+    max_spread_points: int = _get_int("MAX_SPREAD_POINTS", 45)
+    min_rr_ratio: float = _get_float("MIN_RR_RATIO", 1.5)
+    min_sl_price_distance: float = _get_float("MIN_SL_PRICE_DISTANCE", 1.5)
+    max_sl_price_distance: float = _get_float("MAX_SL_PRICE_DISTANCE", 25.0)
+    trade_cooldown_minutes: int = _get_int("TRADE_COOLDOWN_MINUTES", 5)
+    trade_cooldown_seconds: int = _get_int("TRADE_COOLDOWN_SECONDS", 20)
+
+    # SMC Sub-Second Scalping Engine
+    default_trading_mode: str = os.getenv("DEFAULT_TRADING_MODE", "AGGRESSIVE").strip().upper()
+    smc_scalping_enabled: bool = _get_bool("SMC_SCALPING_ENABLED", True)
+    tick_poll_ms: int = _get_int("TICK_POLL_MS", 300)
+    smc_refresh_seconds: int = _get_int("SMC_REFRESH_SECONDS", 5)
+    require_micro_rejection: bool = _get_bool("REQUIRE_MICRO_REJECTION", True)
+    micro_rejection_points: int = _get_int("MICRO_REJECTION_POINTS", 12)
+    min_sl_points: int = _get_int("MIN_SL_POINTS", 150)
+    max_sl_points: int = _get_int("MAX_SL_POINTS", 250)
+    sl_buffer_points: int = _get_int("SL_BUFFER_POINTS", 30)
+    be_trigger_points: int = _get_int("BE_TRIGGER_POINTS", 55)
+    be_lock_points: int = _get_int("BE_LOCK_POINTS", 5)
+    trailing_distance_points: int = _get_int("TRAILING_DISTANCE_POINTS", 40)
+    trailing_step_points: int = _get_int("TRAILING_STEP_POINTS", 15)
+    hard_tp_points: int = _get_int("HARD_TP_POINTS", 400)
+    time_stop_no_progress_seconds: int = _get_int("TIME_STOP_NO_PROGRESS_SECONDS", 60)
+    time_stop_total_seconds: int = _get_int("TIME_STOP_TOTAL_SECONDS", 240)
+
+    # Session window (UTC)
+    session_start_utc: int = _get_int("SESSION_START_UTC", 7)
+    session_end_utc: int = _get_int("SESSION_END_UTC", 21)
+    account_tz_offset_hours: int = _get_int("ACCOUNT_TZ_OFFSET_HOURS", 7)
+
+    # Scheduler
+    news_interval_minutes: int = _get_int("NEWS_INTERVAL_MINUTES", 30)
+    cycle_interval_seconds: int = _get_int("CYCLE_INTERVAL_SECONDS", 60)
+    pnl_monitor_minutes: int = _get_int("PNL_MONITOR_MINUTES", 5)
+    meta_brain_daily_utc: str = os.getenv("META_BRAIN_DAILY_UTC", "22:05")
+
+    # Web Monitoring Dashboard
+    app_version: str = _read_app_version()
+    web_host: str = os.getenv("WEB_HOST", "127.0.0.1")
+    web_port: int = _get_int("WEB_PORT", 8000)
+    web_dashboard_token: str = os.getenv("WEB_DASHBOARD_TOKEN", "")
+    web_dir: Path = BASE_DIR / "web"
+
+    def ensure_dirs(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.skills_dir.mkdir(parents=True, exist_ok=True)
+        self.proposals_dir.mkdir(parents=True, exist_ok=True)
+        self.backups_dir.mkdir(parents=True, exist_ok=True)

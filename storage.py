@@ -1,0 +1,1005 @@
+"""SQLite persistence for cycle journals, PnL snapshots, and Meta-Brain skill proposals."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from models import (
+    ClosedTradeRecord,
+    ExecutionResult,
+    NewsAssessment,
+    PnLSnapshot,
+    RiskDecision,
+    SkillProposal,
+    TradeSignal,
+)
+
+
+class BotStorage:
+    """Lightweight SQLite store for audit logs, PnL curve, and skill evolution."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS news_cache (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp_utc TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS cycle_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp_utc TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    confidence REAL NOT NULL,
+                    approved INTEGER NOT NULL,
+                    executed INTEGER NOT NULL,
+                    dry_run INTEGER NOT NULL,
+                    signal_json TEXT NOT NULL,
+                    risk_json TEXT NOT NULL,
+                    execution_json TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS pnl_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp_utc TEXT NOT NULL,
+                    balance REAL NOT NULL,
+                    equity REAL NOT NULL,
+                    floating_pnl REAL NOT NULL,
+                    daily_realized_pnl REAL NOT NULL,
+                    daily_total_pnl REAL NOT NULL,
+                    daily_drawdown_pct REAL NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS skill_proposals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    proposal_id TEXT UNIQUE NOT NULL,
+                    created_at_utc TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    diagnosis TEXT NOT NULL,
+                    hypothesis TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS bot_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS used_poi_zones (
+                    zone_id TEXT PRIMARY KEY,
+                    bias TEXT NOT NULL,
+                    created_at_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS scalp_trades (
+                    ticket INTEGER PRIMARY KEY,
+                    zone_id TEXT NOT NULL,
+                    strategy_category TEXT NOT NULL DEFAULT 'smc',
+                    side TEXT NOT NULL,
+                    volume REAL NOT NULL,
+                    entry_price REAL NOT NULL,
+                    initial_sl REAL NOT NULL,
+                    tp REAL NOT NULL,
+                    opened_at_utc TEXT NOT NULL,
+                    closed_at_utc TEXT,
+                    close_price REAL,
+                    net_pnl REAL,
+                    hold_seconds REAL,
+                    be_locked INTEGER NOT NULL DEFAULT 0,
+                    max_profit_points REAL NOT NULL DEFAULT 0.0,
+                    exit_reason TEXT,
+                    status TEXT NOT NULL DEFAULT 'OPEN'
+                );
+
+                CREATE TABLE IF NOT EXISTS smc_state (
+                    key TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS backtest_runs (
+                    run_id TEXT PRIMARY KEY,
+                    created_at_utc TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    date_from_utc TEXT NOT NULL,
+                    date_to_utc TEXT NOT NULL,
+                    currency TEXT NOT NULL,
+                    initial_equity REAL NOT NULL,
+                    final_equity REAL NOT NULL,
+                    net_pnl REAL NOT NULL,
+                    total_trades INTEGER NOT NULL,
+                    wins INTEGER NOT NULL,
+                    win_rate_pct REAL NOT NULL,
+                    profit_factor REAL NOT NULL,
+                    max_drawdown_pct REAL NOT NULL,
+                    params_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS backtest_trades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    ticket INTEGER NOT NULL,
+                    symbol TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    strategy_category TEXT NOT NULL,
+                    volume REAL NOT NULL,
+                    entry_price REAL NOT NULL,
+                    close_price REAL NOT NULL,
+                    net_pnl REAL NOT NULL,
+                    opened_at_utc TEXT NOT NULL,
+                    closed_at_utc TEXT NOT NULL,
+                    hold_seconds REAL NOT NULL,
+                    exit_reason TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS agent_status (
+                    agent_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    current_task TEXT NOT NULL,
+                    last_output TEXT NOT NULL DEFAULT '',
+                    updated_at_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS agent_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    agent_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    meta_json TEXT NOT NULL DEFAULT '{}',
+                    created_at_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS agent_lessons (
+                    lesson_id TEXT PRIMARY KEY,
+                    target_skill_id TEXT NOT NULL,
+                    pattern_type TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    evidence_summary TEXT NOT NULL,
+                    rule_adjustment TEXT NOT NULL,
+                    auto_applied INTEGER NOT NULL DEFAULT 0,
+                    source_tickets_json TEXT NOT NULL DEFAULT '[]',
+                    created_at_utc TEXT NOT NULL
+                );
+                """
+            )
+            cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(scalp_trades)").fetchall()
+            }
+            if "strategy_category" not in cols:
+                conn.execute(
+                    "ALTER TABLE scalp_trades ADD COLUMN strategy_category TEXT NOT NULL DEFAULT 'smc'"
+                )
+
+    def save_news_assessment(self, assessment: NewsAssessment) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO news_cache (timestamp_utc, payload_json) VALUES (?, ?)",
+                (assessment.timestamp_utc, assessment.model_dump_json()),
+            )
+
+    def get_latest_news(self) -> Optional[NewsAssessment]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM news_cache ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return None
+        return NewsAssessment.model_validate_json(row["payload_json"])
+
+    def log_cycle(
+        self,
+        symbol: str,
+        signal: TradeSignal,
+        risk: RiskDecision,
+        execution: Optional[ExecutionResult],
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO cycle_runs (
+                    timestamp_utc, symbol, action, confidence, approved,
+                    executed, dry_run, signal_json, risk_json, execution_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now,
+                    symbol,
+                    signal.action,
+                    signal.confidence,
+                    1 if risk.approved else 0,
+                    1 if (execution and execution.executed) else 0,
+                    1 if (execution and execution.dry_run) else 0,
+                    signal.model_dump_json(),
+                    risk.model_dump_json(),
+                    execution.model_dump_json() if execution else None,
+                ),
+            )
+
+    def get_recent_cycles(self, limit: int = 30) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM cycle_runs ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        results = []
+        for r in rows:
+            results.append(
+                {
+                    "timestamp_utc": r["timestamp_utc"],
+                    "symbol": r["symbol"],
+                    "action": r["action"],
+                    "confidence": r["confidence"],
+                    "approved": bool(r["approved"]),
+                    "executed": bool(r["executed"]),
+                    "dry_run": bool(r["dry_run"]),
+                    "signal": json.loads(r["signal_json"]),
+                    "risk": json.loads(r["risk_json"]),
+                    "execution": json.loads(r["execution_json"]) if r["execution_json"] else None,
+                }
+            )
+        return results
+
+    def get_last_executed_trade_time(self) -> Optional[datetime]:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT timestamp_utc FROM cycle_runs
+                WHERE approved = 1 AND (executed = 1 OR dry_run = 1)
+                ORDER BY id DESC LIMIT 1
+                """
+            ).fetchone()
+        if row is None:
+            return None
+        return datetime.fromisoformat(row["timestamp_utc"])
+
+    def save_pnl_snapshot(self, snapshot: PnLSnapshot) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO pnl_snapshots (
+                    timestamp_utc, balance, equity, floating_pnl,
+                    daily_realized_pnl, daily_total_pnl, daily_drawdown_pct, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot.timestamp_utc,
+                    snapshot.balance,
+                    snapshot.equity,
+                    snapshot.floating_pnl,
+                    snapshot.daily_realized_pnl,
+                    snapshot.daily_total_pnl,
+                    snapshot.daily_drawdown_pct,
+                    snapshot.model_dump_json(),
+                ),
+            )
+
+    def get_or_set_daily_start_equity(self, day_utc: str, current_equity: float) -> float:
+        key = f"daily_start_equity:{day_utc}"
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM bot_state WHERE key = ?", (key,)).fetchone()
+            if row is not None:
+                return float(row["value"])
+            conn.execute(
+                "INSERT INTO bot_state (key, value) VALUES (?, ?)",
+                (key, str(current_equity)),
+            )
+            return current_equity
+
+    def save_skill_proposal(
+        self, proposal_id: str, file_path: Path, proposal: SkillProposal
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO skill_proposals (
+                    proposal_id, created_at_utc, status, diagnosis, hypothesis, file_path, payload_json
+                ) VALUES (?, ?, 'PENDING', ?, ?, ?, ?)
+                """,
+                (
+                    proposal_id,
+                    now,
+                    proposal.diagnosis,
+                    proposal.hypothesis,
+                    str(file_path),
+                    proposal.model_dump_json(),
+                ),
+            )
+
+    def get_proposal(self, proposal_id: str) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM skill_proposals WHERE proposal_id = ?", (proposal_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return dict(row)
+
+    def mark_proposal_status(self, proposal_id: str, status: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE skill_proposals SET status = ? WHERE proposal_id = ?",
+                (status, proposal_id),
+            )
+
+    def get_latest_pnl(self) -> Optional[PnLSnapshot]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM pnl_snapshots ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return None
+        return PnLSnapshot.model_validate_json(row["payload_json"])
+
+    def get_pnl_history(self, limit: int = 120) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT timestamp_utc, balance, equity, floating_pnl,
+                       daily_realized_pnl, daily_total_pnl, daily_drawdown_pct
+                FROM pnl_snapshots ORDER BY id DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def list_skill_proposals(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM skill_proposals ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        results = []
+        for r in rows:
+            item = dict(r)
+            item["payload"] = json.loads(item.pop("payload_json"))
+            results.append(item)
+        return results
+
+    def is_bot_paused(self) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'bot_paused'"
+            ).fetchone()
+        return row is not None and row["value"].lower() == "true"
+
+    def set_bot_paused(self, paused: bool) -> None:
+        val = "true" if paused else "false"
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES ('bot_paused', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (val,),
+            )
+
+    def get_trading_mode(self, default: str = "AGGRESSIVE") -> str:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'trading_mode'"
+            ).fetchone()
+        if row is not None and str(row["value"]).upper() in {"AGGRESSIVE", "CONSERVATIVE"}:
+            return str(row["value"]).upper()
+        return default if default in {"AGGRESSIVE", "CONSERVATIVE"} else "AGGRESSIVE"
+
+    def set_trading_mode(self, mode: str) -> str:
+        normalized = mode.strip().upper()
+        if normalized not in {"AGGRESSIVE", "CONSERVATIVE"}:
+            raise ValueError(f"Mode tidak valid: {mode}. Pilih AGGRESSIVE atau CONSERVATIVE.")
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES ('trading_mode', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (normalized,),
+            )
+        return normalized
+
+    def touch_scheduler_heartbeat(self) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES ('scheduler_heartbeat', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (now,),
+            )
+
+    def get_scheduler_heartbeat(self) -> Optional[str]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'scheduler_heartbeat'"
+            ).fetchone()
+        return str(row["value"]) if row is not None else None
+
+    def mark_poi_used(self, zone_id: str, bias: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO used_poi_zones (zone_id, bias, created_at_utc)
+                VALUES (?, ?, ?)
+                """,
+                (zone_id, bias, now),
+            )
+
+    def get_used_poi_ids(self, limit: int = 300) -> set[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT zone_id FROM used_poi_zones ORDER BY created_at_utc DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return {str(r["zone_id"]) for r in rows}
+
+    def record_scalp_open(
+        self,
+        *,
+        ticket: int,
+        zone_id: str,
+        strategy_category: str = "smc",
+        side: str,
+        volume: float,
+        entry_price: float,
+        initial_sl: float,
+        tp: float,
+        opened_at_utc: Optional[str] = None,
+    ) -> None:
+        opened = opened_at_utc or datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO scalp_trades (
+                    ticket, zone_id, strategy_category, side, volume, entry_price, initial_sl, tp, opened_at_utc, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')
+                """,
+                (ticket, zone_id, strategy_category, side, volume, entry_price, initial_sl, tp, opened),
+            )
+
+    def mark_scalp_be_locked(self, ticket: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE scalp_trades SET be_locked = 1 WHERE ticket = ?",
+                (ticket,),
+            )
+
+    def update_scalp_max_profit_points(self, ticket: int, profit_points: float) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE scalp_trades
+                SET max_profit_points = MAX(max_profit_points, ?)
+                WHERE ticket = ?
+                """,
+                (profit_points, ticket),
+            )
+
+    def record_scalp_close(
+        self,
+        *,
+        ticket: int,
+        close_price: Optional[float],
+        net_pnl: Optional[float],
+        hold_seconds: float,
+        exit_reason: str,
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE scalp_trades
+                SET status = 'CLOSED',
+                    closed_at_utc = ?,
+                    close_price = COALESCE(?, close_price),
+                    net_pnl = COALESCE(?, net_pnl),
+                    hold_seconds = ?,
+                    exit_reason = ?
+                WHERE ticket = ?
+                """,
+                (now, close_price, net_pnl, round(hold_seconds, 2), exit_reason, ticket),
+            )
+
+    def get_open_scalp_trades(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM scalp_trades WHERE status = 'OPEN'"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_last_scalp_close_time(self) -> Optional[datetime]:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT closed_at_utc FROM scalp_trades
+                WHERE status = 'CLOSED' AND closed_at_utc IS NOT NULL
+                ORDER BY closed_at_utc DESC LIMIT 1
+                """
+            ).fetchone()
+        if row is None or not row["closed_at_utc"]:
+            return None
+        return datetime.fromisoformat(str(row["closed_at_utc"]).replace("Z", "+00:00"))
+
+    def save_smc_state(self, state: dict[str, Any]) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO smc_state (key, payload_json, updated_at_utc) VALUES ('latest', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json, updated_at_utc = excluded.updated_at_utc
+                """,
+                (json.dumps(state), now),
+            )
+
+    def get_smc_state(self) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json, updated_at_utc FROM smc_state WHERE key = 'latest'"
+            ).fetchone()
+        if row is None:
+            return None
+        data = json.loads(row["payload_json"])
+        data["updated_at_utc"] = row["updated_at_utc"]
+        return data
+
+    def save_fsm_state(self, state: dict[str, Any]) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO smc_state (key, payload_json, updated_at_utc) VALUES ('fsm_latest', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json, updated_at_utc = excluded.updated_at_utc
+                """,
+                (json.dumps(state), now),
+            )
+
+    def get_fsm_state(self) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json, updated_at_utc FROM smc_state WHERE key = 'fsm_latest'"
+            ).fetchone()
+        if row is None:
+            return None
+        data = json.loads(row["payload_json"])
+        data["updated_at_utc"] = row["updated_at_utc"]
+        return data
+
+    def get_effectiveness_metrics(self, limit: int = 20) -> dict[str, Any]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM scalp_trades ORDER BY opened_at_utc DESC"
+            ).fetchall()
+        all_rows = [dict(r) for r in rows]
+        closed = [r for r in all_rows if r["status"] == "CLOSED"]
+        open_rows = [r for r in all_rows if r["status"] == "OPEN"]
+
+        pnls = [float(r["net_pnl"] or 0.0) for r in closed]
+        wins = [p for p in pnls if p > 0]
+        losses = [p for p in pnls if p < 0]
+        be_count = sum(1 for r in closed if int(r.get("be_locked") or 0) == 1)
+        holds = [float(r["hold_seconds"]) for r in closed if r.get("hold_seconds") is not None]
+
+        gross_win = sum(wins)
+        gross_loss = abs(sum(losses))
+        profit_factor = (
+            round(gross_win / gross_loss, 2)
+            if gross_loss > 0
+            else (99.99 if gross_win > 0 else 0.0)
+        )
+        win_rate = round((len(wins) / len(closed)) * 100.0, 1) if closed else 0.0
+        be_rate = round((be_count / len(closed)) * 100.0, 1) if closed else 0.0
+        net_pnl = round(sum(pnls), 2)
+        expectancy = round(net_pnl / len(closed), 2) if closed else 0.0
+        avg_hold = round(sum(holds) / len(holds), 1) if holds else 0.0
+
+        breakdown: dict[str, int] = {}
+        by_cat: dict[str, dict[str, Any]] = {}
+        for r in closed:
+            reason = str(r.get("exit_reason") or "OTHER")
+            breakdown[reason] = breakdown.get(reason, 0) + 1
+            cat = str(r.get("strategy_category") or "smc")
+            bucket = by_cat.setdefault(
+                cat, {"trades": 0, "wins": 0, "net_pnl": 0.0}
+            )
+            bucket["trades"] += 1
+            pnl_v = float(r["net_pnl"] or 0.0)
+            if pnl_v > 0:
+                bucket["wins"] += 1
+            bucket["net_pnl"] = round(bucket["net_pnl"] + pnl_v, 2)
+
+        for bucket in by_cat.values():
+            bucket["win_rate_pct"] = (
+                round((bucket["wins"] / bucket["trades"]) * 100.0, 1)
+                if bucket["trades"]
+                else 0.0
+            )
+
+        return {
+            "total_trades": len(all_rows),
+            "open_count": len(open_rows),
+            "closed_count": len(closed),
+            "wins": len(wins),
+            "losses": len(losses),
+            "be_locked_count": be_count,
+            "be_lock_rate_pct": be_rate,
+            "win_rate_pct": win_rate,
+            "profit_factor": profit_factor,
+            "net_pnl_usd": net_pnl,
+            "expectancy_usd": expectancy,
+            "avg_hold_seconds": avg_hold,
+            "exit_breakdown": breakdown,
+            "by_category": by_cat,
+            "recent_trades": all_rows[:limit],
+        }
+
+    def save_backtest_run(
+        self, summary: dict[str, Any], trades: list[dict[str, Any]]
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO backtest_runs (
+                    run_id, created_at_utc, mode, date_from_utc, date_to_utc,
+                    currency, initial_equity, final_equity, net_pnl, total_trades,
+                    wins, win_rate_pct, profit_factor, max_drawdown_pct, params_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(summary["run_id"]),
+                    str(summary.get("created_at_utc") or now),
+                    str(summary["mode"]),
+                    str(summary["date_from_utc"]),
+                    str(summary["date_to_utc"]),
+                    str(summary.get("currency") or "USD"),
+                    float(summary["initial_equity"]),
+                    float(summary["final_equity"]),
+                    float(summary["net_pnl"]),
+                    int(summary["total_trades"]),
+                    int(summary["wins"]),
+                    float(summary["win_rate_pct"]),
+                    float(summary["profit_factor"]),
+                    float(summary["max_drawdown_pct"]),
+                    json.dumps(summary.get("params") or {}),
+                ),
+            )
+            conn.execute(
+                "DELETE FROM backtest_trades WHERE run_id = ?",
+                (str(summary["run_id"]),),
+            )
+            for t in trades:
+                conn.execute(
+                    """
+                    INSERT INTO backtest_trades (
+                        run_id, ticket, symbol, side, strategy_category,
+                        volume, entry_price, close_price, net_pnl,
+                        opened_at_utc, closed_at_utc, hold_seconds, exit_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(summary["run_id"]),
+                        int(t["ticket"]),
+                        str(t["symbol"]),
+                        str(t["side"]),
+                        str(t.get("strategy_category") or "backtest"),
+                        float(t["volume"]),
+                        float(t["entry_price"]),
+                        float(t["close_price"]),
+                        float(t["net_pnl"]),
+                        str(t["opened_at_utc"]),
+                        str(t["closed_at_utc"]),
+                        float(t.get("hold_seconds") or 0.0),
+                        str(t.get("exit_reason") or "BACKTEST"),
+                    ),
+                )
+
+    def get_backtest_trades(self, days: int = 120) -> list[ClosedTradeRecord]:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM backtest_trades
+                WHERE closed_at_utc >= ?
+                ORDER BY closed_at_utc DESC
+                """,
+                (cutoff,),
+            ).fetchall()
+        records: list[ClosedTradeRecord] = []
+        for r in rows:
+            cat = str(r["strategy_category"] or "backtest")
+            reason = str(r["exit_reason"] or "BACKTEST")
+            net_pnl = round(float(r["net_pnl"]), 2)
+            records.append(
+                ClosedTradeRecord(
+                    ticket=int(r["ticket"]),
+                    order_id=int(r["ticket"]),
+                    symbol=str(r["symbol"]),
+                    side=str(r["side"]),
+                    volume=float(r["volume"]),
+                    price=float(r["close_price"]),
+                    profit=net_pnl,
+                    swap=0.0,
+                    commission=0.0,
+                    net_pnl=net_pnl,
+                    time_utc=str(r["closed_at_utc"]),
+                    comment=f"[BACKTEST:{cat}] {reason}",
+                )
+            )
+        return records
+
+    def list_backtest_runs(self, limit: int = 10) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM backtest_runs ORDER BY created_at_utc DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["params"] = json.loads(d.pop("params_json", "{}") or "{}")
+            out.append(d)
+        return out
+
+    def clear_backtest_data(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM backtest_trades")
+            deleted_trades = int(cur.rowcount or 0)
+            conn.execute("DELETE FROM backtest_runs")
+        return deleted_trades
+
+    def update_agent_status(
+        self,
+        agent_id: str,
+        status: str,
+        current_task: str,
+        last_output: str = "",
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO agent_status (agent_id, status, current_task, last_output, updated_at_utc)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(agent_id) DO UPDATE SET
+                    status = excluded.status,
+                    current_task = excluded.current_task,
+                    last_output = CASE
+                        WHEN excluded.last_output != '' THEN excluded.last_output
+                        ELSE agent_status.last_output
+                    END,
+                    updated_at_utc = excluded.updated_at_utc
+                """,
+                (agent_id, status.upper(), current_task, last_output, now),
+            )
+
+    def get_all_agent_statuses(self) -> dict[str, dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM agent_status").fetchall()
+        return {str(r["agent_id"]): dict(r) for r in rows}
+
+    def save_agent_message(
+        self,
+        agent_id: str,
+        role: str,
+        content: str,
+        meta: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        meta_obj = meta or {}
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO agent_messages (agent_id, role, content, meta_json, created_at_utc)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (agent_id, role, content, json.dumps(meta_obj), now),
+            )
+            msg_id = int(cur.lastrowid or 0)
+        return {
+            "id": msg_id,
+            "agent_id": agent_id,
+            "role": role,
+            "content": content,
+            "meta": meta_obj,
+            "created_at_utc": now,
+        }
+
+    def get_agent_messages(self, agent_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM agent_messages
+                WHERE agent_id = ?
+                ORDER BY id DESC LIMIT ?
+                """,
+                (agent_id, limit),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in reversed(rows):
+            d = dict(r)
+            d["meta"] = json.loads(d.pop("meta_json", "{}") or "{}")
+            out.append(d)
+        return out
+
+    def clear_agent_messages(self, agent_id: str) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM agent_messages WHERE agent_id = ?", (agent_id,))
+        return int(cur.rowcount or 0)
+
+    def save_agent_lesson(self, lesson: dict[str, Any]) -> dict[str, Any]:
+        now = str(lesson.get("created_at_utc") or datetime.now(timezone.utc).isoformat())
+        tickets = lesson.get("source_tickets") or []
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO agent_lessons (
+                    lesson_id, target_skill_id, pattern_type, title,
+                    evidence_summary, rule_adjustment, auto_applied,
+                    source_tickets_json, created_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(lesson["lesson_id"]),
+                    str(lesson["target_skill_id"]),
+                    str(lesson["pattern_type"]),
+                    str(lesson["title"]),
+                    str(lesson["evidence_summary"]),
+                    str(lesson["rule_adjustment"]),
+                    1 if lesson.get("auto_applied") else 0,
+                    json.dumps(tickets),
+                    now,
+                ),
+            )
+        return {
+            "lesson_id": str(lesson["lesson_id"]),
+            "target_skill_id": str(lesson["target_skill_id"]),
+            "pattern_type": str(lesson["pattern_type"]),
+            "title": str(lesson["title"]),
+            "evidence_summary": str(lesson["evidence_summary"]),
+            "rule_adjustment": str(lesson["rule_adjustment"]),
+            "auto_applied": bool(lesson.get("auto_applied")),
+            "source_tickets": tickets,
+            "created_at_utc": now,
+        }
+
+    def list_agent_lessons(
+        self, skill_id: Optional[str] = None, limit: int = 30
+    ) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if skill_id:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM agent_lessons
+                    WHERE target_skill_id = ?
+                    ORDER BY created_at_utc DESC LIMIT ?
+                    """,
+                    (skill_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM agent_lessons
+                    ORDER BY created_at_utc DESC LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["auto_applied"] = bool(d.get("auto_applied"))
+            d["source_tickets"] = json.loads(d.pop("source_tickets_json", "[]") or "[]")
+            out.append(d)
+        return out
+
+    def get_skill_performance(
+        self, tz_offset_hours: int = 7, now_utc: Optional[datetime] = None
+    ) -> dict[str, dict[str, Any]]:
+        """Compute daily & total winrate, trade counts, PnL, and backtest reference per skill."""
+        tz = timezone(timedelta(hours=tz_offset_hours))
+        today_local = (now_utc or datetime.now(timezone.utc)).astimezone(tz).date()
+
+        with self._connect() as conn:
+            scalp_rows = conn.execute(
+                "SELECT * FROM scalp_trades WHERE status = 'CLOSED'"
+            ).fetchall()
+            bt_rows = conn.execute("SELECT * FROM backtest_trades").fetchall()
+
+        perf: dict[str, dict[str, Any]] = {}
+
+        def _bucket(cat_id: str) -> dict[str, Any]:
+            return perf.setdefault(
+                cat_id,
+                {
+                    "daily_trades": 0,
+                    "daily_wins": 0,
+                    "daily_losses": 0,
+                    "daily_win_rate_pct": 0.0,
+                    "daily_pnl": 0.0,
+                    "total_trades": 0,
+                    "total_wins": 0,
+                    "total_losses": 0,
+                    "total_win_rate_pct": 0.0,
+                    "total_pnl": 0.0,
+                    "sl_hits": 0,
+                    "bt_trades": 0,
+                    "bt_wins": 0,
+                    "bt_win_rate_pct": 0.0,
+                    "bt_pnl": 0.0,
+                },
+            )
+
+        for r in scalp_rows:
+            cat = str(r["strategy_category"] or "smc")
+            b = _bucket(cat)
+            pnl = float(r["net_pnl"] or 0.0)
+            b["total_trades"] += 1
+            if pnl > 0:
+                b["total_wins"] += 1
+            elif pnl < 0:
+                b["total_losses"] += 1
+            b["total_pnl"] = round(b["total_pnl"] + pnl, 2)
+            if str(r["exit_reason"] or "").upper() == "SL_HIT":
+                b["sl_hits"] += 1
+
+            ts_raw = str(r["closed_at_utc"] or r["opened_at_utc"] or "")
+            if ts_raw:
+                try:
+                    dt_loc = datetime.fromisoformat(ts_raw.replace("Z", "+00:00")).astimezone(tz)
+                    if dt_loc.date() == today_local:
+                        b["daily_trades"] += 1
+                        if pnl > 0:
+                            b["daily_wins"] += 1
+                        elif pnl < 0:
+                            b["daily_losses"] += 1
+                        b["daily_pnl"] = round(b["daily_pnl"] + pnl, 2)
+                except ValueError:
+                    pass
+
+        for r in bt_rows:
+            cat = str(r["strategy_category"] or "smc")
+            b = _bucket(cat)
+            pnl = float(r["net_pnl"] or 0.0)
+            b["bt_trades"] += 1
+            if pnl > 0:
+                b["bt_wins"] += 1
+            b["bt_pnl"] = round(b["bt_pnl"] + pnl, 2)
+
+        for b in perf.values():
+            b["daily_win_rate_pct"] = (
+                round((b["daily_wins"] / b["daily_trades"]) * 100.0, 1)
+                if b["daily_trades"] > 0
+                else 0.0
+            )
+            b["total_win_rate_pct"] = (
+                round((b["total_wins"] / b["total_trades"]) * 100.0, 1)
+                if b["total_trades"] > 0
+                else 0.0
+            )
+            b["bt_win_rate_pct"] = (
+                round((b["bt_wins"] / b["bt_trades"]) * 100.0, 1)
+                if b["bt_trades"] > 0
+                else 0.0
+            )
+
+        return perf

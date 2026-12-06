@@ -1,0 +1,604 @@
+"""Sub-second Multi-Category Scalping Engine (SMC, SNR, Price Action, Momentum EMA)."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+
+from agents.risk_agent import MoneyManagementAgent
+from config import Settings
+from models import ExecutionResult, RiskDecision, TradeSignal
+from mt5_bridge import MT5Bridge, SymbolSpec
+from skill_manager import SkillManager
+from smc import POIZone, StructureResult, detect_structure_bias, find_active_poi_zones
+from storage import BotStorage
+from strategies import (
+    StrategyTrigger,
+    evaluate_momentum_ema_category,
+    evaluate_price_action_category,
+    evaluate_smc_category,
+    evaluate_snr_category,
+    evaluate_strict_execution_rules,
+)
+
+logger = logging.getLogger("xauusd_bot.scalper")
+
+
+class SMCScalpingEngine:
+    """Executes sub-second entries across enabled theory categories and protects open trades."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        mt5_bridge: MT5Bridge,
+        storage: BotStorage,
+        risk_agent: MoneyManagementAgent,
+        mt5_lock: Optional[threading.RLock] = None,
+    ) -> None:
+        self.settings = settings
+        self.mt5 = mt5_bridge
+        self.storage = storage
+        self.risk_agent = risk_agent
+        self.skill_manager = SkillManager(settings)
+        self.lock = mt5_lock or threading.RLock()
+
+        self._spec: Optional[SymbolSpec] = None
+        self._last_smc_refresh: Optional[datetime] = None
+        self._last_heartbeat: Optional[datetime] = None
+        self._last_rate_warn: Optional[datetime] = None
+
+        self._h1_struct = StructureResult("NEUTRAL", "NONE", None, None)
+        self._m5_struct = StructureResult("NEUTRAL", "NONE", None, None)
+        self._h4_rates: list[dict[str, Any]] = []
+        self._h1_rates: list[dict[str, Any]] = []
+        self._m15_rates: list[dict[str, Any]] = []
+        self._m5_rates: list[dict[str, Any]] = []
+        self._m1_rates: list[dict[str, Any]] = []
+        self._active_pois: list[POIZone] = []
+        self._prev_bid: Optional[float] = None
+        self._prev_ask: Optional[float] = None
+
+    def refresh_smc_context(self, now_utc: datetime, force: bool = False) -> None:
+        """Refresh H1/M5/M1 bars, SMC structure, and category readiness safely."""
+        if (
+            not force
+            and self._last_smc_refresh is not None
+            and (now_utc - self._last_smc_refresh).total_seconds()
+            < self.settings.smc_refresh_seconds
+        ):
+            return
+
+        try:
+            with self.lock:
+                h1_rates = self.mt5.get_rates("H1", bars=160)
+                m5_rates = self.mt5.get_rates("M5", bars=160)
+                m1_rates = self.mt5.get_rates("M1", bars=160)
+                try:
+                    h4_rates = self.mt5.get_rates("H4", bars=240)
+                    m15_rates = self.mt5.get_rates("M15", bars=120)
+                except Exception:
+                    h4_rates = self._h4_rates
+                    m15_rates = self._m15_rates
+        except Exception as exc:
+            # Keep previous valid rates during transient MT5 candle rollover
+            if self._last_rate_warn is None or (now_utc - self._last_rate_warn).total_seconds() >= 30:
+                logger.warning("[Scalper] Gagal refresh candle MT5 (%s), memakai cache terakhir.", exc)
+                self._last_rate_warn = now_utc
+            self._last_smc_refresh = now_utc
+            return
+
+        h1_struct = detect_structure_bias(h1_rates, left=2, right=2)
+        m5_struct = detect_structure_bias(m5_rates, left=2, right=2)
+        used_ids = self.storage.get_used_poi_ids()
+
+        pois: list[POIZone] = []
+        poi_bias = m5_struct.bias if m5_struct.bias in ("BULLISH", "BEARISH") else h1_struct.bias
+        if poi_bias in ("BULLISH", "BEARISH"):
+            pois = find_active_poi_zones(m1_rates, poi_bias, used_ids, lookback=80)
+
+        self._h4_rates = h4_rates
+        self._h1_rates = h1_rates
+        self._m15_rates = m15_rates
+        self._m5_rates = m5_rates
+        self._m1_rates = m1_rates
+        self._h1_struct = h1_struct
+        self._m5_struct = m5_struct
+        self._active_pois = pois
+        self._last_smc_refresh = now_utc
+
+        aligned = h1_struct.bias in ("BULLISH", "BEARISH") and m5_struct.bias == h1_struct.bias
+        active_cats = [
+            c["id"]
+            for c in self.skill_manager.list_categories()
+            if c.get("enabled") and c.get("use_in_aggressive")
+        ]
+        self.storage.save_smc_state(
+            {
+                "h1_bias": h1_struct.bias,
+                "h1_event": h1_struct.last_event,
+                "m5_bias": m5_struct.bias,
+                "m5_event": m5_struct.last_event,
+                "htf_aligned": aligned,
+                "aggressive_categories": active_cats,
+                "active_pois_count": len(pois),
+                "active_pois": [
+                    {
+                        "zone_id": p.zone_id,
+                        "bias": p.bias,
+                        "low": round(p.low, 2),
+                        "high": round(p.high, 2),
+                        "ob_low": round(p.ob_low, 2),
+                        "ob_high": round(p.ob_high, 2),
+                    }
+                    for p in pois[:6]
+                ],
+            }
+        )
+
+    def _sync_closed_positions(self, open_tickets: set[int], now_utc: datetime) -> None:
+        open_meta = self.storage.get_open_scalp_trades()
+        if not open_meta:
+            return
+        missing = [row for row in open_meta if int(row["ticket"]) not in open_tickets]
+        if not missing:
+            return
+
+        with self.lock:
+            closed_deals = self.mt5.get_closed_trades(days=1, magic_only=True)
+
+        for row in missing:
+            ticket = int(row["ticket"])
+            opened_dt = datetime.fromisoformat(str(row["opened_at_utc"]).replace("Z", "+00:00"))
+            hold_secs = max(0.0, (now_utc - opened_dt).total_seconds())
+
+            matched = next(
+                (
+                    d
+                    for d in closed_deals
+                    if abs(d.volume - float(row["volume"])) < 1e-6
+                    and datetime.fromisoformat(d.time_utc.replace("Z", "+00:00"))
+                    >= opened_dt - timedelta(seconds=5)
+                ),
+                None,
+            )
+            net_pnl = matched.net_pnl if matched else None
+            close_price = matched.price if matched else None
+            if net_pnl is not None:
+                if int(row.get("be_locked") or 0) == 1 and net_pnl >= 0:
+                    reason = "BE+_TRAIL"
+                elif net_pnl > 0:
+                    reason = "TP_HIT"
+                else:
+                    reason = "SL_HIT"
+            else:
+                reason = "CLOSED_OTHER"
+
+            self.storage.record_scalp_close(
+                ticket=ticket,
+                close_price=close_price,
+                net_pnl=net_pnl,
+                hold_seconds=hold_secs,
+                exit_reason=reason,
+            )
+            if reason == "SL_HIT":
+                try:
+                    from agents.meta_brain_agent import MetaBrainAgent
+
+                    MetaBrainAgent(self.settings, None, self.storage).run_self_learning(
+                        auto_apply=True, use_llm=False
+                    )
+                except Exception:
+                    pass
+
+    def _manage_open_positions(
+        self,
+        *,
+        open_positions: list[dict[str, Any]],
+        tick: dict[str, Any],
+        spec: SymbolSpec,
+        now_utc: datetime,
+    ) -> None:
+        bid = float(tick["bid"])
+        ask = float(tick["ask"])
+        spread_pts = int(tick["spread_points"])
+        point = spec.point
+        min_stop_dist = max(spec.trade_stops_level, 5) * point
+
+        for pos in open_positions:
+            ticket = int(pos["ticket"])
+            side = str(pos["type"]).upper()
+            entry = float(pos["price_open"])
+            cur_sl = float(pos["sl"] or 0.0)
+            cur_tp = float(pos["tp"] or 0.0)
+
+            opened_dt = datetime.fromisoformat(str(pos["time_utc"]).replace("Z", "+00:00"))
+            hold_secs = max(0.0, (now_utc - opened_dt).total_seconds())
+            profit_pts = ((bid - entry) if side == "BUY" else (entry - ask)) / point
+            self.storage.update_scalp_max_profit_points(ticket, profit_pts)
+            be_locked = self.risk_agent.is_position_at_breakeven(pos)
+
+            # 1. Time-Stop Stagnan
+            if not be_locked and hold_secs >= self.settings.time_stop_no_progress_seconds:
+                with self.lock:
+                    res = self.mt5.close_position(ticket)
+                if res.executed:
+                    net_est = float(pos.get("profit", 0.0)) + float(pos.get("swap", 0.0))
+                    self.storage.record_scalp_close(
+                        ticket=ticket,
+                        close_price=res.price,
+                        net_pnl=round(net_est, 2),
+                        hold_seconds=hold_secs,
+                        exit_reason="TIME_STOP_STAGNANT",
+                    )
+                    logger.info("[Scalper] Time-Stop Stagnan #%s (%.1fs)", ticket, hold_secs)
+                continue
+
+            # 2. Time-Stop Total (only if not profit-locked)
+            if not be_locked and hold_secs >= self.settings.time_stop_total_seconds:
+                with self.lock:
+                    res = self.mt5.close_position(ticket)
+                if res.executed:
+                    net_est = float(pos.get("profit", 0.0)) + float(pos.get("swap", 0.0))
+                    self.storage.record_scalp_close(
+                        ticket=ticket,
+                        close_price=res.price,
+                        net_pnl=round(net_est, 2),
+                        hold_seconds=hold_secs,
+                        exit_reason="TIME_STOP_MAX",
+                    )
+                    logger.info("[Scalper] Time-Stop Total #%s (%.1fs)", ticket, hold_secs)
+                continue
+
+            # 3. Auto Break-Even (BE+)
+            be_trigger = max(self.settings.be_trigger_points, spread_pts + 20)
+            if not be_locked and profit_pts >= be_trigger:
+                be_sl = (
+                    entry + self.settings.be_lock_points * point
+                    if side == "BUY"
+                    else entry - self.settings.be_lock_points * point
+                )
+                be_sl = round(be_sl, spec.digits)
+                valid_dist = (
+                    (bid - be_sl >= min_stop_dist)
+                    if side == "BUY"
+                    else (be_sl - ask >= min_stop_dist)
+                )
+                if valid_dist:
+                    with self.lock:
+                        mod = self.mt5.modify_position_sl_tp(ticket, be_sl, cur_tp)
+                    if mod.executed:
+                        self.storage.mark_scalp_be_locked(ticket)
+                        logger.info("[Scalper] Auto-BE+ aktif #%s -> SL=%s", ticket, be_sl)
+                continue
+
+            # 4. Stepped Tick Trailing
+            if be_locked:
+                trail_dist = self.settings.trailing_distance_points * point
+                step_dist = self.settings.trailing_step_points * point
+                if side == "BUY":
+                    candidate_sl = round(bid - trail_dist, spec.digits)
+                    improved = cur_sl == 0.0 or (candidate_sl - cur_sl) >= step_dist
+                    valid_dist = (bid - candidate_sl) >= min_stop_dist
+                else:
+                    candidate_sl = round(ask + trail_dist, spec.digits)
+                    improved = cur_sl == 0.0 or (cur_sl - candidate_sl) >= step_dist
+                    valid_dist = (candidate_sl - ask) >= min_stop_dist
+
+                if improved and valid_dist:
+                    with self.lock:
+                        mod = self.mt5.modify_position_sl_tp(ticket, candidate_sl, cur_tp)
+                    if mod.executed:
+                        logger.info("[Scalper] Trailing SL #%s -> %s", ticket, candidate_sl)
+
+    def _evaluate_categories(
+        self,
+        *,
+        bid: float,
+        ask: float,
+        point: float,
+        used_ids: set[str],
+    ) -> Optional[StrategyTrigger]:
+        if not (self._h1_rates and self._m5_rates and self._m1_rates):
+            return None
+
+        cats = [
+            c
+            for c in self.skill_manager.list_categories()
+            if c.get("enabled") and c.get("use_in_aggressive")
+        ]
+        cats.sort(key=lambda c: int(c.get("weight", 5)), reverse=True)
+
+        for cat in cats:
+            cid = cat["id"]
+            trig: Optional[StrategyTrigger] = None
+            if cid == "smc":
+                trig = evaluate_smc_category(
+                    cat=cat,
+                    h1_rates=self._h1_rates,
+                    m5_rates=self._m5_rates,
+                    m1_rates=self._m1_rates,
+                    bid=bid,
+                    ask=ask,
+                    prev_bid=self._prev_bid,
+                    prev_ask=self._prev_ask,
+                    point=point,
+                    used_zone_ids=used_ids,
+                )
+            elif cid == "snr":
+                trig = evaluate_snr_category(
+                    cat=cat,
+                    h1_rates=self._h1_rates,
+                    m5_rates=self._m5_rates,
+                    m1_rates=self._m1_rates,
+                    bid=bid,
+                    ask=ask,
+                    prev_bid=self._prev_bid,
+                    prev_ask=self._prev_ask,
+                    point=point,
+                    used_zone_ids=used_ids,
+                )
+            elif cid == "price_action":
+                trig = evaluate_price_action_category(
+                    cat=cat,
+                    m1_rates=self._m1_rates,
+                    bid=bid,
+                    ask=ask,
+                    prev_bid=self._prev_bid,
+                    prev_ask=self._prev_ask,
+                    used_zone_ids=used_ids,
+                )
+            elif cid == "momentum_ema":
+                trig = evaluate_momentum_ema_category(
+                    cat=cat,
+                    m1_rates=self._m1_rates,
+                    bid=bid,
+                    ask=ask,
+                    prev_bid=self._prev_bid,
+                    prev_ask=self._prev_ask,
+                    point=point,
+                    used_zone_ids=used_ids,
+                )
+            elif cid == "strict_execution_rules":
+                trig = evaluate_strict_execution_rules(
+                    cat=cat,
+                    h4_rates=self._h4_rates,
+                    h1_rates=self._h1_rates,
+                    m15_rates=self._m15_rates,
+                    bid=bid,
+                    ask=ask,
+                    point=point,
+                    used_zone_ids=used_ids,
+                )
+            if trig is not None:
+                return trig
+        return None
+
+    def step_once(self, now_utc: Optional[datetime] = None) -> Optional[dict[str, Any]]:
+        """Execute one sub-second tick evaluation + position management + entry check."""
+        now = now_utc or datetime.now(timezone.utc)
+        if self._last_heartbeat is None or (now - self._last_heartbeat).total_seconds() >= 10:
+            self.storage.touch_scheduler_heartbeat()
+            self._last_heartbeat = now
+
+        if self._spec is None:
+            with self.lock:
+                self._spec = self.mt5.get_symbol_spec()
+        spec = self._spec
+
+        self.refresh_smc_context(now)
+
+        with self.lock:
+            tick = self.mt5.get_tick(spec)
+            open_positions = self.mt5.get_open_positions(magic_only=True)
+            acc = self.mt5.get_account_info()
+
+        open_tickets = {int(p["ticket"]) for p in open_positions}
+        self._sync_closed_positions(open_tickets, now)
+
+        if open_positions:
+            self._manage_open_positions(
+                open_positions=open_positions,
+                tick=tick,
+                spec=spec,
+                now_utc=now,
+            )
+
+        bid = float(tick["bid"])
+        ask = float(tick["ask"])
+        spread_pts = int(tick["spread_points"])
+
+        try:
+            mode = self.storage.get_trading_mode(self.settings.default_trading_mode)
+            if mode != "AGGRESSIVE":
+                return None
+            return self._try_entry(
+                now=now,
+                bid=bid,
+                ask=ask,
+                spread_pts=spread_pts,
+                spec=spec,
+                open_positions=open_positions,
+                account_equity=float(acc["equity"]),
+            )
+        finally:
+            self._prev_bid = bid
+            self._prev_ask = ask
+
+    def _try_entry(
+        self,
+        *,
+        now: datetime,
+        bid: float,
+        ask: float,
+        spread_pts: int,
+        spec: SymbolSpec,
+        open_positions: list[dict[str, Any]],
+        account_equity: float,
+    ) -> Optional[dict[str, Any]]:
+        if self.storage.is_bot_paused():
+            return None
+
+        latest_pnl = self.storage.get_latest_pnl()
+        if latest_pnl and latest_pnl.daily_drawdown_pct >= self.settings.max_daily_loss_pct:
+            return None
+
+        latest_news = self.storage.get_latest_news()
+        if latest_news and latest_news.block_new_trades:
+            return None
+
+        if not self.risk_agent.is_within_session(
+            now, self.settings.session_start_utc, self.settings.session_end_utc
+        ):
+            return None
+
+        if spread_pts > self.settings.max_spread_points:
+            return None
+
+        if len(open_positions) >= self.settings.max_open_positions:
+            return None
+
+        if (
+            len(open_positions) > 0
+            and self.settings.allow_second_entry_only_if_be
+            and not all(self.risk_agent.is_position_at_breakeven(p) for p in open_positions)
+        ):
+            return None
+
+        last_close = self.storage.get_last_scalp_close_time() or self.storage.get_last_executed_trade_time()
+        if last_close is not None and (now - last_close) < timedelta(
+            seconds=self.settings.trade_cooldown_seconds
+        ):
+            return None
+
+        used_ids = self.storage.get_used_poi_ids()
+        trig = self._evaluate_categories(
+            bid=bid,
+            ask=ask,
+            point=spec.point,
+            used_ids=used_ids,
+        )
+        if trig is None:
+            return None
+
+        point = spec.point
+        buffer_px = (spread_pts + self.settings.sl_buffer_points) * point
+        min_sl_px = self.settings.min_sl_points * point
+        max_sl_px = self.settings.max_sl_points * point
+        ref_price = ask if trig.side == "BUY" else bid
+
+        if trig.sl_distance_override is not None and trig.tp_distance_override is not None:
+            sl_dist = max(trig.sl_distance_override, min_sl_px)
+            tp_dist = max(trig.tp_distance_override, sl_dist * self.settings.min_rr_ratio)
+            if trig.side == "BUY":
+                sl_price = round(ref_price - sl_dist, spec.digits)
+                tp_price = round(ref_price + tp_dist, spec.digits)
+            else:
+                sl_price = round(ref_price + sl_dist, spec.digits)
+                tp_price = round(ref_price - tp_dist, spec.digits)
+        elif trig.side == "BUY":
+            raw_sl_dist = max(ref_price - (trig.sl_anchor_low - buffer_px), min_sl_px)
+            sl_dist = min(raw_sl_dist, max_sl_px)
+            sl_price = round(ref_price - sl_dist, spec.digits)
+            tp_dist = max(self.settings.hard_tp_points * point, sl_dist * self.settings.min_rr_ratio)
+            tp_price = round(ref_price + tp_dist, spec.digits)
+        else:
+            raw_sl_dist = max((trig.sl_anchor_high + buffer_px) - ref_price, min_sl_px)
+            sl_dist = min(raw_sl_dist, max_sl_px)
+            sl_price = round(ref_price + sl_dist, spec.digits)
+            tp_dist = max(self.settings.hard_tp_points * point, sl_dist * self.settings.min_rr_ratio)
+            tp_price = round(ref_price - tp_dist, spec.digits)
+
+        lot_size, risk_usd, risk_pct, lot_err = self.risk_agent.calculate_dynamic_lot(
+            account_equity=account_equity,
+            sl_distance_price=sl_dist,
+            spec=spec,
+        )
+        if lot_err is not None or lot_size <= 0:
+            logger.warning("[Scalper] Lot ditolak: %s", lot_err)
+            return None
+
+        with self.lock:
+            execution: ExecutionResult = self.mt5.send_market_order(
+                action=trig.side,
+                lot_size=lot_size,
+                stop_loss=sl_price,
+                take_profit=tp_price,
+                comment=f"{trig.category_id.upper()}_{trig.zone_id[-14:]}",
+            )
+
+        if execution.executed or execution.dry_run:
+            self.storage.mark_poi_used(trig.zone_id, trig.side)
+
+        if execution.executed and execution.ticket:
+            self.storage.record_scalp_open(
+                ticket=execution.ticket,
+                zone_id=trig.zone_id,
+                strategy_category=trig.category_id,
+                side=trig.side,
+                volume=lot_size,
+                entry_price=float(execution.price or ref_price),
+                initial_sl=sl_price,
+                tp=tp_price,
+                opened_at_utc=now.isoformat(),
+            )
+
+        signal = TradeSignal(
+            action=trig.side,
+            confidence=0.85,
+            setup_name=f"{trig.category_id.upper()}_SubSecond",
+            entry_price=ref_price,
+            stop_loss=sl_price,
+            take_profit=tp_price,
+            h1_bias=self._h1_struct.bias,
+            m5_structure=f"M5={self._m5_struct.bias} ({self._m5_struct.last_event})",
+            m1_trigger=trig.reason,
+            reasoning=f"[{trig.category_name}] {trig.reason} | spread={spread_pts} pts",
+        )
+        risk_dec = RiskDecision(
+            approved=True,
+            reason=f"Approved ({trig.category_id.upper()}): lot={lot_size}, risk=${risk_usd:.2f} ({risk_pct:.2f}%)",
+            lot_size=lot_size,
+            risk_amount_usd=risk_usd,
+            risk_percent=risk_pct,
+            sl_distance_price=round(sl_dist, spec.digits),
+            rr_ratio=round(tp_dist / sl_dist, 2),
+        )
+        self.storage.log_cycle(spec.name, signal, risk_dec, execution)
+        logger.info(
+            "[Scalper:%s] %s lot=%.2f @ %s | SL=%s TP=%s | executed=%s dry=%s | %s",
+            trig.category_id.upper(),
+            trig.side,
+            lot_size,
+            execution.price,
+            sl_price,
+            tp_price,
+            execution.executed,
+            execution.dry_run,
+            trig.reason,
+        )
+        return {
+            "category": trig.category_id,
+            "signal": signal.model_dump(),
+            "risk": risk_dec.model_dump(),
+            "execution": execution.model_dump(),
+        }
+
+    def run_loop(self, stop_event: threading.Event) -> None:
+        """Run sub-second polling loop until stop_event is set."""
+        sleep_sec = max(0.15, self.settings.tick_poll_ms / 1000.0)
+        logger.info(
+            "[Scalper] Engine aktif! Poll=%dms | Cooldown=%ds | BE+=%dpts | Trail=%d/%dpts",
+            self.settings.tick_poll_ms,
+            self.settings.trade_cooldown_seconds,
+            self.settings.be_trigger_points,
+            self.settings.trailing_distance_points,
+            self.settings.trailing_step_points,
+        )
+        while not stop_event.is_set():
+            try:
+                self.step_once()
+            except Exception:
+                logger.exception("[Scalper] Error pada tick cycle")
+            stop_event.wait(sleep_sec)

@@ -1,0 +1,112 @@
+[
+  {
+    "id": "smc",
+    "name": "Smart Money Concept (SMC)",
+    "description": "BOS/CHoCH struktur market, Order Block (OB), Fair Value Gap (FVG), dan zona POI M1.",
+    "enabled": false,
+    "use_in_aggressive": true,
+    "use_in_conservative": true,
+    "weight": 9,
+    "params": {
+      "require_htf_alignment": false,
+      "require_ob_fvg_overlap": true,
+      "check_opposing_m5": true,
+      "poi_tolerance_points": 25
+    }
+  },
+  {
+    "id": "snr",
+    "name": "Support & Resistance (SNR)",
+    "description": "Level swing horizontal Support/Resistance H1 & M5 untuk bounce/rejection dan breakout-retest.",
+    "enabled": false,
+    "use_in_aggressive": true,
+    "use_in_conservative": true,
+    "weight": 8,
+    "params": {
+      "zone_tolerance_points": 35,
+      "lookback_bars": 80,
+      "require_bounce_confirmation": true
+    }
+  },
+  {
+    "id": "price_action",
+    "name": "Price Action & Candlestick",
+    "description": "Pola candle rejection (Pin Bar), Bullish/Bearish Engulfing, dan sweep likuiditas M1/M5.",
+    "enabled": false,
+    "use_in_aggressive": true,
+    "use_in_conservative": true,
+    "weight": 7,
+    "params": {
+      "min_wick_ratio": 1.6,
+      "allow_engulfing": true,
+      "allow_pinbar": true
+    }
+  },
+  {
+    "id": "momentum_ema",
+    "name": "Trend & Momentum (EMA + RSI)",
+    "description": "EMA 9/21 M1 & EMA 20/50 M5 pullback/crossover serta filter momentum RSI(14).",
+    "enabled": false,
+    "use_in_aggressive": true,
+    "use_in_conservative": true,
+    "weight": 7,
+    "params": {
+      "ema_fast": 9,
+      "ema_slow": 21,
+      "rsi_buy_min": 42,
+      "rsi_buy_max": 68,
+      "rsi_sell_min": 32,
+      "rsi_sell_max": 58
+    }
+  },
+  {
+    "id": "arbitrade",
+    "name": "Arbitrade",
+    "description": "",
+    "enabled": false,
+    "use_in_aggressive": true,
+    "use_in_conservative": false,
+    "weight": 10,
+    "params": {}
+  },
+  {
+    "id": "aggressive_velocity_fsm",
+    "name": "Aggressive Take Order FSM (Sub-Second SELL)",
+    "description": "Finite State Machine 5-state (SCANNING -> ENTERING -> TRACKING -> EXITING -> COOLDOWN) berbasis WebSocket tick velocity, volume surge, RAM trailing, dan micro-reversal.",
+    "enabled": false,
+    "use_in_aggressive": true,
+    "use_in_conservative": false,
+    "weight": 10,
+    "params": {
+      "velocity_window_ms": 600,
+      "velocity_threshold": 0.45,
+      "max_spread": 0.45,
+      "trailing_distance": 0.4,
+      "hard_sl_distance": 2,
+      "reversal_ticks": 3,
+      "cooldown_seconds": 5
+    }
+  },
+  {
+    "id": "strict_execution_rules",
+    "name": "STRICT EXECUTION RULES",
+    "description": "Protokol Hybrid Trend Following (H4 EMA 50/200 + ATR) + SMC Fresh POI (H1 Golden Pocket/OB) + Micro Trigger M15 (Sweep/CHoCH/PA+Vol) & validasi R:R >= 1:2.",
+    "enabled": true,
+    "use_in_aggressive": true,
+    "use_in_conservative": true,
+    "weight": 10,
+    "params": {
+      "ema_fast": 50,
+      "ema_slow": 200,
+      "max_ema_atr_distance": 3.0,
+      "choppy_crossovers_max": 3,
+      "require_fresh_poi": true,
+      "min_trigger_confirmations": 2,
+      "min_pinbar_wick_ratio": 2.0,
+      "sl_atr_buffer": 0.2,
+      "tp1_rr_ratio": 1.5,
+      "min_rr_ratio": 2.0,
+      "tp_rr_ratio": 3.0
+    }
+  }
+]

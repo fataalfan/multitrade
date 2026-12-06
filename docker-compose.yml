@@ -1,0 +1,71 @@
+services:
+  mt5-bot:
+    image: ${BOT_IMAGE:-xauusd-mt5-bot:latest}
+    container_name: xauusd-mt5-bot
+    restart: unless-stopped
+    shm_size: "1gb"
+    env_file:
+      - .env
+    environment:
+      - WEB_HOST=0.0.0.0
+      - WEB_PORT=8000
+      - VNC_PASSWORD=${VNC_PASSWORD:-mt5setup}
+    expose:
+      - "8000"
+    ports:
+      # noVNC hanya di-bind ke localhost VPS! Akses aman via SSH tunnel:
+      # ssh -L 6080:127.0.0.1:6080 ubuntu@IP_VPS
+      - "127.0.0.1:6080:6080"
+    volumes:
+      - bot_data:/app/data
+      - bot_skills:/app/skills
+      - mt5_wine_data:/mt5
+      - ./.env:/app/.env:ro
+    networks:
+      - bot_net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: xauusd-caddy-proxy
+    restart: unless-stopped
+    depends_on:
+      - mt5-bot
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    command:
+      - sh
+      - -c
+      - |
+        printf '%s\n' \
+          "${VPS_DOMAIN:?Isi VPS_DOMAIN di .env, misal bot.domainanda.com} {" \
+          "    encode gzip zstd" \
+          "    header {" \
+          "        Strict-Transport-Security \"max-age=31536000; includeSubDomains\"" \
+          "        X-Content-Type-Options \"nosniff\"" \
+          "        X-Frame-Options \"DENY\"" \
+          "        Referrer-Policy \"strict-origin-when-cross-origin\"" \
+          "        -Server" \
+          "    }" \
+          "    reverse_proxy mt5-bot:8000 {" \
+          "        flush_interval -1" \
+          "    }" \
+          "}" > /tmp/Caddyfile
+        exec caddy run --config /tmp/Caddyfile --adapter caddyfile
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - bot_net
+
+volumes:
+  bot_data:
+  bot_skills:
+  mt5_wine_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  bot_net:
+    driver: bridge

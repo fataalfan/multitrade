@@ -1,0 +1,2142 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>XAUUSD Autonomous Multi-Agent Control Panel</title>
+  <style>
+    :root {
+      --bg: #080c14;
+      --sidebar: #0b111d;
+      --panel: #101827;
+      --panel-2: #141f33;
+      --border: #202d44;
+      --border-strong: #324669;
+      --text: #e8eef7;
+      --muted: #8b9bb8;
+      --accent: #38bdf8;
+      --gold: #f5b942;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --purple: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    /* SHELL */
+    .app-shell {
+      display: grid;
+      grid-template-columns: 272px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+    aside.sidebar {
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      padding: 16px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+      padding-bottom: 12px; border-bottom: 1px solid var(--border);
+    }
+    .brand-icon {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: linear-gradient(135deg, #f5b942, #d97706);
+      display: grid; place-items: center; font-weight: 800; color: #080c14; font-size: 14px;
+      flex-shrink: 0;
+    }
+    .brand h1 { margin: 0; font-size: 14.5px; color: var(--text); }
+    .brand small { display: block; font-size: 11px; color: var(--muted); }
+
+    .sec-title {
+      font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.9px;
+      color: var(--muted); font-weight: 700; margin: 0 0 7px;
+    }
+    .side-box {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 11px;
+    }
+
+    /* MODE SWITCH */
+    .mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .mode-btn {
+      padding: 8px 6px; border-radius: 9px; border: 1px solid var(--border);
+      background: #0d1422; color: var(--muted); cursor: pointer;
+      font-size: 11.5px; font-weight: 600; text-align: center; transition: all 0.15s;
+    }
+    .mode-btn:hover { border-color: var(--border-strong); color: var(--text); }
+    .mode-btn.active-agg {
+      background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.7); color: #fde68a;
+    }
+    .mode-btn.active-cons {
+      background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.7); color: #bae6fd;
+    }
+    .mode-hint { font-size: 11px; color: var(--muted); margin-top: 7px; line-height: 1.38; }
+
+    /* NAV */
+    .nav-list { display: flex; flex-direction: column; gap: 5px; }
+    .nav-btn {
+      width: 100%; display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 11px; border-radius: 10px; border: 1px solid transparent;
+      background: transparent; color: var(--muted); cursor: pointer;
+      font-size: 13px; font-weight: 600; text-align: left; transition: all 0.14s;
+    }
+    .nav-btn:hover { background: rgba(255,255,255,0.03); color: var(--text); }
+    .nav-btn.active {
+      background: rgba(56, 189, 248, 0.13); border-color: rgba(56, 189, 248, 0.48); color: #e0f2fe;
+    }
+    .nav-badge {
+      font-family: var(--mono); font-size: 10.5px; padding: 1px 6px;
+      border-radius: 999px; background: #1a253b; color: var(--muted);
+    }
+
+    /* MAIN */
+    main.workspace {
+      padding: 16px 20px 44px;
+      min-width: 0;
+    }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--border);
+    }
+    .topbar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* PILLS & BUTTONS */
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
+      border-radius: 999px; font-size: 11px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--panel); color: var(--text);
+    }
+    .pill.green { border-color: rgba(34,197,94,0.5); color: #86efac; background: rgba(34,197,94,0.12); }
+    .pill.red { border-color: rgba(239,68,68,0.5); color: #fca5a5; background: rgba(239,68,68,0.12); }
+    .pill.amber { border-color: rgba(245,158,11,0.5); color: #fde68a; background: rgba(245,158,11,0.12); }
+    .pill.blue { border-color: rgba(56,189,248,0.5); color: #7dd3fc; background: rgba(56,189,248,0.12); }
+    .pill.gold { border-color: rgba(245,185,66,0.55); color: #fde68a; background: rgba(245,185,66,0.12); }
+    .pill.purple { border-color: rgba(167,139,250,0.55); color: #ddd6fe; background: rgba(167,139,250,0.12); }
+
+    button {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      padding: 7px 11px; border-radius: 8px; font-size: 12px; font-weight: 500;
+      cursor: pointer; transition: all 0.14s;
+    }
+    button:hover { border-color: var(--accent); background: #192640; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.primary { background: rgba(56,189,248,0.18); border-color: rgba(56,189,248,0.6); color: #e0f2fe; }
+    button.success { background: rgba(34,197,94,0.16); border-color: rgba(34,197,94,0.55); color: #bbf7d0; }
+    button.danger { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.55); color: #fecaca; }
+    button.purple { background: rgba(167,139,250,0.16); border-color: rgba(167,139,250,0.55); color: #ede9fe; }
+    .btn-block { width: 100%; margin-bottom: 6px; text-align: left; }
+
+    /* SUB-TABS */
+    .subtabs {
+      display: inline-flex; gap: 6px; padding: 4px; border-radius: 10px;
+      background: var(--panel); border: 1px solid var(--border); margin-bottom: 14px; flex-wrap: wrap;
+    }
+    .subtab-btn {
+      border: 0; background: transparent; color: var(--muted); padding: 6px 12px;
+      border-radius: 7px; font-size: 12px; font-weight: 600;
+    }
+    .subtab-btn.active {
+      background: rgba(56,189,248,0.18); color: #e0f2fe;
+    }
+
+    /* CARDS & GRIDS */
+    .banner {
+      padding: 9px 13px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--panel); margin-bottom: 14px; font-size: 12px;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+    }
+    .banner.warn { border-color: rgba(245,158,11,0.48); background: rgba(245,158,11,0.08); }
+    .banner.ok { border-color: rgba(34,197,94,0.42); background: rgba(34,197,94,0.07); }
+
+    .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .grid-2 { display: grid; grid-template-columns: 1.3fr 1fr; gap: 14px; }
+    .grid-equal { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 13px; padding: 14px 16px; margin-bottom: 14px;
+    }
+    .kpis .card, .grid-3 .card, .grid-4 .card { margin-bottom: 0; }
+    .card h2 {
+      margin: 0 0 10px; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.75px;
+      color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .kpi-val { font-size: 20px; font-weight: 700; font-family: var(--mono); margin-bottom: 3px; }
+    .kpi-sub { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+    .mono { font-family: var(--mono); }
+
+    .progress { height: 6px; border-radius: 999px; background: #090d16; overflow: hidden; margin-top: 7px; border: 1px solid var(--border); }
+    .progress > div { height: 100%; background: var(--accent); transition: width 0.3s; }
+
+    .kv-row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 4px 0; font-size: 11.5px; border-bottom: 1px dashed rgba(32,45,68,0.65);
+    }
+    .kv-row:last-child { border-bottom: 0; }
+    .kv-row span:first-child { color: var(--muted); }
+    .kv-row span:last-child { font-family: var(--mono); color: var(--text); }
+
+    /* TABLES */
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 8px 7px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 600; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.4px; }
+    .scroll-box { max-height: 400px; overflow-y: auto; }
+    .empty { color: var(--muted); font-size: 12px; padding: 12px 0; }
+
+    /* INPUTS */
+    input[type="number"], input[type="password"], input[type="text"], input[type="date"], select {
+      background: #080c15; border: 1px solid var(--border); color: var(--text);
+      padding: 5px 8px; border-radius: 7px; font-size: 12px; font-family: var(--mono);
+    }
+    input.sl-tp { width: 84px; }
+    textarea.skill-editor {
+      width: 100%; min-height: 290px; resize: vertical;
+      background: #080c15; border: 1px solid var(--border); border-radius: 10px; padding: 11px;
+      font-family: var(--mono); font-size: 12px; line-height: 1.5; color: #e2e8f0;
+    }
+
+    /* CHART */
+    .chart-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .tf-group { display: inline-flex; gap: 4px; }
+    .tf-btn { padding: 4px 9px; font-size: 11px; border-radius: 7px; }
+    .tf-btn.active { background: rgba(245,185,66,0.18); border-color: rgba(245,185,66,0.65); color: var(--gold); }
+    .layer-group { display: flex; flex-wrap: wrap; gap: 9px; font-size: 11px; color: var(--muted); align-items: center; }
+    .layer-group label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+    .canvas-wrap { position: relative; width: 100%; height: 360px; background: #070b13; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    canvas#market-canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+    .chart-hud {
+      position: absolute; top: 8px; left: 10px; pointer-events: none;
+      font-family: var(--mono); font-size: 11px; background: rgba(8,12,20,0.82);
+      border: 1px solid var(--border); border-radius: 7px; padding: 4px 8px; color: var(--text);
+    }
+
+    /* SKILL WINRATE STRIP & CARDS */
+    .skill-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 9px; }
+    .skill-mini {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 9px 11px;
+    }
+    .cat-list { display: flex; flex-direction: column; gap: 8px; }
+    .cat-card {
+      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--panel-2); cursor: pointer; transition: all 0.14s;
+    }
+    .cat-card:hover { border-color: var(--border-strong); }
+    .cat-card.selected { border-color: rgba(56,189,248,0.85); background: rgba(56,189,248,0.1); }
+    .cat-controls {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; margin-bottom: 10px; font-size: 12px;
+    }
+    .cat-param-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+    .cat-param-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      background: #0b101b; border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; font-size: 11.5px;
+    }
+
+    /* BIAS MATRIX */
+    .bias-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+    .bias-box {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px;
+      padding: 8px; text-align: center;
+    }
+    .bias-tf { font-size: 10.5px; color: var(--muted); font-weight: 700; margin-bottom: 4px; }
+
+    /* AGENT CARDS & CHAT */
+    .agent-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px; cursor: pointer; transition: all 0.15s; display: flex; flex-direction: column; gap: 6px;
+    }
+    .agent-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+    .agent-card.selected { border-color: var(--accent); background: rgba(56,189,248,0.09); box-shadow: 0 0 0 1px rgba(56,189,248,0.3); }
+    .agent-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .agent-title { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+    .chat-box {
+      background: #070b13; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; height: 340px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+    }
+    .chat-msg {
+      max-width: 88%; padding: 9px 12px; border-radius: 10px; font-size: 12.5px; white-space: pre-wrap; line-height: 1.48;
+    }
+    .chat-msg.user {
+      align-self: flex-end; background: rgba(56,189,248,0.18); border: 1px solid rgba(56,189,248,0.4); color: #e0f2fe;
+    }
+    .chat-msg.assistant {
+      align-self: flex-start; background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+    }
+    .chat-meta { font-size: 10px; color: var(--muted); margin-top: 4px; font-family: var(--mono); }
+    .chat-input-row { display: flex; gap: 8px; margin-top: 10px; }
+    .chat-input-row input { flex: 1; font-family: inherit; padding: 9px 11px; }
+    .quick-prompts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .quick-chip {
+      font-size: 11px; padding: 4px 8px; border-radius: 999px;
+      background: #0d1422; border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+    }
+    .quick-chip:hover { color: var(--text); border-color: var(--accent); }
+
+    /* LESSON & PROPOSAL ITEMS */
+    .lesson-item {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; margin-bottom: 8px;
+    }
+    .lesson-item.applied { border-left: 3px solid var(--purple); }
+
+    /* CALENDAR & BACKTEST */
+    .bt-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+    .bt-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .bt-field { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); }
+    .bt-skills-box {
+      margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; gap: 7px; align-items: center;
+    }
+    .bt-skill-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 9px; border-radius: 8px; border: 1px solid var(--border);
+      background: #0d1422; color: var(--text); font-size: 11.5px; cursor: pointer; user-select: none;
+    }
+    .bt-skill-chip.checked { border-color: rgba(56,189,248,0.75); background: rgba(56,189,248,0.12); color: #e0f2fe; }
+    .bt-skill-chip.disabled { opacity: 0.45; cursor: not-allowed; }
+    .cal-table { width: 100%; border-collapse: separate; border-spacing: 6px; table-layout: fixed; }
+    .cal-table th { text-align: center; padding: 4px; border: 0; font-size: 11px; color: var(--muted); }
+    .cal-cell {
+      height: 78px; vertical-align: top; padding: 6px 8px; border-radius: 10px;
+      border: 1px solid var(--border); background: #0d1422; cursor: pointer; transition: all 0.14s;
+    }
+    .cal-cell:hover { border-color: var(--border-strong); }
+    .cal-cell.empty-day { background: transparent; border: 1px dashed rgba(34,47,70,0.45); cursor: default; }
+    .cal-cell.win-day { background: rgba(34,197,94,0.12); border-color: rgba(34,197,94,0.45); }
+    .cal-cell.loss-day { background: rgba(239,68,68,0.12); border-color: rgba(239,68,68,0.45); }
+    .cal-cell.selected-day { box-shadow: 0 0 0 2px var(--accent); }
+    .cal-day-num { font-size: 11px; font-weight: 700; color: var(--muted); margin-bottom: 3px; display: flex; justify-content: space-between; }
+    .cal-pnl { font-family: var(--mono); font-size: 11.5px; font-weight: 700; word-break: break-word; }
+    .cal-meta { font-size: 10px; color: var(--muted); font-family: var(--mono); }
+
+    .log-box {
+      background: #060911; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; font-family: var(--mono); font-size: 11.5px; line-height: 1.5;
+      max-height: 440px; overflow-y: auto; white-space: pre-wrap; color: #cbd5e1;
+    }
+    .toast {
+      position: fixed; right: 18px; bottom: 18px; background: #1e293b; border: 1px solid var(--accent);
+      color: var(--text); padding: 10px 14px; border-radius: 10px; font-size: 12.5px; display: none; z-index: 50;
+      max-width: 440px; box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+    }
+    .token-bar { display: none; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .tab-pane, .sub-pane { display: none; }
+    .tab-pane.active, .sub-pane.active { display: block; }
+
+    @media (max-width: 1160px) {
+      .app-shell { grid-template-columns: 1fr; }
+      aside.sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+      .kpis, .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-2, .grid-equal, .grid-3 { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 640px) {
+      .kpis, .grid-4, .bias-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- LEFT CONTROL PANEL -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">Au</div>
+        <div>
+          <h1>XAUUSD QUANT DESK</h1>
+          <small id="sidebar-subtitle">MT5 Multi-Agent Control Panel</small>
+        </div>
+      </div>
+
+      <div class="side-box">
+        <div class="sec-title">Karakter Trading</div>
+        <div class="mode-grid">
+          <button class="mode-btn" id="btn-mode-aggressive" onclick="setTradingMode('AGGRESSIVE')">⚡ Agresif</button>
+          <button class="mode-btn" id="btn-mode-conservative" onclick="setTradingMode('CONSERVATIVE')">🛡️ Konservatif</button>
+        </div>
+        <div class="mode-hint" id="mode-hint">Memuat karakter trading...</div>
+      </div>
+
+      <div>
+        <div class="sec-title">Menu Utama</div>
+        <nav class="nav-list">
+          <button class="nav-btn active" data-tab="dashboard" onclick="switchTab('dashboard', this)">
+            <span>📊 Dashboard</span>
+            <span class="nav-badge" id="badge-open-pos">0</span>
+          </button>
+          <button class="nav-btn" data-tab="skill" onclick="switchTab('skill', this)">
+            <span>🧠 Skill</span>
+            <span class="nav-badge" id="badge-skills-count">0</span>
+          </button>
+          <button class="nav-btn" data-tab="tradelog" onclick="switchTab('tradelog', this)">
+            <span>🧾 Trade Log</span>
+            <span class="nav-badge" id="badge-tradelog-count">0</span>
+          </button>
+          <button class="nav-btn" data-tab="agent" onclick="switchTab('agent', this)">
+            <span>🤖 Agent &amp; Belajar</span>
+            <span class="nav-badge" id="badge-agents-count">4</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="side-box">
+        <div class="sec-title">Kontrol Cepat</div>
+        <button class="btn-block danger" id="btn-pause" onclick="togglePause()">⏸ Pause Trading</button>
+        <button class="btn-block primary" onclick="triggerAction('/api/actions/news-check', {}, 'Update News Analyst')">📰 Update News Analyst</button>
+        <button class="btn-block purple" onclick="runSelfLearningAction()">🧬 Riset &amp; Belajar Mandiri</button>
+        <button class="btn-block" onclick="triggerAction('/api/actions/run-once', {bypass_prefilter: true}, 'Siklus Analisa AI')">▶ Jalankan 1 Siklus AI</button>
+      </div>
+
+      <div class="side-box">
+        <div class="sec-title">Guardrails Aktif</div>
+        <div id="sidebar-guardrails">
+          <div class="kpi-sub">Memuat guardrail...</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <main class="workspace">
+      <div class="token-bar" id="token-bar">
+        <span class="pill amber">Auth Required</span>
+        <input type="password" id="token-input" placeholder="Masukkan WEB_DASHBOARD_TOKEN" />
+        <button class="primary" onclick="saveToken()">Simpan Token</button>
+      </div>
+
+      <div class="topbar">
+        <div class="topbar-left">
+          <span class="pill" id="pill-status">LOADING</span>
+          <span class="pill" id="pill-mode">MODE</span>
+          <span class="pill" id="pill-mt5">MT5</span>
+          <span class="pill" id="pill-session">SESSION</span>
+        </div>
+        <div class="topbar-right">
+          <span class="mono kpi-sub" id="mt5-tick-info">Quote: -</span>
+          <span class="mono kpi-sub" id="last-refresh">-</span>
+        </div>
+      </div>
+
+      <div class="banner" id="readiness-banner">
+        <div id="readiness-text">Memeriksa kesiapan sistem...</div>
+      </div>
+
+      <!-- ================= TAB 1: DASHBOARD ================= -->
+      <div class="tab-pane active" id="tab-dashboard">
+        <div class="subtabs">
+          <button class="subtab-btn active" data-sub="dash-live" onclick="switchSubTab('dashboard', 'dash-live', this)">⚡ Ringkasan Live &amp; Market</button>
+          <button class="subtab-btn" data-sub="dash-recap" onclick="switchSubTab('dashboard', 'dash-recap', this)">📅 Recap, Kalender PnL &amp; Backtest</button>
+        </div>
+
+        <!-- SUB 1A: RINGKASAN LIVE -->
+        <div class="sub-pane active" id="sub-dash-live">
+          <section class="kpis">
+            <div class="card">
+              <h2>Balance &amp; Equity <span class="pill blue" id="kpi-currency">-</span></h2>
+              <div class="kpi-val" id="kpi-equity">-</div>
+              <div class="kpi-sub" id="kpi-balance">Balance: -</div>
+            </div>
+            <div class="card">
+              <h2>PnL Harian</h2>
+              <div class="kpi-val" id="kpi-daily-pnl">-</div>
+              <div class="kpi-sub" id="kpi-floating">Floating: -</div>
+            </div>
+            <div class="card">
+              <h2>Drawdown Harian</h2>
+              <div class="kpi-val" id="kpi-dd">-</div>
+              <div class="kpi-sub" id="kpi-dd-limit">Kill-switch: -</div>
+              <div class="progress"><div id="dd-bar" style="width:0%"></div></div>
+            </div>
+            <div class="card">
+              <h2>Win Rate &amp; PF</h2>
+              <div class="kpi-val" id="kpi-wr">-</div>
+              <div class="kpi-sub" id="kpi-pf">Profit Factor: -</div>
+            </div>
+          </section>
+
+          <!-- SKILL WINRATE RINGKAS -->
+          <section class="card">
+            <h2>
+              <span>Skill Winrate (Harian &amp; Total)</span>
+              <span class="kpi-sub">Klik tab <b>Skill</b> untuk kustomisasi parameter &amp; aturan</span>
+            </h2>
+            <div class="skill-strip" id="dash-skill-winrate-strip">
+              <div class="empty">Memuat performa skill...</div>
+            </div>
+          </section>
+
+          <!-- LIVE MARKET & SKETSA -->
+          <section class="card">
+            <h2>
+              <span>Live Market &amp; Sketsa Analisa (OB · FVG · SNR · Price Action · EMA)</span>
+              <span class="pill blue" id="chart-struct-badge">-</span>
+            </h2>
+            <div class="chart-toolbar">
+              <div class="tf-group">
+                <button class="tf-btn active" data-tf="M1" onclick="setChartTf('M1', this)">M1</button>
+                <button class="tf-btn" data-tf="M5" onclick="setChartTf('M5', this)">M5</button>
+                <button class="tf-btn" data-tf="M15" onclick="setChartTf('M15', this)">M15</button>
+                <button class="tf-btn" data-tf="H1" onclick="setChartTf('H1', this)">H1</button>
+                <button class="tf-btn" data-tf="H4" onclick="setChartTf('H4', this)">H4</button>
+              </div>
+              <div class="layer-group">
+                <label><input type="checkbox" id="lyr-ob" checked onchange="drawMarketChart()" /> <span style="color:#4ade80;">■</span> OB</label>
+                <label><input type="checkbox" id="lyr-fvg" checked onchange="drawMarketChart()" /> <span style="color:#38bdf8;">■</span> FVG</label>
+                <label><input type="checkbox" id="lyr-snr" checked onchange="drawMarketChart()" /> <span style="color:#f5b942;">┈</span> SNR</label>
+                <label><input type="checkbox" id="lyr-pa" checked onchange="drawMarketChart()" /> PA</label>
+                <label><input type="checkbox" id="lyr-ema" checked onchange="drawMarketChart()" /> EMA</label>
+                <label><input type="checkbox" id="lyr-pos" checked onchange="drawMarketChart()" /> Posisi/SL/TP</label>
+              </div>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="market-canvas"></canvas>
+              <div class="chart-hud" id="chart-hud">Memuat sketsa market...</div>
+            </div>
+          </section>
+
+          <!-- TRADE AKTIF -->
+          <section class="card">
+            <h2>
+              <span>Trade Aktif (Open Positions MT5)</span>
+              <span class="kpi-sub mono" id="open-pos-count">0 posisi aktif</span>
+            </h2>
+            <div class="scroll-box">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ticket</th>
+                    <th>Side</th>
+                    <th>Lot</th>
+                    <th>Open</th>
+                    <th>Current</th>
+                    <th>Stop Loss</th>
+                    <th>Take Profit</th>
+                    <th>Floating PnL</th>
+                    <th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="open-positions-body">
+                  <tr><td colspan="9" class="empty">Tidak ada posisi terbuka saat ini.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- ANALISA BIAS MARKET + NEWS ANALYST -->
+          <section class="grid-equal">
+            <div class="card">
+              <h2>
+                <span>Analisa Bias Market (Multi-Timeframe &amp; SMC)</span>
+                <span class="pill" id="bias-align-pill">-</span>
+              </h2>
+              <div class="bias-grid" id="bias-matrix">
+                <div class="bias-box"><div class="bias-tf">H4</div><span class="pill">-</span></div>
+                <div class="bias-box"><div class="bias-tf">H1</div><span class="pill">-</span></div>
+                <div class="bias-box"><div class="bias-tf">M15</div><span class="pill">-</span></div>
+                <div class="bias-box"><div class="bias-tf">M5</div><span class="pill">-</span></div>
+                <div class="bias-box"><div class="bias-tf">M1</div><span class="pill">-</span></div>
+              </div>
+              <div class="kpi-sub" id="bias-smc-detail">Memuat struktur SMC &amp; zona POI aktif...</div>
+            </div>
+
+            <div class="card">
+              <h2>
+                <span>News Analyst (Selalu Ter-Update)</span>
+                <span style="display:flex;gap:6px;align-items:center;">
+                  <span class="pill" id="news-risk-pill">-</span>
+                  <button style="padding:3px 8px;font-size:11px;" onclick="triggerAction('/api/actions/news-check', {}, 'Update News Analyst')">Refresh</button>
+                </span>
+              </h2>
+              <div id="news-panel" class="kpi-sub">Memuat laporan News Agent...</div>
+            </div>
+          </section>
+        </div>
+
+        <!-- SUB 1B: RECAP, KALENDER & BACKTEST -->
+        <div class="sub-pane" id="sub-dash-recap">
+          <section class="card">
+            <h2>
+              <span>Historical Backtest &amp; Filter Kalender</span>
+              <span class="kpi-sub" id="bt-last-run-info">Belum ada hasil backtest tersimpan</span>
+            </h2>
+            <div class="bt-bar">
+              <div class="bt-controls">
+                <label class="bt-field">Dari <input type="date" id="bt-date-from" /></label>
+                <label class="bt-field">Sampai <input type="date" id="bt-date-to" /></label>
+                <label class="bt-field">Spread <input type="number" id="bt-spread" value="36" min="5" max="200" style="width:62px;" /> pts</label>
+                <button class="primary" id="btn-run-backtest" onclick="runBacktestAction()">▶ Jalankan Backtest</button>
+                <button class="danger" onclick="clearBacktestAction()">Hapus Backtest</button>
+              </div>
+              <div class="bt-controls">
+                <label class="bt-field">Tampilkan:
+                  <select id="recap-source-filter" onchange="setRecapSource(this.value)">
+                    <option value="all">Semua (MT5 + Backtest)</option>
+                    <option value="live">MT5 Asli Saja</option>
+                    <option value="backtest">Backtest Saja</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="bt-skills-box" id="bt-skills-box">
+              <span class="kpi-sub">Memuat daftar skill analisa...</span>
+            </div>
+          </section>
+
+          <div class="grid-3">
+            <div class="card">
+              <h2>Recap Harian <span class="mono" id="recap-daily-date">-</span></h2>
+              <div class="kpi-val" id="recap-daily-pnl">-</div>
+              <div class="kpi-sub" id="recap-daily-meta">-</div>
+            </div>
+            <div class="card">
+              <h2>Recap Mingguan (Senin–Sekarang)</h2>
+              <div class="kpi-val" id="recap-weekly-pnl">-</div>
+              <div class="kpi-sub" id="recap-weekly-meta">-</div>
+            </div>
+            <div class="card">
+              <h2>Recap Bulanan (Bulan Ini)</h2>
+              <div class="kpi-val" id="recap-monthly-pnl">-</div>
+              <div class="kpi-sub" id="recap-monthly-meta">-</div>
+            </div>
+          </div>
+
+          <section class="card">
+            <h2>
+              <span>Kalender PnL Per Tanggal (<span id="cal-month-label">-</span>)</span>
+              <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <span class="pill" id="cal-month-summary">-</span>
+                <button onclick="shiftCalendarMonth(-1)">◀ Prev</button>
+                <button onclick="shiftCalendarMonth(0)">Bulan Ini</button>
+                <button onclick="shiftCalendarMonth(1)">Next ▶</button>
+              </span>
+            </h2>
+            <div style="overflow-x:auto;">
+              <table class="cal-table">
+                <thead><tr><th>Sen</th><th>Sel</th><th>Rab</th><th>Kam</th><th>Jum</th><th>Sab</th><th>Min</th></tr></thead>
+                <tbody id="cal-grid-body"><tr><td colspan="7" class="empty">Memuat kalender PnL...</td></tr></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>Detail Transaksi Tanggal: <span class="mono" id="cal-selected-date-title">Klik tanggal pada kalender</span></h2>
+            <div class="scroll-box">
+              <table>
+                <thead>
+                  <tr><th>Waktu</th><th>Sumber</th><th>Ticket</th><th>Symbol</th><th>Side</th><th>Lot</th><th>Price</th><th>Net PnL</th><th>Komentar</th></tr>
+                </thead>
+                <tbody id="cal-day-trades-body">
+                  <tr><td colspan="9" class="empty">Pilih tanggal yang memiliki transaksi.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ================= TAB 2: SKILL ================= -->
+      <div class="tab-pane" id="tab-skill">
+        <section class="grid-2" style="grid-template-columns: 0.95fr 1.45fr;">
+          <div class="card">
+            <h2>
+              <span>Daftar Skill &amp; Performa Winrate</span>
+              <button class="primary" onclick="promptCreateCategory()">+ Tambah Skill</button>
+            </h2>
+            <div class="cat-list" id="skill-categories-list">
+              <div class="empty">Memuat daftar skill...</div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div class="card" style="margin-bottom:0;">
+              <h2>
+                <span id="cat-editor-title">Kustomisasi Skill</span>
+                <span style="display:flex;gap:6px;align-items:center;">
+                  <span class="kpi-sub" id="skill-dirty-badge"></span>
+                  <button onclick="reloadSelectedCategory()">Reload</button>
+                  <button class="success" onclick="saveSelectedCategory()">💾 Simpan Perubahan</button>
+                </span>
+              </h2>
+              <div class="cat-controls" id="cat-controls-box">
+                <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="cat-enabled" onchange="markSkillDirty()" /> Aktifkan Skill Ini</label>
+                <label style="display:flex;align-items:center;gap:6px;">Bobot Prioritas (1–10): <input type="number" id="cat-weight" min="1" max="10" style="width:60px;" onchange="markSkillDirty()" /></label>
+                <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="cat-use-agg" onchange="markSkillDirty()" /> Jalankan di Mode Agresif</label>
+                <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="cat-use-cons" onchange="markSkillDirty()" /> Jalankan di Mode Konservatif (AI)</label>
+              </div>
+              <div class="cat-param-grid" id="cat-params-grid"></div>
+              <textarea class="skill-editor" id="skill-editor" oninput="markSkillDirty()" placeholder="Aturan Markdown skill..."></textarea>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <h2>
+                <span>Pelajaran Mandiri yang Diadaptasi ke Skill Ini</span>
+                <button class="purple" style="padding:4px 9px;font-size:11px;" onclick="runSelfLearningAction()">🧬 Audit &amp; Adaptasi Sekarang</button>
+              </h2>
+              <div id="skill-lessons-list" class="scroll-box" style="max-height:220px;">
+                <div class="empty">Belum ada adaptasi mandiri pada skill ini.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- ================= TAB 3: TRADE LOG ================= -->
+      <div class="tab-pane" id="tab-tradelog">
+        <div class="subtabs">
+          <button class="subtab-btn active" data-sub="log-ai" onclick="switchSubTab('tradelog', 'log-ai', this)">🤖 Order Disarankan &amp; Ditinjau AI</button>
+          <button class="subtab-btn" data-sub="log-closed" onclick="switchSubTab('tradelog', 'log-closed', this)">💰 Trade Closed &amp; PnL</button>
+          <button class="subtab-btn" data-sub="log-sys" onclick="switchSubTab('tradelog', 'log-sys', this)">📄 System Log</button>
+        </div>
+
+        <div class="sub-pane active" id="sub-log-ai">
+          <section class="card">
+            <h2>
+              <span>Rekomendasi &amp; Kurasi Order oleh AI Agent</span>
+              <button class="primary" onclick="triggerAction('/api/actions/run-once', {bypass_prefilter: true}, 'Analisa AI Baru')">▶ Tinjau Market Sekarang</button>
+            </h2>
+            <div class="scroll-box" style="max-height:560px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Waktu</th>
+                    <th>Saran Aksi</th>
+                    <th>Setup &amp; Ekuivalensi Analisa</th>
+                    <th>Alasan Order (Analyst)</th>
+                    <th>Validasi Risk Agent (Reason)</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="cycles-body">
+                  <tr><td colspan="6" class="empty">Belum ada rekomendasi order dari AI Agent.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <div class="sub-pane" id="sub-log-closed">
+          <section class="card">
+            <h2>
+              <span>Trade Closed — Bot Scalp &amp; Strategi</span>
+              <span class="kpi-sub" id="closed-scalp-summary">-</span>
+            </h2>
+            <div class="scroll-box">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Waktu Close</th>
+                    <th>Ticket</th>
+                    <th>Skill</th>
+                    <th>Side</th>
+                    <th>Lot</th>
+                    <th>Entry → Close</th>
+                    <th>Hold</th>
+                    <th>Exit Reason</th>
+                    <th>Net PnL</th>
+                  </tr>
+                </thead>
+                <tbody id="scalp-closed-body">
+                  <tr><td colspan="9" class="empty">Belum ada scalp trade yang tercatat di SQLite.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>Histori Deal Closed Akun MT5 (30 Hari Terakhir)</h2>
+            <div class="scroll-box">
+              <table>
+                <thead>
+                  <tr><th>Waktu</th><th>Ticket</th><th>Symbol</th><th>Side</th><th>Lot</th><th>Price</th><th>Net PnL</th><th>Komentar</th></tr>
+                </thead>
+                <tbody id="closed-trades-body">
+                  <tr><td colspan="8" class="empty">Belum ada deal closed di MT5.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <div class="sub-pane" id="sub-log-sys">
+          <section class="card">
+            <h2>Live Bot Log (data/bot.log)</h2>
+            <div class="log-box" id="log-box">Belum ada log.</div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ================= TAB 4: AGENT ================= -->
+      <div class="tab-pane" id="tab-agent">
+        <div class="grid-4" id="agents-roster-grid">
+          <div class="agent-card"><div class="empty">Memuat status agent...</div></div>
+        </div>
+
+        <section class="grid-2" style="grid-template-columns: 1.25fr 1fr;">
+          <!-- INTERACTIVE CHAT WITH SELECTED AGENT -->
+          <div class="card">
+            <h2>
+              <span id="chat-agent-title">💬 Komunikasi dengan Agent</span>
+              <span style="display:flex;gap:6px;align-items:center;">
+                <span class="pill blue" id="chat-agent-status">-</span>
+                <button style="padding:3px 8px;font-size:11px;" onclick="clearAgentChat()">Clear Chat</button>
+              </span>
+            </h2>
+            <div class="chat-box" id="agent-chat-box">
+              <div class="empty">Pilih salah satu kartu Agent di atas untuk mulai berkomunikasi.</div>
+            </div>
+            <div class="quick-prompts" id="agent-quick-prompts"></div>
+            <form class="chat-input-row" onsubmit="sendAgentChat(event)">
+              <input type="text" id="agent-chat-input" placeholder="Tanyakan analisa, kondisi market, atau instruksikan adaptasi skill..." autocomplete="off" />
+              <button type="submit" class="primary" id="btn-send-chat">Kirim</button>
+            </form>
+          </div>
+
+          <!-- AUTONOMOUS SELF-LEARNING LAB & META-BRAIN -->
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div class="card" style="margin-bottom:0;">
+              <h2>
+                <span>🧬 Memori Belajar Mandiri (Self-Learning)</span>
+                <button class="purple" id="btn-self-learn" onclick="runSelfLearningAction()">▶ Jalankan Riset Mandiri</button>
+              </h2>
+              <p class="kpi-sub" style="margin:0 0 10px;">
+                Development Agent meriset histori order &amp; loss (misal <b>OB fakeout yang menyapu SL</b>, whipsaw, false bounce), menyimpan pelajaran, lalu mengadaptasikannya otomatis ke skill terkait.
+              </p>
+              <div class="scroll-box" style="max-height:240px;" id="agent-lessons-box">
+                <div class="empty">Belum ada pelajaran tersimpan. Klik "Jalankan Riset Mandiri" atau beri instruksi via chat ke Development Agent.</div>
+              </div>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <h2>
+                <span>Proposal Revisi Skill (Meta-Brain)</span>
+                <button class="primary" style="padding:4px 9px;font-size:11px;" onclick="triggerAction('/api/actions/evolve-skill', {}, 'Draft Proposal Meta-Brain')">+ Draft Proposal</button>
+              </h2>
+              <div class="scroll-box" style="max-height:200px;" id="proposals-list">
+                <div class="empty">Belum ada proposal pending.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let currentPaused = false;
+    let skillDirty = false;
+    let latestOverview = null;
+    let latestCategories = [];
+    let latestSkillPerf = {};
+    let latestLessons = [];
+    let latestAgents = [];
+    let selectedCategoryId = localStorage.getItem("mt5_selected_category") || "strict_execution_rules";
+    let selectedAgentId = localStorage.getItem("mt5_selected_agent") || "development";
+    let activeChartTf = localStorage.getItem("mt5_chart_tf") || "M1";
+    let latestChartData = null;
+    let chartHover = null;
+    let accountCurrency = "IDR";
+    let selectedCalMonth = "";
+    let latestRecapData = null;
+    let selectedCalDate = null;
+    let recapSourceFilter = localStorage.getItem("mt5_recap_source") || "all";
+    let btSelectedSkills = null;
+    let _lastBtSkillsSig = "";
+    try {
+      const savedBt = localStorage.getItem("mt5_bt_selected_skills");
+      if (savedBt) btSelectedSkills = JSON.parse(savedBt);
+    } catch (_) { btSelectedSkills = null; }
+
+    const QUICK_PROMPTS = {
+      news_research: [
+        "Apa risiko berita USD & XAUUSD hari ini?",
+        "Apakah aman entry sekarang atau ada blackout news?",
+        "Bagaimana macro bias emas saat ini?"
+      ],
+      technical_analyst: [
+        "Jelaskan bias market H4, H1, M5 dan M1 sekarang",
+        "Apakah ada zona OB atau FVG fresh yang valid?",
+        "Apakah setup STRICT EXECUTION RULES terpenuhi?"
+      ],
+      execution_risk: [
+        "Bagaimana status posisi aktif, spread, dan drawdown sekarang?",
+        "Kenapa order terakhir dieksekusi / ditolak?",
+        "Cek kesiapan lot dinamis & Auto-BE+"
+      ],
+      development: [
+        "Riset order lampau dan adaptasikan pelajaran ke skill",
+        "Tadi harga masuk OB tapi ternyata tipuan dan menyapu stoploss, catat & adaptasikan ke skill SMC",
+        "Skill mana yang winrate-nya paling bagus dan mana yang perlu diperketat?"
+      ]
+    };
+
+    function switchTab(tabName, btnEl) {
+      document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+      document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
+      const pane = document.getElementById(`tab-${tabName}`);
+      if (pane) pane.classList.add("active");
+      if (btnEl) btnEl.classList.add("active");
+      localStorage.setItem("mt5_active_tab", tabName);
+      if (tabName === "dashboard") {
+        loadMarketChart();
+        if (document.getElementById("sub-dash-recap").classList.contains("active")) loadPnlRecap();
+      } else if (tabName === "agent") {
+        loadAgentMessages(selectedAgentId);
+      }
+    }
+
+    function switchSubTab(parentTab, subId, btnEl) {
+      const container = document.getElementById(`tab-${parentTab}`);
+      container.querySelectorAll(".sub-pane").forEach(p => p.classList.remove("active"));
+      container.querySelectorAll(".subtab-btn").forEach(b => b.classList.remove("active"));
+      document.getElementById(`sub-${subId}`).classList.add("active");
+      if (btnEl) btnEl.classList.add("active");
+      if (subId === "dash-recap") loadPnlRecap();
+      if (subId === "dash-live") setTimeout(() => drawMarketChart(), 50);
+    }
+
+    (function restoreTab() {
+      const saved = localStorage.getItem("mt5_active_tab");
+      if (saved && document.getElementById(`tab-${saved}`)) {
+        const btn = document.querySelector(`.nav-btn[data-tab="${saved}"]`);
+        if (btn) switchTab(saved, btn);
+      }
+    })();
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function showToast(msg, isErr = false) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.borderColor = isErr ? "var(--red)" : "var(--accent)";
+      el.style.display = "block";
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => { el.style.display = "none"; }, 4800);
+    }
+
+    function getHeaders() {
+      const h = { "Content-Type": "application/json" };
+      const tok = localStorage.getItem("mt5_dashboard_token") || "";
+      if (tok) h["X-Dashboard-Token"] = tok;
+      return h;
+    }
+
+    function saveToken() {
+      localStorage.setItem("mt5_dashboard_token", document.getElementById("token-input").value.trim());
+      document.getElementById("token-bar").style.display = "none";
+      loadOverview();
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const res = await fetch(url, { ...opts, headers: { ...getHeaders(), ...(opts.headers || {}) } });
+      if (res.status === 401) {
+        document.getElementById("token-bar").style.display = "flex";
+        throw new Error("Token dashboard diperlukan (401).");
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function fmtMoney(v, withSign = false) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "-";
+      const n = Number(v);
+      const absN = Math.abs(n);
+      const sign = withSign ? (n > 0 ? "+" : n < 0 ? "-" : "") : (n < 0 ? "-" : "");
+      if (accountCurrency === "IDR") {
+        const formatted = absN.toLocaleString("id-ID", {
+          minimumFractionDigits: 0,
+          maximumFractionDigits: Number.isInteger(absN) ? 0 : 2,
+        });
+        return `${sign}Rp ${formatted}`;
+      }
+      const prefix = accountCurrency === "USD" ? "$" : `${accountCurrency} `;
+      return `${sign}${prefix}${absN.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+
+    function fmtTimeLocal(isoStr) {
+      if (!isoStr) return "-";
+      try {
+        return new Date(isoStr).toLocaleString("id-ID", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      } catch (_) { return isoStr; }
+    }
+
+    function trendPill(val) {
+      const v = String(val || "N/A").toUpperCase();
+      const cls = v === "BULLISH" ? "green" : (v === "BEARISH" ? "red" : "amber");
+      return `<span class="pill ${cls}">${escapeHtml(v)}</span>`;
+    }
+
+    async function loadOverview() {
+      try {
+        const data = await apiFetch("/api/overview");
+        latestOverview = data;
+        renderAll(data);
+        document.getElementById("last-refresh").textContent = "Sync: " + new Date().toLocaleTimeString("id-ID");
+      } catch (err) {
+        document.getElementById("pill-status").textContent = "ERROR";
+        document.getElementById("pill-status").className = "pill red";
+        showToast(err.message, true);
+      }
+    }
+
+    function renderAll(data) {
+      const cfg = data.config;
+      const mt5 = data.mt5_live || {};
+      const sched = data.scheduler || {};
+      const pnl = data.pnl || {};
+      const eff = data.effectiveness || {};
+      latestSkillPerf = data.skill_performance || {};
+      latestLessons = data.lessons || [];
+      latestAgents = data.agents || [];
+      accountCurrency = String(cfg.currency || (mt5.account && mt5.account.currency) || "USD").toUpperCase();
+
+      currentPaused = !!cfg.paused;
+      const tMode = String(cfg.trading_mode || "AGGRESSIVE").toUpperCase();
+      document.getElementById("sidebar-subtitle").textContent =
+        `MT5 Control Panel · v${cfg.version || "1.0.0"}`;
+
+      // Sidebar mode buttons
+      document.getElementById("btn-mode-aggressive").className = "mode-btn" + (tMode === "AGGRESSIVE" ? " active-agg" : "");
+      document.getElementById("btn-mode-conservative").className = "mode-btn" + (tMode === "CONSERVATIVE" ? " active-cons" : "");
+      document.getElementById("mode-hint").textContent = tMode === "AGGRESSIVE"
+        ? "Eksekusi langsung sub-detik berdasarkan skill teknikal aktif tanpa menunggu LLM."
+        : "Setiap order dikurasi terlebih dahulu oleh Gemini Analyst Agent + Risk Manager.";
+
+      // Topbar pills
+      const stEl = document.getElementById("pill-status");
+      if (currentPaused) { stEl.textContent = "PAUSED"; stEl.className = "pill amber"; }
+      else if (sched.online) { stEl.textContent = "ONLINE"; stEl.className = "pill green"; }
+      else { stEl.textContent = "SCHEDULER OFF"; stEl.className = "pill red"; }
+
+      const modeEl = document.getElementById("pill-mode");
+      modeEl.textContent = tMode === "AGGRESSIVE" ? "⚡ AGRESIF" : "🛡️ KONSERVATIF";
+      modeEl.className = "pill " + (tMode === "AGGRESSIVE" ? "amber" : "blue");
+
+      const mt5El = document.getElementById("pill-mt5");
+      mt5El.textContent = mt5.connected ? `MT5 LIVE (${accountCurrency})` : "MT5 OFFLINE";
+      mt5El.className = "pill " + (mt5.connected ? "green" : "red");
+
+      const sessEl = document.getElementById("pill-session");
+      sessEl.textContent = cfg.in_session ? `SESI AKTIF (${cfg.session_utc})` : `LUAR SESI (${cfg.session_utc})`;
+      sessEl.className = "pill " + (cfg.in_session ? "blue" : "amber");
+
+      // Sidebar pause btn + badges + guardrails
+      const btnPause = document.getElementById("btn-pause");
+      btnPause.textContent = currentPaused ? "▶ Resume Trading" : "⏸ Pause Trading";
+      btnPause.className = "btn-block " + (currentPaused ? "success" : "danger");
+
+      const openPositions = mt5.open_positions || [];
+      document.getElementById("badge-open-pos").textContent = openPositions.length;
+      document.getElementById("badge-skills-count").textContent = (data.skill_categories || []).filter(c => c.enabled).length;
+      document.getElementById("badge-tradelog-count").textContent = (data.cycles || []).length;
+      document.getElementById("badge-agents-count").textContent = latestAgents.length;
+
+      document.getElementById("sidebar-guardrails").innerHTML = `
+        <div class="kv-row"><span>Symbol / Curr</span><span>${escapeHtml(cfg.symbol)} · ${escapeHtml(accountCurrency)}</span></div>
+        <div class="kv-row"><span>Risk / Trade</span><span>${cfg.risk_per_trade_pct}%</span></div>
+        <div class="kv-row"><span>Max Drawdown</span><span>${cfg.max_daily_loss_pct}%</span></div>
+        <div class="kv-row"><span>Max Spread</span><span>${cfg.max_spread_points} pts</span></div>
+        <div class="kv-row"><span>Auto-BE+ / Trail</span><span>+${cfg.be_trigger_points} / ${cfg.trailing_distance_points}p</span></div>
+        <div class="kv-row"><span>DRY_RUN</span><span>${cfg.dry_run ? "SIMULASI" : "LIVE DEMO"}</span></div>
+      `;
+
+      // Readiness banner
+      const notes = data.readiness_notes || [];
+      const banner = document.getElementById("readiness-banner");
+      if (notes.length) {
+        banner.className = "banner warn";
+        document.getElementById("readiness-text").innerHTML = `<b>Catatan Sistem:</b> ${notes.map(escapeHtml).join(" &nbsp;|&nbsp; ")}`;
+      } else {
+        banner.className = "banner ok";
+        document.getElementById("readiness-text").innerHTML = `<b>SYSTEM READY:</b> Semua agent aktif &amp; siap menjalankan mode <b>${tMode}</b> pada ${escapeHtml(cfg.symbol)}.`;
+      }
+
+      if (mt5.connected && mt5.market) {
+        const m = mt5.market;
+        document.getElementById("mt5-tick-info").innerHTML =
+          `<b>${escapeHtml(m.symbol)}</b> Bid <span class="pos">${m.bid}</span> / Ask <span class="neg">${m.ask}</span> (${m.spread_points} pts)`;
+      } else {
+        document.getElementById("mt5-tick-info").textContent = "Quote: MT5 Offline";
+      }
+
+      // KPIs
+      const acc = mt5.account;
+      document.getElementById("kpi-currency").textContent = accountCurrency;
+      document.getElementById("kpi-equity").textContent = fmtMoney(acc ? acc.equity : pnl.equity, false);
+      document.getElementById("kpi-balance").textContent = `Balance: ${fmtMoney(acc ? acc.balance : pnl.balance, false)}`;
+
+      const dailyPnl = pnl.daily_total_pnl ?? 0;
+      const dEl = document.getElementById("kpi-daily-pnl");
+      dEl.textContent = fmtMoney(dailyPnl, true);
+      dEl.className = "kpi-val " + (dailyPnl > 0 ? "pos" : dailyPnl < 0 ? "neg" : "");
+      document.getElementById("kpi-floating").textContent =
+        `Realized: ${fmtMoney(pnl.daily_realized_pnl ?? 0, true)} · Floating: ${fmtMoney(pnl.floating_pnl ?? 0, true)}`;
+
+      const dd = Number(pnl.daily_drawdown_pct ?? 0);
+      document.getElementById("kpi-dd").textContent = `${dd.toFixed(2)}%`;
+      document.getElementById("kpi-dd-limit").textContent = `Batas Kill-Switch: ${cfg.max_daily_loss_pct}%`;
+      const ddPct = Math.min(100, (dd / Math.max(0.1, cfg.max_daily_loss_pct)) * 100);
+      const ddBar = document.getElementById("dd-bar");
+      ddBar.style.width = `${ddPct}%`;
+      ddBar.style.background = ddPct >= 80 ? "var(--red)" : ddPct >= 50 ? "var(--amber)" : "var(--green)";
+
+      document.getElementById("kpi-wr").textContent = `${Number(pnl.win_rate_pct ?? 0).toFixed(1)}%`;
+      document.getElementById("kpi-pf").textContent =
+        `PF: ${Number(pnl.profit_factor ?? 0).toFixed(2)} · Closed: ${pnl.total_closed_trades ?? 0} trades`;
+
+      // Dashboard Skill Winrate Strip
+      renderDashboardSkillStrip(data.skill_categories || [], latestSkillPerf);
+
+      // Open Positions
+      renderOpenPositions(openPositions);
+
+      // Market Bias & News Analyst
+      renderMarketBias(mt5.market, data.smc_state);
+      renderNewsPanel(data.news);
+
+      // Tab 2: Skill Categories + Lessons
+      renderSkillCategories(data.skill_categories || []);
+
+      // Tab 3: Trade Log (AI Cycles + Closed Scalp + MT5 Closed + System Logs)
+      renderTradeLog(data.cycles || [], eff, mt5.closed_trades || [], data.logs || []);
+
+      // Tab 4: Agents Roster, Lessons & Proposals
+      renderAgentsTab(latestAgents, latestLessons, data.proposals || []);
+    }
+
+    function renderDashboardSkillStrip(categories, perfMap) {
+      const el = document.getElementById("dash-skill-winrate-strip");
+      if (!categories.length) {
+        el.innerHTML = `<div class="empty">Belum ada skill terdaftar.</div>`;
+        return;
+      }
+      el.innerHTML = categories.map(c => {
+        const p = perfMap[c.id] || {};
+        const dTrades = p.daily_trades || 0;
+        const tTrades = p.total_trades || 0;
+        const btTrades = p.bt_trades || 0;
+        const dWr = dTrades ? `${p.daily_win_rate_pct}% (${dTrades}t)` : "0% (0t)";
+        const tWr = tTrades ? `${p.total_win_rate_pct}% (${tTrades}t)` : (btTrades ? `BT ${p.bt_win_rate_pct}% (${btTrades}t)` : "0% (0t)");
+        return `
+          <div class="skill-mini">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:5px;">
+              <strong style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</strong>
+              <span class="pill ${c.enabled ? "green" : "red"}" style="padding:1px 6px;font-size:10px;">${c.enabled ? "ON" : "OFF"}</span>
+            </div>
+            <div class="kv-row"><span>WR Harian</span><span>${escapeHtml(dWr)}</span></div>
+            <div class="kv-row"><span>WR Total</span><span>${escapeHtml(tWr)}</span></div>
+          </div>`;
+      }).join("");
+    }
+
+    function renderOpenPositions(positions) {
+      document.getElementById("open-pos-count").textContent = `${positions.length} posisi aktif`;
+      const tbody = document.getElementById("open-positions-body");
+      if (!positions.length) {
+        tbody.innerHTML = `<tr><td colspan="9" class="empty">Tidak ada posisi terbuka saat ini.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = positions.map(p => {
+        const pnlVal = Number(p.profit || 0) + Number(p.swap || 0);
+        return `
+          <tr>
+            <td class="mono">#${p.ticket}</td>
+            <td><span class="pill ${p.type === "BUY" ? "green" : "red"}">${escapeHtml(p.type)}</span></td>
+            <td class="mono">${Number(p.volume).toFixed(2)}</td>
+            <td class="mono">${Number(p.price_open).toFixed(2)}</td>
+            <td class="mono">${Number(p.price_current || p.price_open).toFixed(2)}</td>
+            <td><input class="sl-tp" type="number" step="0.01" id="sl-${p.ticket}" value="${Number(p.sl || 0).toFixed(2)}" /></td>
+            <td><input class="sl-tp" type="number" step="0.01" id="tp-${p.ticket}" value="${Number(p.tp || 0).toFixed(2)}" /></td>
+            <td class="mono ${pnlVal >= 0 ? "pos" : "neg"}">${fmtMoney(pnlVal, true)}</td>
+            <td style="white-space:nowrap;">
+              <button style="padding:4px 7px;" onclick="modifyPosition(${p.ticket})">Save</button>
+              <button class="danger" style="padding:4px 7px;" onclick="closePosition(${p.ticket})">Close</button>
+            </td>
+          </tr>`;
+      }).join("");
+    }
+
+    function renderMarketBias(market, smc) {
+      const m = market || {};
+      const s = smc || {};
+      const h4 = m.h4_trend || "-";
+      const h1 = m.h1_trend || s.h1_bias || "-";
+      const m15 = m.m15_trend || "-";
+      const m5 = m.m5_trend || s.m5_bias || "-";
+      const m1 = m.m1_trend || "-";
+      document.getElementById("bias-matrix").innerHTML = `
+        <div class="bias-box"><div class="bias-tf">H4</div>${trendPill(h4)}</div>
+        <div class="bias-box"><div class="bias-tf">H1</div>${trendPill(h1)}</div>
+        <div class="bias-box"><div class="bias-tf">M15</div>${trendPill(m15)}</div>
+        <div class="bias-box"><div class="bias-tf">M5</div>${trendPill(m5)}</div>
+        <div class="bias-box"><div class="bias-tf">M1</div>${trendPill(m1)}</div>
+      `;
+      const aligned = s.htf_aligned || (h1 !== "-" && h1 === m5 && h1 !== "RANGING");
+      const pill = document.getElementById("bias-align-pill");
+      pill.textContent = aligned ? `SEARAH (${h1})` : "CAMPURAN / WAIT";
+      pill.className = "pill " + (aligned ? "green" : "amber");
+
+      const pois = (s.active_pois || []).map(p => `${p.bias} [${p.low}–${p.high}]`).join(", ") || "Belum ada POI M1 aktif";
+      document.getElementById("bias-smc-detail").innerHTML = `
+        <div><b>SMC Event:</b> H1 ${escapeHtml(s.h1_event || "NONE")} · M5 ${escapeHtml(s.m5_event || "NONE")} | RSI H1: <span class="mono">${m.h1_rsi ?? "-"}</span> · ATR H4: <span class="mono">${m.h4_atr ?? "-"}</span></div>
+        <div style="margin-top:4px;"><b>Zona POI Aktif (${s.active_pois_count || 0}):</b> <span class="mono">${escapeHtml(pois)}</span></div>
+      `;
+    }
+
+    function renderNewsPanel(news) {
+      const pill = document.getElementById("news-risk-pill");
+      const box = document.getElementById("news-panel");
+      if (!news) {
+        pill.textContent = "NO DATA";
+        pill.className = "pill amber";
+        box.innerHTML = `<div class="empty">Belum ada laporan News Analyst. Klik Refresh untuk mengambil berita makro terbaru.</div>`;
+        return;
+      }
+      const rk = String(news.risk_level || "LOW").toUpperCase();
+      pill.textContent = `${rk} · ${news.macro_bias || "NEUTRAL"}`;
+      pill.className = "pill " + (rk === "BLACKOUT" || rk === "HIGH" ? "red" : rk === "MEDIUM" ? "amber" : "green");
+      const evs = (news.upcoming_events || []).slice(0, 4).map(e => `<li>${escapeHtml(e)}</li>`).join("");
+      box.innerHTML = `
+        <div style="margin-bottom:6px;color:var(--text);">${escapeHtml(news.sources_summary || "-")}</div>
+        <div class="kpi-sub">Block Entry: <b>${news.block_new_trades ? "YA (BLACKOUT)" : "TIDAK"}</b> · Update: <span class="mono">${fmtTimeLocal(news.timestamp_utc)}</span></div>
+        ${evs ? `<ul style="margin:6px 0 0 16px;padding:0;font-size:11.5px;color:var(--muted);">${evs}</ul>` : ""}
+      `;
+    }
+
+    /* ================= TAB 2: SKILL ================= */
+    function markSkillDirty() {
+      skillDirty = true;
+      document.getElementById("skill-dirty-badge").textContent = "Belum disimpan*";
+    }
+
+    function selectCategory(catId, forceLoad = false) {
+      if (skillDirty && !forceLoad && !confirm("Perubahan pada skill ini belum disimpan. Buang perubahan?")) return;
+      selectedCategoryId = catId;
+      localStorage.setItem("mt5_selected_category", catId);
+      skillDirty = false;
+      document.getElementById("skill-dirty-badge").textContent = "";
+      renderSkillCategories(latestCategories, true);
+    }
+
+    function reloadSelectedCategory() {
+      skillDirty = false;
+      document.getElementById("skill-dirty-badge").textContent = "";
+      renderSkillCategories(latestCategories, true);
+      showToast("Skill dimuat ulang.");
+    }
+
+    function renderSkillCategories(categories, forceEditor = false) {
+      latestCategories = categories || [];
+      const listEl = document.getElementById("skill-categories-list");
+      if (!latestCategories.length) {
+        listEl.innerHTML = `<div class="empty">Belum ada skill terdaftar.</div>`;
+        return;
+      }
+      if (!latestCategories.some(c => c.id === selectedCategoryId)) {
+        selectedCategoryId = latestCategories[0].id;
+      }
+
+      listEl.innerHTML = latestCategories.map(c => {
+        const isSel = c.id === selectedCategoryId;
+        const p = latestSkillPerf[c.id] || {};
+        const dWr = p.daily_trades ? `${p.daily_win_rate_pct}% (${p.daily_wins}W/${p.daily_trades}t)` : "0% (0t)";
+        const tWr = p.total_trades ? `${p.total_win_rate_pct}% (${p.total_wins}W/${p.total_trades}t)` : "0% (0t)";
+        const btNote = p.bt_trades ? ` · BT ${p.bt_win_rate_pct}% (${p.bt_trades}t)` : "";
+        return `
+          <div class="cat-card ${isSel ? "selected" : ""}" onclick="selectCategory('${escapeHtml(c.id)}', false)">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+              <strong style="font-size:13px;">${escapeHtml(c.name)}</strong>
+              <span class="pill ${c.enabled ? "green" : "red"}">${c.enabled ? "AKTIF" : "OFF"}</span>
+            </div>
+            <div class="kpi-sub" style="margin-bottom:6px;">${escapeHtml(c.description || "")}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+              <span class="pill blue">WR Harian: ${escapeHtml(dWr)}</span>
+              <span class="pill green">WR Total: ${escapeHtml(tWr)}</span>
+            </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+              <span class="pill gold">Bobot ${c.weight}/10</span>
+              ${c.use_in_aggressive ? `<span class="pill amber">⚡ Agresif</span>` : ""}
+              ${c.use_in_conservative ? `<span class="pill purple">🛡️ AI</span>` : ""}
+              <span class="kpi-sub mono">${escapeHtml(btNote)}</span>
+            </div>
+          </div>`;
+      }).join("");
+
+      const active = latestCategories.find(c => c.id === selectedCategoryId);
+      if (active && (!skillDirty || forceEditor)) {
+        document.getElementById("cat-editor-title").textContent = `Kustomisasi: ${active.name}`;
+        document.getElementById("cat-enabled").checked = !!active.enabled;
+        document.getElementById("cat-weight").value = active.weight ?? 5;
+        document.getElementById("cat-use-agg").checked = !!active.use_in_aggressive;
+        document.getElementById("cat-use-cons").checked = !!active.use_in_conservative;
+        document.getElementById("skill-editor").value = active.markdown || "";
+
+        const params = active.params || {};
+        const pGrid = document.getElementById("cat-params-grid");
+        const keys = Object.keys(params);
+        if (!keys.length) {
+          pGrid.innerHTML = `<div class="kpi-sub" style="grid-column:1/-1;">Skill kustom berbasis aturan Markdown di bawah.</div>`;
+        } else {
+          pGrid.innerHTML = keys.map(k => {
+            const v = params[k];
+            if (typeof v === "boolean") {
+              return `<label class="cat-param-item"><span>${escapeHtml(k)}</span><input type="checkbox" data-param-key="${escapeHtml(k)}" data-param-type="bool" ${v ? "checked" : ""} onchange="markSkillDirty()" /></label>`;
+            }
+            return `<label class="cat-param-item"><span>${escapeHtml(k)}</span><input type="number" step="any" style="width:76px;" data-param-key="${escapeHtml(k)}" data-param-type="num" value="${escapeHtml(v)}" onchange="markSkillDirty()" /></label>`;
+          }).join("");
+        }
+      }
+
+      // Render auto-learned lessons specifically for this skill
+      const skillLessons = latestLessons.filter(l => l.target_skill_id === selectedCategoryId);
+      const slEl = document.getElementById("skill-lessons-list");
+      if (!skillLessons.length) {
+        slEl.innerHTML = `<div class="empty">Belum ada adaptasi mandiri tersimpan untuk skill ini.</div>`;
+      } else {
+        slEl.innerHTML = skillLessons.map(l => `
+          <div class="lesson-item applied">
+            <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+              <strong style="font-size:12px;">${escapeHtml(l.title)}</strong>
+              <span class="pill purple">${escapeHtml(l.pattern_type)}</span>
+            </div>
+            <div class="kpi-sub" style="color:var(--text);margin-bottom:3px;">${escapeHtml(l.rule_adjustment)}</div>
+            <div class="kpi-sub">${escapeHtml(l.evidence_summary)} · <span class="mono">${fmtTimeLocal(l.created_at_utc)}</span></div>
+          </div>`).join("");
+      }
+    }
+
+    async function saveSelectedCategory() {
+      if (!selectedCategoryId) return;
+      const params = {};
+      document.querySelectorAll("#cat-params-grid [data-param-key]").forEach(inp => {
+        const k = inp.getAttribute("data-param-key");
+        const t = inp.getAttribute("data-param-type");
+        params[k] = t === "bool" ? inp.checked : Number(inp.value);
+      });
+      try {
+        await apiFetch(`/api/skills/categories/${encodeURIComponent(selectedCategoryId)}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            enabled: document.getElementById("cat-enabled").checked,
+            weight: Number(document.getElementById("cat-weight").value || 5),
+            use_in_aggressive: document.getElementById("cat-use-agg").checked,
+            use_in_conservative: document.getElementById("cat-use-cons").checked,
+            params,
+            markdown: document.getElementById("skill-editor").value,
+          }),
+        });
+        skillDirty = false;
+        document.getElementById("skill-dirty-badge").textContent = "";
+        showToast(`Skill '${selectedCategoryId}' berhasil disimpan & di-backup.`);
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal simpan skill: ${err.message}`, true);
+      }
+    }
+
+    async function promptCreateCategory() {
+      const name = prompt("Nama skill teknikal baru (misal: ICT Silver Bullet):");
+      if (!name || !name.trim()) return;
+      const id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+      const desc = prompt("Deskripsi singkat teori analisa:", "Aturan entry dan validasi struktur khusus.") || "";
+      try {
+        const res = await apiFetch("/api/skills/categories", {
+          method: "POST",
+          body: JSON.stringify({
+            id, name: name.trim(), description: desc, weight: 7,
+            use_in_conservative: true, use_in_aggressive: false,
+            markdown: `# Teori Analisa: ${name.trim()}\n\n## Aturan Entry\n- Tulis aturan validasi di sini.\n`,
+          }),
+        });
+        selectedCategoryId = res.category.id;
+        showToast(`Skill baru '${name.trim()}' berhasil ditambahkan.`);
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal tambah skill: ${err.message}`, true);
+      }
+    }
+
+    /* ================= TAB 3: TRADE LOG ================= */
+    function renderTradeLog(cycles, eff, mt5Closed, logs) {
+      const cBody = document.getElementById("cycles-body");
+      if (!cycles.length) {
+        cBody.innerHTML = `<tr><td colspan="6" class="empty">Belum ada order yang disarankan/ditinjau oleh AI Agent. Klik "Tinjau Market Sekarang".</td></tr>`;
+      } else {
+        cBody.innerHTML = cycles.map(c => {
+          const act = String(c.action || "WAIT").toUpperCase();
+          const actCls = act === "BUY" ? "green" : act === "SELL" ? "red" : "amber";
+          const okRisk = !!c.risk_approved;
+          const execOk = !!c.executed;
+          const equiv = `H1: ${c.h1_bias || "-"} | M5: ${c.m5_structure || "-"} | M1: ${c.m1_trigger || "-"}`;
+          const statusBadge = execOk
+            ? `<span class="pill green">EXECUTED</span>`
+            : (okRisk ? `<span class="pill blue">APPROVED</span>` : (act === "WAIT" ? `<span class="pill amber">WAIT</span>` : `<span class="pill red">REJECTED</span>`));
+          return `
+            <tr>
+              <td class="mono">${fmtTimeLocal(c.timestamp_utc)}</td>
+              <td>
+                <span class="pill ${actCls}">${escapeHtml(act)}</span>
+                <div class="kpi-sub mono">Conf ${(Number(c.confidence || 0) * 100).toFixed(0)}%</div>
+              </td>
+              <td>
+                <div style="font-weight:600;font-size:12px;">${escapeHtml(c.setup_name || "-")}</div>
+                <div class="kpi-sub">${escapeHtml(equiv)}</div>
+              </td>
+              <td class="kpi-sub" style="color:var(--text);max-width:260px;">${escapeHtml(c.reasoning || "-")}</td>
+              <td class="kpi-sub" style="max-width:220px;">
+                <span class="pill ${okRisk ? "green" : "red"}" style="margin-bottom:3px;">${okRisk ? "OK" : "BLOCKED"}</span>
+                <div>${escapeHtml(c.risk_reason || "-")}</div>
+              </td>
+              <td>${statusBadge}</td>
+            </tr>`;
+        }).join("");
+      }
+
+      const closedScalps = (eff.recent_trades || []).filter(r => r.status === "CLOSED");
+      document.getElementById("closed-scalp-summary").textContent =
+        `${eff.closed_count || 0} closed · WR ${eff.win_rate_pct || 0}% · Avg Hold ${eff.avg_hold_seconds || 0}s · Net ${fmtMoney(eff.net_pnl_usd || 0, true)}`;
+      const sBody = document.getElementById("scalp-closed-body");
+      if (!closedScalps.length) {
+        sBody.innerHTML = `<tr><td colspan="9" class="empty">Belum ada scalp trade closed tercatat.</td></tr>`;
+      } else {
+        sBody.innerHTML = closedScalps.map(r => {
+          const pnl = Number(r.net_pnl || 0);
+          return `
+            <tr>
+              <td class="mono">${fmtTimeLocal(r.closed_at_utc || r.opened_at_utc)}</td>
+              <td class="mono">#${r.ticket}</td>
+              <td><span class="pill blue">${escapeHtml(r.strategy_category || "smc")}</span></td>
+              <td><span class="pill ${r.side === "BUY" ? "green" : "red"}">${escapeHtml(r.side)}</span></td>
+              <td class="mono">${Number(r.volume || 0).toFixed(2)}</td>
+              <td class="mono">${Number(r.entry_price || 0).toFixed(2)} → ${Number(r.close_price || 0).toFixed(2)}</td>
+              <td class="mono">${Number(r.hold_seconds || 0).toFixed(0)}s</td>
+              <td class="kpi-sub">${escapeHtml(r.exit_reason || "-")}</td>
+              <td class="mono ${pnl >= 0 ? "pos" : "neg"}">${fmtMoney(pnl, true)}</td>
+            </tr>`;
+        }).join("");
+      }
+
+      const mBody = document.getElementById("closed-trades-body");
+      if (!mt5Closed.length) {
+        mBody.innerHTML = `<tr><td colspan="8" class="empty">Belum ada deal closed di MT5 30 hari terakhir.</td></tr>`;
+      } else {
+        mBody.innerHTML = mt5Closed.map(t => `
+          <tr>
+            <td class="mono">${fmtTimeLocal(t.time_utc)}</td>
+            <td class="mono">#${t.ticket}</td>
+            <td class="mono">${escapeHtml(t.symbol)}</td>
+            <td><span class="pill ${t.side === "BUY" ? "green" : "red"}">${escapeHtml(t.side)}</span></td>
+            <td class="mono">${Number(t.volume).toFixed(2)}</td>
+            <td class="mono">${Number(t.price).toFixed(2)}</td>
+            <td class="mono ${Number(t.net_pnl) >= 0 ? "pos" : "neg"}">${fmtMoney(t.net_pnl, true)}</td>
+            <td class="kpi-sub">${escapeHtml(t.comment || "-")}</td>
+          </tr>`).join("");
+      }
+
+      document.getElementById("log-box").textContent = (logs || []).length ? logs.join("\n") : "Belum ada log.";
+    }
+
+    /* ================= TAB 4: AGENT & SELF-LEARNING ================= */
+    function renderAgentsTab(agents, lessons, proposals) {
+      const grid = document.getElementById("agents-roster-grid");
+      if (!agents.length) {
+        grid.innerHTML = `<div class="agent-card"><div class="empty">Belum ada agent aktif.</div></div>`;
+        return;
+      }
+      if (!agents.some(a => a.id === selectedAgentId)) selectedAgentId = agents[0].id;
+
+      grid.innerHTML = agents.map(a => {
+        const isSel = a.id === selectedAgentId;
+        const stCls = a.status === "WORKING" ? "purple" : (a.status === "ACTIVE" ? "green" : (a.status === "PAUSED" ? "amber" : "blue"));
+        return `
+          <div class="agent-card ${isSel ? "selected" : ""}" onclick="selectAgent('${escapeHtml(a.id)}')">
+            <div class="agent-head">
+              <div class="agent-title">${a.icon || "🤖"} ${escapeHtml(a.name)}</div>
+              <span class="pill ${stCls}">${escapeHtml(a.status)}</span>
+            </div>
+            <div class="kpi-sub" style="color:var(--text);">${escapeHtml(a.current_task)}</div>
+            <div class="kpi-sub" style="font-size:11px;">${escapeHtml(a.last_output || a.role)}</div>
+          </div>`;
+      }).join("");
+
+      const active = agents.find(a => a.id === selectedAgentId);
+      if (active) {
+        document.getElementById("chat-agent-title").textContent = `💬 Chat: ${active.icon} ${active.name}`;
+        const pill = document.getElementById("chat-agent-status");
+        pill.textContent = active.status;
+        pill.className = "pill " + (active.status === "ACTIVE" ? "green" : active.status === "WORKING" ? "purple" : "amber");
+
+        const qp = QUICK_PROMPTS[active.id] || [];
+        document.getElementById("agent-quick-prompts").innerHTML = qp.map(q =>
+          `<button type="button" class="quick-chip" onclick="useQuickPrompt('${escapeHtml(q).replace(/'/g, "\\'")}')">${escapeHtml(q)}</button>`
+        ).join("");
+      }
+
+      // Lessons list
+      const lBox = document.getElementById("agent-lessons-box");
+      if (!lessons.length) {
+        lBox.innerHTML = `<div class="empty">Belum ada pelajaran tersimpan. Klik "Jalankan Riset Mandiri" untuk memindai riwayat order &amp; mendeteksi OB fakeout / SL sweep.</div>`;
+      } else {
+        lBox.innerHTML = lessons.map(l => `
+          <div class="lesson-item ${l.auto_applied ? "applied" : ""}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+              <strong style="font-size:12px;">${escapeHtml(l.title)}</strong>
+              <span style="display:flex;gap:4px;">
+                <span class="pill blue">${escapeHtml(l.target_skill_id)}</span>
+                <span class="pill purple">${escapeHtml(l.pattern_type)}</span>
+                ${l.auto_applied ? `<span class="pill green">ADAPTED</span>` : ""}
+              </span>
+            </div>
+            <div class="kpi-sub" style="color:var(--text);margin-bottom:3px;">${escapeHtml(l.rule_adjustment)}</div>
+            <div class="kpi-sub">${escapeHtml(l.evidence_summary)} · <span class="mono">${fmtTimeLocal(l.created_at_utc)}</span></div>
+          </div>`).join("");
+      }
+
+      // Meta-Brain proposals
+      const pBox = document.getElementById("proposals-list");
+      if (!proposals.length) {
+        pBox.innerHTML = `<div class="empty">Belum ada proposal Meta-Brain.</div>`;
+      } else {
+        pBox.innerHTML = proposals.map(p => `
+          <div class="lesson-item">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+              <span class="mono" style="font-size:11.5px;font-weight:700;">${escapeHtml(p.proposal_id)}</span>
+              <span class="pill ${p.status === "APPROVED" ? "green" : p.status === "REJECTED" ? "red" : "amber"}">${escapeHtml(p.status)}</span>
+            </div>
+            <div class="kpi-sub" style="color:var(--text);margin-bottom:6px;">${escapeHtml(p.diagnosis || "")}</div>
+            ${p.status === "PENDING" ? `
+              <div style="display:flex;gap:6px;">
+                <button class="success" style="padding:4px 9px;font-size:11px;" onclick="decideProposal('${escapeHtml(p.proposal_id)}', 'promote')">Approve</button>
+                <button class="danger" style="padding:4px 9px;font-size:11px;" onclick="decideProposal('${escapeHtml(p.proposal_id)}', 'reject')">Reject</button>
+              </div>` : ""}
+          </div>`).join("");
+      }
+    }
+
+    function selectAgent(agentId) {
+      selectedAgentId = agentId;
+      localStorage.setItem("mt5_selected_agent", agentId);
+      renderAgentsTab(latestAgents, latestLessons, (latestOverview && latestOverview.proposals) || []);
+      loadAgentMessages(agentId);
+    }
+
+    function useQuickPrompt(text) {
+      const inp = document.getElementById("agent-chat-input");
+      inp.value = text;
+      inp.focus();
+    }
+
+    async function loadAgentMessages(agentId) {
+      const box = document.getElementById("agent-chat-box");
+      try {
+        const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/messages`);
+        const msgs = res.messages || [];
+        if (!msgs.length) {
+          box.innerHTML = `<div class="empty">Belum ada percakapan dengan agent ini. Kirim pesan atau pilih salah satu prompt cepat di bawah.</div>`;
+          return;
+        }
+        box.innerHTML = msgs.map(m => `
+          <div class="chat-msg ${m.role === "user" ? "user" : "assistant"}">
+            <div>${escapeHtml(m.content)}</div>
+            <div class="chat-meta">${m.role === "user" ? "Anda" : escapeHtml(agentId)} · ${fmtTimeLocal(m.created_at_utc)}</div>
+          </div>`).join("");
+        box.scrollTop = box.scrollHeight;
+      } catch (err) {
+        box.innerHTML = `<div class="empty">Gagal memuat chat: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    async function sendAgentChat(ev) {
+      ev.preventDefault();
+      const inp = document.getElementById("agent-chat-input");
+      const btn = document.getElementById("btn-send-chat");
+      const msg = inp.value.trim();
+      if (!msg) return;
+      inp.value = "";
+      btn.disabled = true;
+      btn.textContent = "Menjawab...";
+      try {
+        const res = await apiFetch(`/api/agents/${encodeURIComponent(selectedAgentId)}/chat`, {
+          method: "POST",
+          body: JSON.stringify({ message: msg }),
+        });
+        await loadAgentMessages(selectedAgentId);
+        if (res.meta && (res.meta.lesson_saved || res.meta.self_learning)) {
+          showToast("Development Agent mencatat pelajaran baru & mengadaptasikan ke skill!");
+          await loadOverview();
+        }
+      } catch (err) {
+        showToast(`Chat gagal: ${err.message}`, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Kirim";
+      }
+    }
+
+    async function clearAgentChat() {
+      if (!confirm("Bersihkan riwayat chat dengan agent ini?")) return;
+      try {
+        await apiFetch(`/api/agents/${encodeURIComponent(selectedAgentId)}/messages`, { method: "DELETE" });
+        await loadAgentMessages(selectedAgentId);
+        showToast("Riwayat chat dibersihkan.");
+      } catch (err) {
+        showToast(`Gagal bersihkan chat: ${err.message}`, true);
+      }
+    }
+
+    async function runSelfLearningAction() {
+      const btn = document.getElementById("btn-self-learn");
+      if (btn) { btn.disabled = true; btn.textContent = "Meriset..."; }
+      try {
+        const res = await apiFetch("/api/actions/self-learn", {
+          method: "POST",
+          body: JSON.stringify({ auto_apply: true }),
+        });
+        const l = res.learning || {};
+        showToast(l.summary || "Riset mandiri & adaptasi skill selesai.");
+        await loadOverview();
+      } catch (err) {
+        showToast(`Riset mandiri gagal: ${err.message}`, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "▶ Jalankan Riset Mandiri"; }
+      }
+    }
+
+    /* ================= CONTROLS & ACTIONS ================= */
+    async function setTradingMode(mode) {
+      try {
+        await apiFetch("/api/control/mode", { method: "POST", body: JSON.stringify({ mode }) });
+        showToast(mode === "AGGRESSIVE" ? "Mode AGRESIF diaktifkan." : "Mode KONSERVATIF diaktifkan.");
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal ganti mode: ${err.message}`, true);
+      }
+    }
+
+    async function togglePause() {
+      try {
+        await apiFetch("/api/control/pause", { method: "POST", body: JSON.stringify({ paused: !currentPaused }) });
+        showToast(!currentPaused ? "Trading di-PAUSE." : "Trading di-RESUME.");
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal pause/resume: ${err.message}`, true);
+      }
+    }
+
+    async function modifyPosition(ticket) {
+      const sl = Number(document.getElementById(`sl-${ticket}`).value);
+      const tp = Number(document.getElementById(`tp-${ticket}`).value);
+      try {
+        await apiFetch(`/api/positions/${ticket}/modify`, { method: "POST", body: JSON.stringify({ stop_loss: sl, take_profit: tp }) });
+        showToast(`SL/TP #${ticket} diperbarui.`);
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal modify #${ticket}: ${err.message}`, true);
+      }
+    }
+
+    async function closePosition(ticket) {
+      if (!confirm(`Tutup paksa posisi #${ticket} pada harga market?`)) return;
+      try {
+        await apiFetch(`/api/positions/${ticket}/close`, { method: "POST" });
+        showToast(`Posisi #${ticket} ditutup.`);
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal close #${ticket}: ${err.message}`, true);
+      }
+    }
+
+    async function decideProposal(id, action) {
+      try {
+        await apiFetch(`/api/proposals/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+        showToast(`Proposal ${id}: ${action.toUpperCase()}.`);
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal: ${err.message}`, true);
+      }
+    }
+
+    async function triggerAction(url, body, label) {
+      showToast(`${label} berjalan...`);
+      try {
+        await apiFetch(url, { method: "POST", body: JSON.stringify(body) });
+        showToast(`${label} selesai.`);
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal ${label}: ${err.message}`, true);
+      }
+    }
+
+    /* ================= BACKTEST & RECAP CALENDAR ================= */
+    function initBacktestControls() {
+      const toEl = document.getElementById("bt-date-to");
+      const fromEl = document.getElementById("bt-date-from");
+      const srcEl = document.getElementById("recap-source-filter");
+      if (srcEl) srcEl.value = recapSourceFilter;
+      if (toEl && fromEl && !toEl.value && !fromEl.value) {
+        const now = new Date();
+        const prev = new Date(now.getTime() - 3 * 86400 * 1000);
+        const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        toEl.value = fmt(now);
+        fromEl.value = fmt(prev);
+      }
+    }
+
+    function setRecapSource(val) {
+      recapSourceFilter = val || "all";
+      localStorage.setItem("mt5_recap_source", recapSourceFilter);
+      loadPnlRecap();
+    }
+
+    function renderBacktestSkillSelector(skills, forceRender = false) {
+      const box = document.getElementById("bt-skills-box");
+      if (!box) return;
+      const list = skills || [];
+      if (!list.length) { box.innerHTML = `<span class="kpi-sub">Belum ada skill terdaftar.</span>`; return; }
+      const btCapableIds = list.filter(s => s.backtestable).map(s => s.id);
+      if (!Array.isArray(btSelectedSkills)) btSelectedSkills = [...btCapableIds];
+      else btSelectedSkills = btSelectedSkills.filter(id => btCapableIds.includes(id));
+
+      const sig = JSON.stringify([list, btSelectedSkills]);
+      if (!forceRender && sig === _lastBtSkillsSig) return;
+      _lastBtSkillsSig = sig;
+
+      const allChecked = btCapableIds.length > 0 && btCapableIds.every(id => btSelectedSkills.includes(id));
+      const chips = list.map(s => {
+        const disabled = !s.backtestable;
+        const checked = !disabled && btSelectedSkills.includes(s.id);
+        const title = disabled ? "Skill prompt AI (Konservatif)" : `Weight ${s.weight}/10`;
+        return `
+          <label class="bt-skill-chip ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}" title="${escapeHtml(title)}">
+            <input type="checkbox" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}
+              onchange="toggleBacktestSkill('${escapeHtml(s.id)}', this.checked)" />
+            <span>${escapeHtml(s.name)}</span>
+          </label>`;
+      }).join("");
+      box.innerHTML = `
+        <span class="bt-field" style="font-weight:600;color:var(--text);">Teknikal Analisa:</span>
+        <button type="button" style="padding:3px 9px;font-size:11px;" class="${allChecked ? "primary" : ""}" onclick="selectAllBacktestSkills()">Pilih Semua</button>
+        <button type="button" style="padding:3px 9px;font-size:11px;" onclick="clearSelectedBacktestSkills()">Kosongkan</button>
+        ${chips}
+      `;
+    }
+
+    function toggleBacktestSkill(id, checked) {
+      const set = new Set(Array.isArray(btSelectedSkills) ? btSelectedSkills : []);
+      if (checked) set.add(id); else set.delete(id);
+      btSelectedSkills = Array.from(set);
+      localStorage.setItem("mt5_bt_selected_skills", JSON.stringify(btSelectedSkills));
+      if (latestRecapData && latestRecapData.available_skills) renderBacktestSkillSelector(latestRecapData.available_skills, true);
+    }
+
+    function selectAllBacktestSkills() {
+      const skills = (latestRecapData && latestRecapData.available_skills) || [];
+      btSelectedSkills = skills.filter(s => s.backtestable).map(s => s.id);
+      localStorage.setItem("mt5_bt_selected_skills", JSON.stringify(btSelectedSkills));
+      renderBacktestSkillSelector(skills, true);
+    }
+
+    function clearSelectedBacktestSkills() {
+      btSelectedSkills = [];
+      localStorage.setItem("mt5_bt_selected_skills", JSON.stringify(btSelectedSkills));
+      const skills = (latestRecapData && latestRecapData.available_skills) || [];
+      renderBacktestSkillSelector(skills, true);
+    }
+
+    async function runBacktestAction() {
+      const btn = document.getElementById("btn-run-backtest");
+      const dateFrom = document.getElementById("bt-date-from").value;
+      const dateTo = document.getElementById("bt-date-to").value;
+      const spreadPts = Number(document.getElementById("bt-spread").value || 36);
+      const selected = Array.isArray(btSelectedSkills) ? btSelectedSkills : [];
+      if (!selected.length) {
+        showToast("Pilih minimal 1 skill teknikal analisa (atau klik 'Pilih Semua').", true);
+        return;
+      }
+      const skills = (latestRecapData && latestRecapData.available_skills) || [];
+      const btCapableIds = skills.filter(s => s.backtestable).map(s => s.id);
+      const isAll = btCapableIds.length > 0 && btCapableIds.every(id => selected.includes(id));
+
+      btn.disabled = true;
+      btn.textContent = "Memproses...";
+      try {
+        const res = await apiFetch("/api/actions/backtest", {
+          method: "POST",
+          body: JSON.stringify({
+            date_from: dateFrom || null, date_to: dateTo || null,
+            mode: isAll ? "all" : "selected", categories: isAll ? ["ALL"] : selected,
+            spread_points: spreadPts, clear_previous: false,
+          }),
+        });
+        const bt = res.backtest || {};
+        if (bt.currency) accountCurrency = String(bt.currency).toUpperCase();
+        showToast(`Backtest [${bt.mode || "-"}] selesai (${bt.total_trades || 0} trades, WR ${bt.win_rate_pct || 0}%, Net ${fmtMoney(bt.net_pnl || 0, true)}).`);
+        if (dateFrom) selectedCalMonth = dateFrom.slice(0, 7);
+        await loadPnlRecap();
+      } catch (err) {
+        showToast(`Backtest gagal: ${err.message}`, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "▶ Jalankan Backtest";
+      }
+    }
+
+    async function clearBacktestAction() {
+      if (!confirm("Hapus semua data simulasi backtest dari kalender recap?")) return;
+      try {
+        const res = await apiFetch("/api/backtest/clear", { method: "DELETE" });
+        showToast(`Data backtest dihapus (${res.deleted_trades || 0} trades).`);
+        selectedCalDate = null;
+        await loadPnlRecap();
+      } catch (err) {
+        showToast(`Gagal hapus backtest: ${err.message}`, true);
+      }
+    }
+
+    async function loadPnlRecap() {
+      try {
+        const params = new URLSearchParams();
+        if (selectedCalMonth) params.set("month", selectedCalMonth);
+        params.set("source", recapSourceFilter || "all");
+        const d = await apiFetch(`/api/pnl/recap?${params.toString()}`);
+        latestRecapData = d;
+        if (d.currency) accountCurrency = String(d.currency).toUpperCase();
+        renderRecapAndCalendar(d);
+      } catch (err) {
+        showToast(`Recap PnL error: ${err.message}`, true);
+      }
+    }
+
+    function shiftCalendarMonth(delta) {
+      if (delta === 0) selectedCalMonth = "";
+      else {
+        const base = (latestRecapData && latestRecapData.calendar && latestRecapData.calendar.month)
+          ? latestRecapData.calendar.month : new Date().toISOString().slice(0, 7);
+        const [y, m] = base.split("-").map(Number);
+        const dt = new Date(y, m - 1 + delta, 1);
+        selectedCalMonth = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+      }
+      selectedCalDate = null;
+      loadPnlRecap();
+    }
+
+    function renderRecapAndCalendar(d) {
+      if (d.available_skills) renderBacktestSkillSelector(d.available_skills);
+      const btInfo = document.getElementById("bt-last-run-info");
+      if (btInfo) {
+        const runs = d.backtest_runs || [];
+        const liveC = d.live_trade_count ?? 0, btC = d.backtest_trade_count ?? 0;
+        btInfo.textContent = runs.length
+          ? `MT5: ${liveC} | Backtest: ${btC} · Terakhir (${runs[0].mode}): ${runs[0].total_trades}t, WR ${runs[0].win_rate_pct}%, Net ${fmtMoney(runs[0].net_pnl, true)}`
+          : `MT5: ${liveC} trades | Backtest: 0 trades`;
+      }
+      document.getElementById("recap-daily-date").textContent = `${d.today_date} (UTC+${d.tz_offset_hours})`;
+      const fill = (prefix, s) => {
+        const el = document.getElementById(`recap-${prefix}-pnl`);
+        el.textContent = fmtMoney(s.net_pnl, true);
+        el.className = `kpi-val ${s.net_pnl > 0 ? "pos" : s.net_pnl < 0 ? "neg" : ""}`;
+        document.getElementById(`recap-${prefix}-meta`).textContent =
+          `${s.total_trades} trades (${s.wins}W/${s.losses}L) · WR ${s.win_rate_pct}% · PF ${s.profit_factor}`;
+      };
+      fill("daily", d.daily); fill("weekly", d.weekly); fill("monthly", d.monthly);
+
+      const cal = d.calendar;
+      const mNames = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
+      document.getElementById("cal-month-label").textContent = `${mNames[cal.month_num - 1]} ${cal.year}`;
+      document.getElementById("cal-month-summary").textContent =
+        `${fmtMoney(cal.summary.net_pnl, true)} · ${cal.winning_days}W/${cal.losing_days}L hari · WR ${cal.summary.win_rate_pct}%`;
+
+      let cells = [];
+      for (let i = 0; i < cal.first_weekday; i++) cells.push(`<td class="cal-cell empty-day"></td>`);
+      for (let day = 1; day <= cal.days_in_month; day++) {
+        const key = `${cal.year}-${String(cal.month_num).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+        const info = cal.days[key];
+        const has = info && info.total_trades > 0;
+        const cls = has ? (info.net_pnl > 0 ? "win-day" : info.net_pnl < 0 ? "loss-day" : "") : "";
+        const selCls = selectedCalDate === key ? "selected-day" : "";
+        cells.push(`
+          <td class="cal-cell ${cls} ${selCls}" onclick="selectCalendarDate('${key}')">
+            <div class="cal-day-num"><span>${day}</span><span>${key === d.today_date ? "Hari Ini" : ""}</span></div>
+            <div class="cal-pnl ${has ? (info.net_pnl > 0 ? "pos" : info.net_pnl < 0 ? "neg" : "") : ""}">${escapeHtml(has ? fmtMoney(info.net_pnl, true) : "-")}</div>
+            <div class="cal-meta">${escapeHtml(has ? `${info.total_trades}t · ${info.win_rate_pct}%` : "0 trade")}</div>
+          </td>`);
+      }
+      while (cells.length % 7 !== 0) cells.push(`<td class="cal-cell empty-day"></td>`);
+      let html = "";
+      for (let r = 0; r < cells.length; r += 7) html += `<tr>${cells.slice(r, r + 7).join("")}</tr>`;
+      document.getElementById("cal-grid-body").innerHTML = html;
+
+      if (selectedCalDate && cal.days[selectedCalDate]) renderCalendarDayTrades(selectedCalDate, cal.days[selectedCalDate]);
+      else if (cal.days[d.today_date] && cal.days[d.today_date].total_trades > 0) selectCalendarDate(d.today_date);
+    }
+
+    function selectCalendarDate(dateKey) {
+      selectedCalDate = dateKey;
+      if (latestRecapData && latestRecapData.calendar && latestRecapData.calendar.days[dateKey]) {
+        renderCalendarDayTrades(dateKey, latestRecapData.calendar.days[dateKey]);
+        document.querySelectorAll(".cal-cell").forEach(el => el.classList.remove("selected-day"));
+        const match = Array.from(document.querySelectorAll(".cal-cell")).find(el => el.getAttribute("onclick") === `selectCalendarDate('${dateKey}')`);
+        if (match) match.classList.add("selected-day");
+      }
+    }
+
+    function renderCalendarDayTrades(dateKey, dayData) {
+      document.getElementById("cal-selected-date-title").textContent = `${dateKey} (${dayData.total_trades} trades · ${fmtMoney(dayData.net_pnl, true)})`;
+      const tbody = document.getElementById("cal-day-trades-body");
+      const items = dayData.trades_detail || [];
+      if (!items.length) {
+        tbody.innerHTML = `<tr><td colspan="9" class="empty">Tidak ada transaksi closed pada tanggal ${escapeHtml(dateKey)}.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = items.map(t => {
+        const isBt = String(t.comment || "").startsWith("[BACKTEST");
+        return `
+          <tr>
+            <td class="mono">${escapeHtml(t.time_local)}</td>
+            <td><span class="pill ${isBt ? "blue" : "green"}">${isBt ? "BACKTEST" : "MT5"}</span></td>
+            <td class="mono">#${escapeHtml(t.ticket)}</td>
+            <td class="mono">${escapeHtml(t.symbol)}</td>
+            <td><span class="pill ${t.side === "BUY" ? "green" : "red"}">${escapeHtml(t.side)}</span></td>
+            <td class="mono">${Number(t.volume).toFixed(2)}</td>
+            <td class="mono">${Number(t.price).toFixed(2)}</td>
+            <td class="mono ${Number(t.net_pnl) >= 0 ? "pos" : "neg"}">${fmtMoney(t.net_pnl, true)}</td>
+            <td class="kpi-sub">${escapeHtml(t.comment || "-")}</td>
+          </tr>`;
+      }).join("");
+    }
+
+    /* ================= LIVE MARKET CANVAS ================= */
+    function setChartTf(tf, btn) {
+      activeChartTf = tf;
+      localStorage.setItem("mt5_chart_tf", tf);
+      document.querySelectorAll(".tf-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      loadMarketChart();
+    }
+
+    (function initChartControls() {
+      document.querySelectorAll(".tf-btn").forEach(b => b.classList.toggle("active", b.getAttribute("data-tf") === activeChartTf));
+      const canvas = document.getElementById("market-canvas");
+      canvas.addEventListener("mousemove", e => {
+        const rect = canvas.getBoundingClientRect();
+        chartHover = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        drawMarketChart();
+      });
+      canvas.addEventListener("mouseleave", () => { chartHover = null; drawMarketChart(); });
+      if (window.ResizeObserver) new ResizeObserver(() => drawMarketChart()).observe(canvas.parentElement);
+    })();
+
+    async function loadMarketChart() {
+      try {
+        latestChartData = await apiFetch(`/api/chart?tf=${encodeURIComponent(activeChartTf)}&bars=70`);
+        drawMarketChart();
+      } catch (err) {
+        document.getElementById("chart-hud").textContent = `Chart error: ${err.message}`;
+      }
+    }
+
+    function drawMarketChart() {
+      const canvas = document.getElementById("market-canvas");
+      const hud = document.getElementById("chart-hud");
+      if (!canvas) return;
+      const wrap = canvas.parentElement;
+      const W = wrap.clientWidth, H = wrap.clientHeight;
+      if (W <= 0 || H <= 0) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.floor(W * dpr) || canvas.height !== Math.floor(H * dpr)) {
+        canvas.width = Math.floor(W * dpr); canvas.height = Math.floor(H * dpr);
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+
+      const d = latestChartData;
+      if (!d || !d.connected || !d.candles || !d.candles.length) {
+        hud.textContent = d && d.error ? `MT5 Offline: ${d.error}` : "Menunggu data candle MT5...";
+        return;
+      }
+
+      const candles = d.candles;
+      const padL = 10, padR = 68, padT = 22, padB = 24;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      let minP = Infinity, maxP = -Infinity;
+      candles.forEach(c => { if (c.low < minP) minP = c.low; if (c.high > maxP) maxP = c.high; });
+      if (document.getElementById("lyr-pos").checked && d.open_positions) {
+        d.open_positions.forEach(p => [p.price_open, p.sl, p.tp].forEach(v => {
+          if (v && v > 0) { if (v < minP) minP = v; if (v > maxP) maxP = v; }
+        }));
+      }
+      const range = Math.max(maxP - minP, 0.5);
+      minP -= range * 0.08; maxP += range * 0.08;
+      const yOf = p => padT + ((maxP - p) / (maxP - minP)) * plotH;
+      const pOf = y => maxP - ((y - padT) / plotH) * (maxP - minP);
+      const stepX = plotW / candles.length;
+      const xOf = idx => padL + (idx + 0.5) * stepX;
+      const timeToIdx = new Map(candles.map((c, i) => [Number(c.time), i]));
+
+      ctx.strokeStyle = "#162033"; ctx.lineWidth = 1;
+      ctx.font = "11px ui-monospace, monospace"; ctx.fillStyle = "#8b9bb8";
+      for (let g = 0; g <= 5; g++) {
+        const y = padT + (g / 5) * plotH;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+        ctx.fillText(pOf(y).toFixed(d.digits || 2), W - padR + 6, y + 4);
+      }
+
+      if (document.getElementById("lyr-ob").checked && d.obs) {
+        d.obs.forEach(ob => {
+          const idx = timeToIdx.has(ob.time) ? timeToIdx.get(ob.time) : 0;
+          const x1 = xOf(idx) - stepX * 0.4, y1 = yOf(ob.high), y2 = yOf(ob.low);
+          const isBull = ob.bias === "BULLISH";
+          ctx.fillStyle = isBull ? "rgba(34,197,94,0.14)" : "rgba(239,68,68,0.14)";
+          ctx.strokeStyle = isBull ? "rgba(34,197,94,0.55)" : "rgba(239,68,68,0.55)";
+          ctx.fillRect(x1, y1, (W - padR) - x1, Math.max(2, y2 - y1));
+          ctx.setLineDash([3, 3]); ctx.strokeRect(x1, y1, (W - padR) - x1, Math.max(2, y2 - y1)); ctx.setLineDash([]);
+          ctx.fillStyle = isBull ? "#86efac" : "#fca5a5";
+          ctx.fillText(isBull ? "Bull OB" : "Bear OB", x1 + 4, Math.max(padT + 10, y1 + 11));
+        });
+      }
+
+      if (document.getElementById("lyr-fvg").checked && d.fvgs) {
+        d.fvgs.forEach(f => {
+          const idx = timeToIdx.has(f.time) ? timeToIdx.get(f.time) : 0;
+          const x1 = xOf(idx) - stepX * 0.3, y1 = yOf(f.high), y2 = yOf(f.low);
+          const isBull = f.bias === "BULLISH";
+          ctx.fillStyle = isBull ? "rgba(56,189,248,0.16)" : "rgba(245,158,11,0.16)";
+          ctx.strokeStyle = isBull ? "rgba(56,189,248,0.65)" : "rgba(245,158,11,0.65)";
+          ctx.fillRect(x1, y1, (W - padR) - x1, Math.max(2, y2 - y1));
+          ctx.strokeRect(x1, y1, (W - padR) - x1, Math.max(2, y2 - y1));
+          ctx.fillStyle = isBull ? "#7dd3fc" : "#fcd34d";
+          ctx.fillText(isBull ? "Bull FVG" : "Bear FVG", x1 + 4, Math.min(H - padB - 4, y2 - 3));
+        });
+      }
+
+      if (document.getElementById("lyr-snr").checked && d.snr) {
+        const drawLevel = (px, color, label) => {
+          const y = yOf(px); if (y < padT || y > H - padB) return;
+          ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash([6, 4]);
+          ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke(); ctx.setLineDash([]);
+          ctx.fillStyle = color; ctx.fillText(`${label} ${px.toFixed(2)}`, padL + 6, y - 3);
+        };
+        (d.snr.supports || []).forEach(px => drawLevel(px, "rgba(34,197,94,0.7)", "SUP"));
+        (d.snr.resistances || []).forEach(px => drawLevel(px, "rgba(239,68,68,0.7)", "RES"));
+      }
+
+      if (document.getElementById("lyr-ema").checked) {
+        const drawEma = (arr, color) => {
+          if (!arr || !arr.length) return;
+          ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.beginPath();
+          arr.forEach((v, i) => { const x = xOf(i), y = yOf(v); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+          ctx.stroke();
+        };
+        drawEma(d.ema_fast, "#38bdf8"); drawEma(d.ema_slow, "#f59e0b");
+      }
+
+      const bodyW = Math.max(3, Math.min(11, stepX * 0.66));
+      candles.forEach((c, i) => {
+        const x = xOf(i), bull = c.close >= c.open, col = bull ? "#22c55e" : "#ef4444";
+        ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1.1;
+        ctx.beginPath(); ctx.moveTo(x, yOf(c.high)); ctx.lineTo(x, yOf(c.low)); ctx.stroke();
+        const yO = yOf(c.open), yC = yOf(c.close);
+        ctx.fillRect(x - bodyW / 2, Math.min(yO, yC), bodyW, Math.max(1.5, Math.abs(yC - yO)));
+      });
+
+      ctx.fillStyle = "#8b9bb8";
+      const labelStep = Math.max(1, Math.floor(candles.length / 7));
+      candles.forEach((c, i) => {
+        if (i % labelStep === 0) ctx.fillText(new Date(c.time * 1000).toISOString().slice(11, 16), xOf(i) - 14, H - 7);
+      });
+
+      if (document.getElementById("lyr-pa").checked && d.price_action) {
+        d.price_action.forEach(m => {
+          if (!timeToIdx.has(m.time)) return;
+          const x = xOf(timeToIdx.get(m.time)), isBuy = m.side === "BUY";
+          const y = isBuy ? yOf(m.price) + 13 : yOf(m.price) - 5;
+          ctx.fillStyle = isBuy ? "#4ade80" : "#fb7185";
+          ctx.fillText(m.label, x - 14, Math.min(H - padB - 2, Math.max(padT + 10, y)));
+        });
+      }
+
+      if (d.tick) {
+        const yb = yOf(d.tick.bid);
+        ctx.strokeStyle = "rgba(232,238,247,0.55)"; ctx.setLineDash([2, 2]);
+        ctx.beginPath(); ctx.moveTo(padL, yb); ctx.lineTo(W - padR, yb); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = "#e8eef7"; ctx.fillRect(W - padR + 2, yb - 8, padR - 4, 15);
+        ctx.fillStyle = "#080c14"; ctx.fillText(Number(d.tick.bid).toFixed(d.digits || 2), W - padR + 5, yb + 3);
+      }
+
+      if (document.getElementById("lyr-pos").checked && d.open_positions) {
+        d.open_positions.forEach(p => {
+          const drawLine = (px, col, tag) => {
+            if (!px || px <= 0) return;
+            const y = yOf(px); if (y < padT || y > H - padB) return;
+            ctx.strokeStyle = col; ctx.lineWidth = 1.3;
+            ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+            ctx.fillStyle = col; ctx.fillText(`${tag} ${Number(px).toFixed(2)}`, W - padR - 86, y - 3);
+          };
+          drawLine(p.price_open, "#38bdf8", `${p.type}#${p.ticket}`);
+          drawLine(p.sl, "#ef4444", "SL");
+          drawLine(p.tp, "#22c55e", "TP");
+        });
+      }
+
+      const st = d.structure || {};
+      const stBadge = document.getElementById("chart-struct-badge");
+      stBadge.textContent = `${d.timeframe}: ${st.bias || "NEUTRAL"} (${st.last_event || "NONE"})`;
+      stBadge.className = `pill ${st.bias === "BULLISH" ? "green" : st.bias === "BEARISH" ? "red" : "blue"}`;
+
+      let hudCandle = candles[candles.length - 1], cursorPxText = "";
+      if (chartHover && chartHover.x >= padL && chartHover.x <= W - padR && chartHover.y >= padT && chartHover.y <= H - padB) {
+        const idx = Math.max(0, Math.min(candles.length - 1, Math.floor((chartHover.x - padL) / stepX)));
+        hudCandle = candles[idx];
+        ctx.strokeStyle = "rgba(148,163,184,0.4)"; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(chartHover.x, padT); ctx.lineTo(chartHover.x, H - padB); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(padL, chartHover.y); ctx.lineTo(W - padR, chartHover.y); ctx.stroke(); ctx.setLineDash([]);
+        cursorPxText = ` · Cursor ${pOf(chartHover.y).toFixed(2)}`;
+      }
+      const tm = new Date(hudCandle.time * 1000).toISOString().slice(11, 16);
+      hud.textContent = `${d.symbol} ${d.timeframe} ${tm} UTC | O ${hudCandle.open} H ${hudCandle.high} L ${hudCandle.low} C ${hudCandle.close}${cursorPxText}`;
+    }
+
+    initBacktestControls();
+    loadOverview();
+    loadMarketChart();
+    loadAgentMessages(selectedAgentId);
+    setInterval(loadOverview, 5000);
+    setInterval(() => {
+      if (document.getElementById("tab-dashboard").classList.contains("active")) {
+        if (document.getElementById("sub-dash-live").classList.contains("active")) loadMarketChart();
+        if (document.getElementById("sub-dash-recap").classList.contains("active")) loadPnlRecap();
+      }
+    }, 4500);
+  </script>
+</body>
+</html>
