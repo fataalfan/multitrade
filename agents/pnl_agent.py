@@ -25,6 +25,7 @@ class PnLAuditorAgent:
         today_local = (now_utc + timedelta(hours=tz_offset)).strftime("%Y-%m-%d")
 
         acc = self.mt5.get_account_info()
+        acc_login = int(acc["login"]) if acc.get("login") is not None else None
         currency = str(acc.get("currency") or "USD")
         open_positions = self.mt5.get_open_positions(magic_only=False)
         closed_trades = self.mt5.get_closed_trades(
@@ -43,7 +44,9 @@ class PnLAuditorAgent:
         daily_total = round(daily_realized + floating_pnl, 2)
 
         equity = float(acc["equity"])
-        start_equity = self.storage.get_or_set_daily_start_equity(today_local, equity)
+        start_equity = self.storage.get_or_set_daily_start_equity(
+            today_local, equity, account_login=acc_login
+        )
         if start_equity > 0 and daily_total < 0:
             daily_dd_pct = round(abs(daily_total) / start_equity * 100.0, 2)
         else:
@@ -53,6 +56,7 @@ class PnLAuditorAgent:
 
         snapshot = PnLSnapshot(
             timestamp_utc=now_utc.isoformat(),
+            account_login=acc_login,
             currency=currency,
             balance=round(float(acc["balance"]), 2),
             equity=round(equity, 2),

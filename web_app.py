@@ -113,12 +113,14 @@ class AccountSaveRequest(BaseModel):
     server: str = Field(min_length=1, max_length=120)
     symbol: str = Field(default="XAUUSD", min_length=2, max_length=32)
     demo_only: bool = True
+    auto_detect_mode: bool = False
     activate: bool = False
     verify_connection: bool = True
 
 
 class AccountActivateRequest(BaseModel):
     verify_connection: bool = True
+    auto_detect_mode: bool = False
 
 
 _SESSION_COOKIE_NAME = "mt5_session"
@@ -215,8 +217,9 @@ def _read_mt5_live(
         )
         daily_total = round(daily_realized + floating_pnl, 2)
         equity = float(acc["equity"])
+        acc_login = int(acc["login"]) if acc.get("login") is not None else None
         start_equity = (
-            storage.get_or_set_daily_start_equity(today_local, equity)
+            storage.get_or_set_daily_start_equity(today_local, equity, account_login=acc_login)
             if storage is not None
             else equity
         )
@@ -228,6 +231,7 @@ def _read_mt5_live(
         stats = compute_trade_stats(closed_30d)
         live_pnl = {
             "timestamp_utc": now_utc.isoformat(),
+            "account_login": acc_login,
             "currency": str(acc.get("currency") or "USD"),
             "balance": round(float(acc["balance"]), 2),
             "equity": round(equity, 2),
@@ -466,22 +470,87 @@ def create_app(
         elif mt5_live["account"] and mt5_live["account"].get("algo_trading_enabled") is False:
             blockers.append("Tombol 'Algo Trading' di terminal MT5 belum aktif (klik sampai hijau)!")
 
-        effective_pnl = mt5_live.get("live_pnl") or (
-            latest_pnl.model_dump() if latest_pnl else None
-        )
-        currency = (
-            (mt5_live["account"] or {}).get("currency")
-            if mt5_live.get("account")
-            else (effective_pnl or {}).get("currency", "USD")
-        ) or "USD"
         accounts = storage.list_mt5_accounts()
         active_account = next((a for a in accounts if a.get("is_active")), None)
+
+        live_acc = mt5_live.get("account") or {}
+        if mt5_live.get("connected") and live_acc and active_account is not None:
+            is_demo_live = bool(live_acc.get("is_demo", rcfg.demo_only))
+            acct_type_live = str(
+                live_acc.get("account_type") or ("DEMO" if is_demo_live else "REAL")
+            ).upper()
+            curr_live = str(live_acc.get("currency") or "").upper()
+            is_cent_live = bool(
+                live_acc.get("is_cent")
+                or MT5Bridge.detect_cent_account(
+                    curr_live,
+                    str(live_acc.get("server") or active_account.get("server") or ""),
+                    str(live_acc.get("symbol") or rcfg.mt5_symbol),
+                )
+            )
+            storage.sync_mt5_account_metadata(
+                active_account["account_id"],
+                is_demo=is_demo_live,
+                account_type=acct_type_live,
+                currency=curr_live,
+                is_cent=is_cent_live,
+                symbol=str(live_acc.get("symbol") or "") or None,
+                update_demo_only=False,
+            )
+            accounts = storage.list_mt5_accounts()
+            active_account = next((a for a in accounts if a.get("is_active")), None)
+
+        pnl_matches_active = (
+            latest_pnl is not None
+            and (
+                active_account is None
+                or (
+                    latest_pnl.account_login is not None
+                    and int(latest_pnl.account_login) == int(active_account["login"])
+                )
+                or (latest_pnl.account_login is None and len(accounts) <= 1)
+            )
+        )
+        effective_pnl = mt5_live.get("live_pnl") or (
+            latest_pnl.model_dump() if pnl_matches_active and latest_pnl is not None else None
+        )
+        currency = (
+            str(live_acc.get("currency") or "").upper()
+            or str((active_account or {}).get("currency") or "").upper()
+            or str((effective_pnl or {}).get("currency") or "").upper()
+            or "USD"
+        )
+        is_cent = bool(
+            live_acc.get("is_cent")
+            if mt5_live.get("connected") and live_acc
+            else (
+                (active_account or {}).get("is_cent")
+                or MT5Bridge.detect_cent_account(
+                    currency,
+                    str((active_account or {}).get("server") or rcfg.mt5_server),
+                    str((active_account or {}).get("symbol") or rcfg.mt5_symbol),
+                )
+            )
+        )
+        account_type = (
+            str(live_acc.get("account_type") or "").upper()
+            if mt5_live.get("connected") and live_acc
+            else str((active_account or {}).get("account_type") or ("DEMO" if rcfg.demo_only else "REAL")).upper()
+        )
+        resolved_symbol = (
+            str(live_acc.get("symbol") or "")
+            if mt5_live.get("connected") and live_acc
+            else rcfg.mt5_symbol
+        ) or rcfg.mt5_symbol
 
         return {
             "config": {
                 "version": rcfg.app_version,
-                "symbol": rcfg.mt5_symbol,
+                "symbol": resolved_symbol,
                 "currency": currency,
+                "is_cent": is_cent,
+                "account_type": account_type,
+                "account_login": int(live_acc["login"]) if live_acc.get("login") is not None else (int(active_account["login"]) if active_account else rcfg.mt5_login),
                 "tz_offset_hours": rcfg.account_tz_offset_hours,
                 "timeframes": ["H1", "M5", "M1"],
                 "trading_mode": trading_mode,
@@ -550,6 +619,12 @@ def create_app(
             raise HTTPException(status_code=400, detail="Password MT5 wajib diisi untuk akun baru.")
 
         verified_info: Optional[dict[str, Any]] = None
+        detected_demo = body.demo_only
+        detected_type: Optional[str] = "DEMO" if body.demo_only else "REAL"
+        detected_currency: Optional[str] = None
+        detected_cent: Optional[bool] = None
+        detected_symbol = body.symbol.strip() or "XAUUSD"
+
         if body.activate and body.verify_connection:
             candidate_cfg = apply_account_profile(
                 cfg,
@@ -557,8 +632,8 @@ def create_app(
                     "login": body.login,
                     "password": effective_pw,
                     "server": body.server.strip(),
-                    "symbol": body.symbol.strip().upper(),
-                    "demo_only": body.demo_only,
+                    "symbol": detected_symbol,
+                    "demo_only": False if body.auto_detect_mode else body.demo_only,
                 },
             )
             try:
@@ -571,14 +646,35 @@ def create_app(
                     detail=f"Gagal login ke MT5 #{body.login} ({body.server}): {exc}",
                 ) from exc
 
+            if verified_info:
+                if body.auto_detect_mode:
+                    detected_demo = bool(verified_info.get("is_demo", body.demo_only))
+                detected_type = str(
+                    verified_info.get("account_type") or ("DEMO" if detected_demo else "REAL")
+                ).upper()
+                detected_currency = str(verified_info.get("currency") or "").upper() or None
+                detected_cent = bool(
+                    verified_info.get("is_cent")
+                    or MT5Bridge.detect_cent_account(
+                        detected_currency or "",
+                        body.server.strip(),
+                        str(verified_info.get("symbol") or detected_symbol),
+                    )
+                )
+                if verified_info.get("symbol"):
+                    detected_symbol = str(verified_info["symbol"])
+
         try:
             saved = storage.upsert_mt5_account(
                 label=body.label,
                 login=body.login,
                 password=body.password,
                 server=body.server,
-                symbol=body.symbol,
-                demo_only=body.demo_only,
+                symbol=detected_symbol,
+                demo_only=detected_demo,
+                account_type=detected_type,
+                currency=detected_currency,
+                is_cent=detected_cent,
                 account_id=body.account_id,
                 activate=body.activate,
             )
@@ -596,9 +692,13 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Akun '{account_id}' tidak ditemukan.")
 
         verify = True if body is None else body.verify_connection
+        auto_detect = False if body is None else body.auto_detect_mode
         verified_info: Optional[dict[str, Any]] = None
         if verify:
-            candidate_cfg = apply_account_profile(cfg, profile)
+            probe_profile = dict(profile)
+            if auto_detect:
+                probe_profile["demo_only"] = False
+            candidate_cfg = apply_account_profile(cfg, probe_profile)
             try:
                 verified_info = _verify_mt5_profile(candidate_cfg)
             except PermissionError as exc:
@@ -608,6 +708,30 @@ def create_app(
                     status_code=400,
                     detail=f"Gagal login ke MT5 #{profile['login']} ({profile['server']}): {exc}",
                 ) from exc
+
+        if verified_info:
+            is_demo_live = bool(verified_info.get("is_demo", profile.get("demo_only", True)))
+            acct_type_live = str(
+                verified_info.get("account_type") or ("DEMO" if is_demo_live else "REAL")
+            ).upper()
+            curr_live = str(verified_info.get("currency") or "").upper()
+            is_cent_live = bool(
+                verified_info.get("is_cent")
+                or MT5Bridge.detect_cent_account(
+                    curr_live,
+                    str(profile.get("server") or ""),
+                    str(verified_info.get("symbol") or profile.get("symbol") or ""),
+                )
+            )
+            storage.sync_mt5_account_metadata(
+                account_id,
+                is_demo=is_demo_live,
+                account_type=acct_type_live,
+                currency=curr_live,
+                is_cent=is_cent_live,
+                symbol=str(verified_info.get("symbol") or "") or None,
+                update_demo_only=auto_detect,
+            )
 
         activated = storage.activate_mt5_account(account_id)
         return {"ok": True, "account": activated, "account_info": verified_info}
@@ -761,7 +885,20 @@ def create_app(
             }
         except Exception as exc:
             latest = storage.get_latest_pnl()
-            live_fallback = latest.recent_trades if latest else []
+            active_acc = storage.get_active_mt5_account()
+            all_accs = storage.list_mt5_accounts()
+            matches_active = (
+                latest is not None
+                and (
+                    active_acc is None
+                    or (
+                        latest.account_login is not None
+                        and int(latest.account_login) == int(active_acc["login"])
+                    )
+                    or (latest.account_login is None and len(all_accs) <= 1)
+                )
+            )
+            live_fallback = latest.recent_trades if matches_active and latest else []
             combined = _pick_trades(live_fallback)
             recap = build_period_recaps_and_calendar(
                 combined,
@@ -769,9 +906,9 @@ def create_app(
                 month_str=month,
             )
             fallback_curr = (
-                latest.currency
-                if latest
-                else (str(bt_runs[0]["currency"]) if bt_runs else "USD")
+                (str(active_acc.get("currency") or "").upper() if active_acc else "")
+                or (latest.currency if matches_active and latest else "")
+                or (str(bt_runs[0]["currency"]) if bt_runs else "USD")
             )
             return {
                 "connected": False,

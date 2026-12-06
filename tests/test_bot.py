@@ -645,6 +645,183 @@ class TestWebDashboard(unittest.TestCase):
             self.assertEqual(client.get("/api/accounts").json()["active_account_id"], default_id)
             self.assertEqual(client.delete(f"/api/accounts/{acc2_id}").status_code, 200)
 
+    def test_auto_detect_real_cent_account_and_no_stale_idr_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            web_dir = Path(__file__).resolve().parent.parent / "web"
+            settings = Settings(
+                base_dir=root,
+                data_dir=root / "data",
+                db_path=root / "data" / "dash.db",
+                skills_dir=root / "skills",
+                active_skill_path=root / "skills" / "xauusd_h1_m5_m1_active.md",
+                proposals_dir=root / "skills" / "proposals",
+                backups_dir=root / "skills" / "backups",
+                web_dir=web_dir,
+                mt5_login=235403088,
+                mt5_password="demo-password",
+                mt5_server="HFMarketsGlobal-Demo4",
+                mt5_symbol="XAUUSD",
+                demo_only=True,
+            )
+            settings.ensure_dirs()
+            settings.active_skill_path.write_text("# Active Skill\n", encoding="utf-8")
+
+            # Seed an old PnL snapshot from the Demo IDR account
+            storage = BotStorage(settings.db_path)
+            storage.save_pnl_snapshot(
+                PnLSnapshot(
+                    timestamp_utc="2026-12-06T12:00:00+00:00",
+                    account_login=235403088,
+                    currency="IDR",
+                    balance=393012195.88,
+                    equity=393012195.88,
+                    margin_free=393012195.88,
+                    floating_pnl=0.0,
+                    daily_realized_pnl=0.0,
+                    daily_total_pnl=0.0,
+                    daily_drawdown_pct=0.0,
+                    open_positions_count=0,
+                    total_closed_trades=58,
+                    win_rate_pct=46.5,
+                    profit_factor=0.03,
+                    avg_win_usd=10000.0,
+                    avg_loss_usd=-12000.0,
+                )
+            )
+
+            force_offline = {"value": False}
+
+            class _CentRealBridge:
+                def __init__(self, cfg: Settings) -> None:
+                    self.cfg = cfg
+
+                def connect(self) -> None:
+                    if force_offline["value"]:
+                        raise RuntimeError("Simulated offline")
+                    if self.cfg.mt5_login == 186228889 and self.cfg.demo_only:
+                        raise PermissionError("DEMO_ONLY=true aktif untuk akun Real")
+
+                def shutdown(self) -> None:
+                    pass
+
+                def get_account_info(self) -> dict:
+                    if self.cfg.mt5_login == 186228889:
+                        return {
+                            "login": 186228889,
+                            "server": "HFMarketsGlobal-Live12",
+                            "currency": "USC",
+                            "raw_currency": "USC",
+                            "is_cent": True,
+                            "leverage": 1000,
+                            "balance": 15000.0,
+                            "equity": 15250.0,
+                            "margin": 0.0,
+                            "margin_free": 15250.0,
+                            "profit": 250.0,
+                            "trade_mode": 2,
+                            "is_demo": False,
+                            "account_type": "REAL",
+                            "symbol": "XAUUSDc",
+                            "algo_trading_enabled": True,
+                        }
+                    return {
+                        "login": 235403088,
+                        "server": "HFMarketsGlobal-Demo4",
+                        "currency": "IDR",
+                        "raw_currency": "IDR",
+                        "is_cent": False,
+                        "leverage": 500,
+                        "balance": 393012195.88,
+                        "equity": 393012195.88,
+                        "margin": 0.0,
+                        "margin_free": 393012195.88,
+                        "profit": 0.0,
+                        "trade_mode": 0,
+                        "is_demo": True,
+                        "account_type": "DEMO",
+                        "symbol": "XAUUSD",
+                        "algo_trading_enabled": True,
+                    }
+
+                def get_open_positions(self, magic_only: bool = False) -> list:
+                    return []
+
+                def get_closed_trades(self, **kwargs) -> list:
+                    return []
+
+                def get_market_snapshot(self, bars: int = 30):
+                    cs = CandleSummary(
+                        timeframe="M1",
+                        last_close=3795.1,
+                        last_open=3794.5,
+                        last_high=3795.5,
+                        last_low=3793.6,
+                        ema_fast=3794.0,
+                        ema_slow=3792.0,
+                        rsi_14=55.0,
+                        atr_14=1.5,
+                        swing_high=3796.0,
+                        swing_low=3790.0,
+                        trend_label="BULLISH",
+                    )
+                    return MarketSnapshot(
+                        symbol="XAUUSDc" if self.cfg.mt5_login == 186228889 else "XAUUSD",
+                        timestamp_utc="2026-12-06T13:00:00+00:00",
+                        bid=3795.1,
+                        ask=3795.5,
+                        spread_points=40,
+                        point=0.01,
+                        digits=2,
+                        h1=cs,
+                        m5=cs,
+                        m1=cs,
+                    )
+
+            client = TestClient(create_app(settings, bridge_factory=_CentRealBridge))
+
+            # Save & activate Real Cent account with auto_detect_mode=True (even if demo_only started True)
+            save_real = client.post(
+                "/api/accounts",
+                json={
+                    "label": "Real Cent",
+                    "login": 186228889,
+                    "password": "real-password",
+                    "server": "HFMarketsGlobal-Live12",
+                    "symbol": "XAUUSD",
+                    "demo_only": True,
+                    "auto_detect_mode": True,
+                    "activate": True,
+                    "verify_connection": True,
+                },
+            )
+            self.assertEqual(save_real.status_code, 200, save_real.text)
+            acc_saved = save_real.json()["account"]
+            self.assertFalse(acc_saved["demo_only"])
+            self.assertEqual(acc_saved["account_type"], "REAL")
+            self.assertEqual(acc_saved["currency"], "USC")
+            self.assertTrue(acc_saved["is_cent"])
+            self.assertEqual(acc_saved["symbol"], "XAUUSDc")
+
+            # Overview reflects REAL + USC CENT + 15000.0 balance (never old IDR 393M!)
+            ov = client.get("/api/overview").json()
+            self.assertTrue(ov["mt5_live"]["connected"])
+            self.assertEqual(ov["config"]["account_type"], "REAL")
+            self.assertEqual(ov["config"]["currency"], "USC")
+            self.assertTrue(ov["config"]["is_cent"])
+            self.assertEqual(ov["config"]["symbol"], "XAUUSDc")
+            self.assertAlmostEqual(ov["pnl"]["balance"], 15000.0)
+            self.assertEqual(ov["pnl"]["total_closed_trades"], 0)
+
+            # Even if MT5 temporarily drops offline, never leak old IDR account's 393M / 58 trades
+            force_offline["value"] = True
+            ov_off = client.get("/api/overview").json()
+            self.assertFalse(ov_off["mt5_live"]["connected"])
+            self.assertEqual(ov_off["config"]["account_type"], "REAL")
+            self.assertEqual(ov_off["config"]["currency"], "USC")
+            self.assertTrue(ov_off["config"]["is_cent"])
+            self.assertIsNone(ov_off["pnl"])
+
     def test_skill_editor_and_position_controls(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

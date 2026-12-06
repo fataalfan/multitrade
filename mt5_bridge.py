@@ -86,6 +86,7 @@ def _rpyc_symbol_info(sym):
         "volume_step": float(s.volume_step),
         "filling_mode": int(s.filling_mode),
         "trade_stops_level": int(getattr(s, "trade_stops_level", 0) or 0),
+        "trade_mode": int(getattr(s, "trade_mode", 4) if getattr(s, "trade_mode", None) is not None else 4),
     })
 
 def _rpyc_symbol_select(sym, enable):
@@ -453,7 +454,7 @@ class MT5Bridge:
     def _resolve_symbol(self, preferred: str) -> str:
         cli = self.client
         info = cli.symbol_info(preferred)
-        if info is not None:
+        if info is not None and int(getattr(info, "trade_mode", 4) or 0) != 0:
             if not info.visible:
                 cli.symbol_select(preferred, True)
             return preferred
@@ -463,11 +464,38 @@ class MT5Bridge:
             for s in (cli.symbols_get() or [])
             if preferred.upper() in s.name.upper() or "GOLD" in s.name.upper()
         ]
+        tradeable: list[str] = []
+        for name in sorted(candidates, key=len):
+            s_info = cli.symbol_info(name)
+            if s_info is not None and int(getattr(s_info, "trade_mode", 4) or 0) != 0:
+                tradeable.append(name)
+
+        if tradeable:
+            chosen = tradeable[0]
+            cli.symbol_select(chosen, True)
+            return chosen
+        if info is not None:
+            if not info.visible:
+                cli.symbol_select(preferred, True)
+            return preferred
         if not candidates:
             raise RuntimeError(f"Symbol '{preferred}' tidak ditemukan di Market Watch broker.")
         chosen = sorted(candidates, key=len)[0]
         cli.symbol_select(chosen, True)
         return chosen
+
+    @staticmethod
+    def detect_cent_account(currency: str, server: str = "", symbol: str = "") -> bool:
+        cur = (currency or "").strip().upper()
+        srv = (server or "").strip().upper()
+        sym = (symbol or "").strip()
+        if cur in {"USC", "USCENT", "USCS", "CENT", "CEN", "EURC", "EUCENT", "GBPC", "GBCENT"}:
+            return True
+        if "CENT" in cur or "CENT" in srv:
+            return True
+        if sym.lower().endswith(("usdc", "usd.c", "goldc", "gold.c")):
+            return True
+        return False
 
     @property
     def symbol(self) -> str:
@@ -481,18 +509,33 @@ class MT5Bridge:
         if acc is None:
             raise RuntimeError("Gagal membaca account_info dari MT5.")
         term = cli.terminal_info()
+        trade_mode = int(acc.trade_mode)
+        is_demo = trade_mode == cli.ACCOUNT_TRADE_MODE_DEMO
+        account_type = "DEMO" if is_demo else ("CONTEST" if trade_mode == 1 else "REAL")
+        raw_currency = str(acc.currency or "USD").strip().upper()
+        sym_name = self._resolved_symbol or self.settings.mt5_symbol
+        is_cent = self.detect_cent_account(raw_currency, str(acc.server or ""), sym_name)
+        display_currency = (
+            "USC"
+            if (is_cent and raw_currency in {"USD", "USC", "USCENT", "USCS", "CENT", "CEN"})
+            else raw_currency
+        )
         return {
             "login": acc.login,
             "server": acc.server,
-            "currency": acc.currency,
+            "currency": display_currency,
+            "raw_currency": raw_currency,
+            "is_cent": is_cent,
             "leverage": acc.leverage,
             "balance": float(acc.balance),
             "equity": float(acc.equity),
             "margin": float(acc.margin),
             "margin_free": float(acc.margin_free),
             "profit": float(acc.profit),
-            "trade_mode": int(acc.trade_mode),
-            "is_demo": acc.trade_mode == cli.ACCOUNT_TRADE_MODE_DEMO,
+            "trade_mode": trade_mode,
+            "is_demo": is_demo,
+            "account_type": account_type,
+            "symbol": sym_name,
             "algo_trading_enabled": bool(term.trade_allowed) if term is not None else True,
         }
 

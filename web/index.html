@@ -921,11 +921,13 @@
               <label for="acc-symbol">Symbol Default</label>
               <input type="text" id="acc-symbol" value="XAUUSD" />
             </div>
-            <div style="display:flex;align-items:flex-end;padding-bottom:6px;">
-              <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--text);">
-                <input type="checkbox" id="acc-demo-only" checked />
-                <span>Demo Only (blokir Real)</span>
-              </label>
+            <div>
+              <label for="acc-mode">Tipe Akun</label>
+              <select id="acc-mode" style="width:100%;padding:7px 9px;">
+                <option value="AUTO" selected>Auto-Deteksi dari MT5 (Demo / Real)</option>
+                <option value="DEMO">Demo Only (blokir Real)</option>
+                <option value="REAL">Real / Live Account</option>
+              </select>
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
@@ -955,7 +957,9 @@
     let activeChartTf = localStorage.getItem("mt5_chart_tf") || "M1";
     let latestChartData = null;
     let chartHover = null;
-    let accountCurrency = "IDR";
+    let accountCurrency = "USD";
+    let accountIsCent = false;
+    let accountType = "DEMO";
     let selectedCalMonth = "";
     let latestRecapData = null;
     let selectedCalDate = null;
@@ -1090,16 +1094,19 @@
         infoEl.textContent = "Klik ⚙ Kelola untuk menambah akun MT5.";
       } else {
         sel.innerHTML = accounts.map(a => {
-          const modeTag = a.demo_only ? "DEMO" : "LIVE";
+          const modeTag = String(a.account_type || (a.demo_only ? "DEMO" : "REAL")).toUpperCase();
+          const currTag = a.currency ? ` · ${a.currency}` : "";
           const activeTag = a.is_active ? " ★" : "";
-          return `<option value="${escapeHtml(a.account_id)}">${escapeHtml(a.label)} (#${a.login} · ${modeTag})${activeTag}</option>`;
+          return `<option value="${escapeHtml(a.account_id)}">${escapeHtml(a.label)} (#${a.login} · ${modeTag}${currTag})${activeTag}</option>`;
         }).join("");
         const hasPrev = accounts.some(a => a.account_id === prevChoice);
         if (hasPrev && document.activeElement === sel) sel.value = prevChoice;
         else if (activeId) sel.value = activeId;
 
         const cur = accounts.find(a => a.is_active) || accounts[0];
-        infoEl.textContent = `Aktif: #${cur.login} · ${cur.server} (${cur.demo_only ? "DEMO" : "LIVE"})`;
+        const curType = String(cur.account_type || (cur.demo_only ? "DEMO" : "REAL")).toUpperCase();
+        const curCurr = cur.currency ? ` · ${cur.currency}` : "";
+        infoEl.textContent = `Aktif: #${cur.login} · ${cur.server} (${curType}${curCurr})`;
       }
 
       const listEl = document.getElementById("saved-accounts-list");
@@ -1109,9 +1116,13 @@
         return;
       }
       listEl.innerHTML = accounts.map(a => {
-        const modePill = a.demo_only
+        const aType = String(a.account_type || (a.demo_only ? "DEMO" : "REAL")).toUpperCase();
+        const modePill = aType === "DEMO"
           ? `<span class="pill blue">DEMO</span>`
-          : `<span class="pill red">LIVE</span>`;
+          : `<span class="pill red">${escapeHtml(aType)}</span>`;
+        const currPill = a.currency
+          ? ` <span class="pill ${a.is_cent ? "amber" : "blue"}">${escapeHtml(a.currency)}${a.is_cent ? " CENT" : ""}</span>`
+          : "";
         const activePill = a.is_active
           ? `<span class="pill green">AKTIF</span>`
           : `<button class="primary" onclick="activateSavedAccount('${escapeHtml(a.account_id)}')">Aktifkan</button>`;
@@ -1121,7 +1132,7 @@
         return `
           <div class="acc-item ${a.is_active ? "active" : ""}">
             <div>
-              <div><strong>${escapeHtml(a.label)}</strong> ${modePill}</div>
+              <div><strong>${escapeHtml(a.label)}</strong> ${modePill}${currPill}</div>
               <div class="kpi-sub mono">#${a.login} · ${escapeHtml(a.server)} · ${escapeHtml(a.symbol || "XAUUSD")}</div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -1152,7 +1163,7 @@
       document.getElementById("acc-password").placeholder = "Password trader MT5";
       document.getElementById("acc-server").value = "";
       document.getElementById("acc-symbol").value = "XAUUSD";
-      document.getElementById("acc-demo-only").checked = true;
+      document.getElementById("acc-mode").value = "AUTO";
     }
 
     function editSavedAccount(accountId) {
@@ -1166,7 +1177,7 @@
       document.getElementById("acc-password").placeholder = "(Biarkan kosong jika password tidak berubah)";
       document.getElementById("acc-server").value = a.server;
       document.getElementById("acc-symbol").value = a.symbol || "XAUUSD";
-      document.getElementById("acc-demo-only").checked = !!a.demo_only;
+      document.getElementById("acc-mode").value = "AUTO";
     }
 
     async function quickSwitchAccount() {
@@ -1178,21 +1189,25 @@
 
     async function activateSavedAccount(accountId) {
       const acc = latestAccounts.find(x => x.account_id === accountId);
-      if (acc && !acc.demo_only && !confirm(`Pindah ke akun LIVE/REAL #${acc.login} (${acc.server})? Trading akan dieksekusi di akun REAL!`)) {
+      const isLiveHint = acc && (!acc.demo_only || /live|real/i.test(String(acc.server || "")) || String(acc.account_type || "").toUpperCase() === "REAL");
+      if (isLiveHint && !confirm(`Pindah ke akun REAL/LIVE #${acc.login} (${acc.server})?`)) {
         return;
       }
       try {
-        showToast("Menghubungkan MT5 ke akun pilihan...");
+        showToast("Menghubungkan MT5 & mendeteksi tipe/mata uang akun...");
         const res = await apiFetch(`/api/accounts/${encodeURIComponent(accountId)}/activate`, {
           method: "POST",
-          body: JSON.stringify({ verify_connection: true }),
+          body: JSON.stringify({ verify_connection: true, auto_detect_mode: true }),
         });
-        const bal = res.account_info && res.account_info.balance !== undefined
-          ? ` (Balance: ${res.account_info.balance} ${res.account_info.currency || ""})`
+        const info = res.account_info || {};
+        const bal = info.balance !== undefined
+          ? ` (${info.account_type || ""} · ${info.balance} ${info.currency || ""})`
           : "";
         showToast(`Berhasil switch ke akun #${res.account.login}${bal}`);
+        closeAccountModal();
         await loadOverview();
         loadMarketChart();
+        loadPnlRecap();
       } catch (err) {
         showToast(err.message, true);
       }
@@ -1205,17 +1220,19 @@
       const password = document.getElementById("acc-password").value;
       const server = document.getElementById("acc-server").value.trim();
       const symbol = document.getElementById("acc-symbol").value.trim() || "XAUUSD";
-      const demoOnly = document.getElementById("acc-demo-only").checked;
+      const modeVal = document.getElementById("acc-mode").value || "AUTO";
+      const autoDetect = modeVal === "AUTO";
+      const demoOnly = modeVal === "DEMO" || (autoDetect && /demo/i.test(server));
 
       if (!label || !login || !server) {
         showToast("Label, Nomor Login MT5, dan Server wajib diisi.", true);
         return;
       }
-      if (!demoOnly && activateNow && !confirm(`Aktifkan akun LIVE/REAL #${login} (${server})?`)) {
+      if ((modeVal === "REAL" || (autoDetect && /live|real/i.test(server) && !/demo/i.test(server))) && activateNow && !confirm(`Aktifkan akun REAL/LIVE #${login} (${server})?`)) {
         return;
       }
       try {
-        if (activateNow) showToast("Menyimpan & memverifikasi login MT5...");
+        if (activateNow) showToast("Menyimpan & mendeteksi tipe/mata uang akun di MT5...");
         const res = await apiFetch("/api/accounts", {
           method: "POST",
           body: JSON.stringify({
@@ -1226,16 +1243,23 @@
             server,
             symbol,
             demo_only: demoOnly,
+            auto_detect_mode: autoDetect,
             activate: activateNow,
             verify_connection: activateNow,
           }),
         });
+        const info = res.account_info || {};
+        const detail = info.currency ? ` (${info.account_type || ""} · ${info.currency})` : "";
         showToast(activateNow
-          ? `Akun #${res.account.login} tersimpan & aktif!`
+          ? `Akun #${res.account.login}${detail} tersimpan & aktif!`
           : `Akun "${res.account.label}" tersimpan.`);
         resetAccountForm();
+        if (activateNow) closeAccountModal();
         await loadOverview();
-        if (activateNow) loadMarketChart();
+        if (activateNow) {
+          loadMarketChart();
+          loadPnlRecap();
+        }
       } catch (err) {
         showToast(err.message, true);
       }
@@ -1280,6 +1304,11 @@
         });
         return `${sign}Rp ${formatted}`;
       }
+      const isCentCur = accountIsCent || ["USC", "USCENT", "USCS", "CENT", "CEN", "EURC", "EUCENT", "GBPC"].includes(accountCurrency);
+      if (isCentCur) {
+        const label = accountCurrency === "USD" ? "USC" : accountCurrency;
+        return `${sign}${label} ${absN.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      }
       const prefix = accountCurrency === "USD" ? "$" : `${accountCurrency} `;
       return `${sign}${prefix}${absN.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     }
@@ -1321,8 +1350,10 @@
       latestAgents = data.agents || [];
       latestAccounts = data.accounts || [];
       latestActiveAccountId = data.active_account ? data.active_account.account_id : null;
-      renderAccountsUI(latestAccounts, latestActiveAccountId, cfg);
       accountCurrency = String(cfg.currency || (mt5.account && mt5.account.currency) || "USD").toUpperCase();
+      accountIsCent = Boolean(cfg.is_cent || (mt5.account && mt5.account.is_cent));
+      accountType = String(cfg.account_type || (mt5.account && mt5.account.account_type) || (cfg.demo_only ? "DEMO" : "REAL")).toUpperCase();
+      renderAccountsUI(latestAccounts, latestActiveAccountId, cfg);
 
       currentPaused = !!cfg.paused;
       const tMode = String(cfg.trading_mode || "AGGRESSIVE").toUpperCase();
@@ -1347,8 +1378,9 @@
       modeEl.className = "pill " + (tMode === "AGGRESSIVE" ? "amber" : "blue");
 
       const mt5El = document.getElementById("pill-mt5");
-      mt5El.textContent = mt5.connected ? `MT5 LIVE (${accountCurrency})` : "MT5 OFFLINE";
-      mt5El.className = "pill " + (mt5.connected ? "green" : "red");
+      const currBadge = accountIsCent ? `${accountCurrency} CENT` : accountCurrency;
+      mt5El.textContent = mt5.connected ? `MT5 ${accountType} (${currBadge})` : "MT5 OFFLINE";
+      mt5El.className = "pill " + (mt5.connected ? (accountType === "REAL" ? "amber" : "green") : "red");
 
       const sessEl = document.getElementById("pill-session");
       sessEl.textContent = cfg.in_session ? `SESI AKTIF (${cfg.session_utc})` : `LUAR SESI (${cfg.session_utc})`;
@@ -1366,12 +1398,13 @@
       document.getElementById("badge-agents-count").textContent = latestAgents.length;
 
       document.getElementById("sidebar-guardrails").innerHTML = `
-        <div class="kv-row"><span>Symbol / Curr</span><span>${escapeHtml(cfg.symbol)} · ${escapeHtml(accountCurrency)}</span></div>
+        <div class="kv-row"><span>Symbol / Curr</span><span>${escapeHtml(cfg.symbol)} · ${escapeHtml(accountCurrency)}${accountIsCent ? " (CENT)" : ""}</span></div>
+        <div class="kv-row"><span>Tipe Akun</span><span>${escapeHtml(accountType)}${cfg.account_login ? ` · #${cfg.account_login}` : ""}</span></div>
         <div class="kv-row"><span>Risk / Trade</span><span>${cfg.risk_per_trade_pct}%</span></div>
         <div class="kv-row"><span>Max Drawdown</span><span>${cfg.max_daily_loss_pct}%</span></div>
         <div class="kv-row"><span>Max Spread</span><span>${cfg.max_spread_points} pts</span></div>
         <div class="kv-row"><span>Auto-BE+ / Trail</span><span>+${cfg.be_trigger_points} / ${cfg.trailing_distance_points}p</span></div>
-        <div class="kv-row"><span>DRY_RUN</span><span>${cfg.dry_run ? "SIMULASI" : "LIVE DEMO"}</span></div>
+        <div class="kv-row"><span>Eksekusi</span><span>${cfg.dry_run ? "SIMULASI" : (accountType === "REAL" ? "LIVE REAL" : "LIVE DEMO")}</span></div>
       `;
 
       // Readiness banner
@@ -1395,9 +1428,16 @@
 
       // KPIs
       const acc = mt5.account;
-      document.getElementById("kpi-currency").textContent = accountCurrency;
-      document.getElementById("kpi-equity").textContent = fmtMoney(acc ? acc.equity : pnl.equity, false);
-      document.getElementById("kpi-balance").textContent = `Balance: ${fmtMoney(acc ? acc.balance : pnl.balance, false)}`;
+      const eqVal = acc ? acc.equity : pnl.equity;
+      const balVal = acc ? acc.balance : pnl.balance;
+      document.getElementById("kpi-currency").textContent = accountIsCent
+        ? `${accountCurrency} · ${accountType}`
+        : `${accountCurrency} · ${accountType}`;
+      document.getElementById("kpi-equity").textContent = fmtMoney(eqVal, false);
+      const usdEquiv = (accountIsCent && balVal !== null && balVal !== undefined && !Number.isNaN(Number(balVal)))
+        ? ` (≈ $${(Number(balVal) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD)`
+        : "";
+      document.getElementById("kpi-balance").textContent = `Balance: ${fmtMoney(balVal, false)}${usdEquiv}`;
 
       const dailyPnl = pnl.daily_total_pnl ?? 0;
       const dEl = document.getElementById("kpi-daily-pnl");
