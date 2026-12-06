@@ -27,25 +27,45 @@ except ImportError:
 
 _RPYC_REMOTE_HELPERS = """
 import json as _rpyc_json
+import threading as _rpyc_threading
 from datetime import datetime as _rpyc_dt, timezone as _rpyc_tz
 import MetaTrader5 as _rpyc_mt5
+
+_rpyc_lock = getattr(_rpyc_mt5, "_global_rpyc_lock", None)
+if _rpyc_lock is None:
+    _rpyc_lock = _rpyc_threading.RLock()
+    try:
+        setattr(_rpyc_mt5, "_global_rpyc_lock", _rpyc_lock)
+    except Exception:
+        pass
 
 def _rpyc_const(name):
     return getattr(_rpyc_mt5, name)
 
 def _rpyc_initialize(kw_json):
     kw = _rpyc_json.loads(kw_json)
-    return bool(_rpyc_mt5.initialize(**kw))
+    with _rpyc_lock:
+        return bool(_rpyc_mt5.initialize(**kw))
+
+def _rpyc_login(login, password, server, timeout_ms=15000):
+    with _rpyc_lock:
+        fn = getattr(_rpyc_mt5, "login", None)
+        if fn is None:
+            return bool(_rpyc_mt5.initialize(login=int(login), password=str(password), server=str(server)))
+        return bool(fn(int(login), password=str(password), server=str(server), timeout=int(timeout_ms)))
 
 def _rpyc_shutdown():
-    return _rpyc_mt5.shutdown()
+    with _rpyc_lock:
+        return _rpyc_mt5.shutdown()
 
 def _rpyc_last_error():
-    err = _rpyc_mt5.last_error()
+    with _rpyc_lock:
+        err = _rpyc_mt5.last_error()
     return _rpyc_json.dumps([int(err[0]), str(err[1])]) if err else _rpyc_json.dumps([0, ""])
 
 def _rpyc_account_info():
-    a = _rpyc_mt5.account_info()
+    with _rpyc_lock:
+        a = _rpyc_mt5.account_info()
     if a is None:
         return None
     return _rpyc_json.dumps({
@@ -62,7 +82,8 @@ def _rpyc_account_info():
     })
 
 def _rpyc_terminal_info():
-    t = _rpyc_mt5.terminal_info()
+    with _rpyc_lock:
+        t = _rpyc_mt5.terminal_info()
     if t is None:
         return None
     return _rpyc_json.dumps({
@@ -71,7 +92,8 @@ def _rpyc_terminal_info():
     })
 
 def _rpyc_symbol_info(sym):
-    s = _rpyc_mt5.symbol_info(sym)
+    with _rpyc_lock:
+        s = _rpyc_mt5.symbol_info(sym)
     if s is None:
         return None
     return _rpyc_json.dumps({
@@ -90,14 +112,17 @@ def _rpyc_symbol_info(sym):
     })
 
 def _rpyc_symbol_select(sym, enable):
-    return bool(_rpyc_mt5.symbol_select(sym, bool(enable)))
+    with _rpyc_lock:
+        return bool(_rpyc_mt5.symbol_select(sym, bool(enable)))
 
 def _rpyc_symbols_get():
-    syms = _rpyc_mt5.symbols_get() or []
+    with _rpyc_lock:
+        syms = _rpyc_mt5.symbols_get() or []
     return _rpyc_json.dumps([str(s.name) for s in syms])
 
 def _rpyc_symbol_info_tick(sym):
-    t = _rpyc_mt5.symbol_info_tick(sym)
+    with _rpyc_lock:
+        t = _rpyc_mt5.symbol_info_tick(sym)
     if t is None:
         return None
     return _rpyc_json.dumps({
@@ -128,20 +153,25 @@ def _rpyc_rates_to_json(raw):
     return _rpyc_json.dumps(out)
 
 def _rpyc_copy_rates_from_pos(sym, tf, start_pos, count):
-    return _rpyc_rates_to_json(_rpyc_mt5.copy_rates_from_pos(sym, int(tf), int(start_pos), int(count)))
+    with _rpyc_lock:
+        raw = _rpyc_mt5.copy_rates_from_pos(sym, int(tf), int(start_pos), int(count))
+    return _rpyc_rates_to_json(raw)
 
 def _rpyc_copy_rates_range(sym, tf, ts_from, ts_to):
     df = _rpyc_dt.fromtimestamp(float(ts_from), tz=_rpyc_tz.utc)
     dt = _rpyc_dt.fromtimestamp(float(ts_to), tz=_rpyc_tz.utc)
-    return _rpyc_rates_to_json(_rpyc_mt5.copy_rates_range(sym, int(tf), df, dt))
+    with _rpyc_lock:
+        raw = _rpyc_mt5.copy_rates_range(sym, int(tf), df, dt)
+    return _rpyc_rates_to_json(raw)
 
 def _rpyc_positions_get(sym=None, ticket=None):
-    if ticket is not None:
-        ps = _rpyc_mt5.positions_get(ticket=int(ticket)) or []
-    elif sym is not None:
-        ps = _rpyc_mt5.positions_get(symbol=sym) or []
-    else:
-        ps = _rpyc_mt5.positions_get() or []
+    with _rpyc_lock:
+        if ticket is not None:
+            ps = _rpyc_mt5.positions_get(ticket=int(ticket)) or []
+        elif sym is not None:
+            ps = _rpyc_mt5.positions_get(symbol=sym) or []
+        else:
+            ps = _rpyc_mt5.positions_get() or []
     return _rpyc_json.dumps([
         {
             "ticket": int(p.ticket),
@@ -164,7 +194,8 @@ def _rpyc_positions_get(sym=None, ticket=None):
 def _rpyc_history_deals_get(ts_from, ts_to):
     df = _rpyc_dt.fromtimestamp(float(ts_from), tz=_rpyc_tz.utc)
     dt = _rpyc_dt.fromtimestamp(float(ts_to), tz=_rpyc_tz.utc)
-    deals = _rpyc_mt5.history_deals_get(df, dt) or []
+    with _rpyc_lock:
+        deals = _rpyc_mt5.history_deals_get(df, dt) or []
     return _rpyc_json.dumps([
         {
             "ticket": int(d.ticket),
@@ -186,7 +217,8 @@ def _rpyc_history_deals_get(ts_from, ts_to):
 
 def _rpyc_order_send(req_json):
     req = _rpyc_json.loads(req_json)
-    res = _rpyc_mt5.order_send(req)
+    with _rpyc_lock:
+        res = _rpyc_mt5.order_send(req)
     if res is None:
         return None
     return _rpyc_json.dumps({
@@ -264,6 +296,11 @@ class _RPyCMT5Client:
 
     def initialize(self, **kwargs: Any) -> bool:
         return bool(self._call("_rpyc_initialize", json.dumps(kwargs)))
+
+    def login(
+        self, login: int, password: str = "", server: str = "", timeout: int = 15000
+    ) -> bool:
+        return bool(self._call("_rpyc_login", int(login), str(password), str(server), int(timeout)))
 
     def shutdown(self) -> None:
         # Close only the RPyC TCP socket so the shared MT5 terminal inside Wine stays warm
@@ -427,6 +464,45 @@ class MT5Bridge:
             else:
                 code, msg = cli.last_error()
                 raise RuntimeError(f"Gagal initialize MT5 ({code}): {msg}")
+
+        # Ensure shared/warm MT5 terminal actually switched to the requested account!
+        if self.settings.mt5_login is not None:
+            target_login = int(self.settings.mt5_login)
+            target_server = str(self.settings.mt5_server or "").strip()
+            acc = cli.account_info()
+            server_mismatch = bool(
+                acc is not None
+                and target_server
+                and str(getattr(acc, "server", "") or "").strip().lower() != target_server.lower()
+            )
+            if acc is None or int(acc.login) != target_login or server_mismatch:
+                login_fn = getattr(cli, "login", None)
+                if callable(login_fn):
+                    ok_login = login_fn(
+                        target_login,
+                        password=self.settings.mt5_password,
+                        server=target_server,
+                    )
+                    if not ok_login:
+                        code, msg = cli.last_error()
+                        raise RuntimeError(
+                            f"Gagal login akun MT5 #{target_login} ({target_server}) [{code}: {msg}]"
+                        )
+                # Wait up to 5 seconds for terminal64.exe to complete account & currency handshake
+                for _ in range(20):
+                    acc = cli.account_info()
+                    if (
+                        acc is not None
+                        and int(acc.login) == target_login
+                        and str(getattr(acc, "currency", "") or "").strip() != ""
+                    ):
+                        break
+                    time.sleep(0.25)
+                if acc is None or int(acc.login) != target_login:
+                    cur_id = getattr(acc, "login", None) if acc is not None else None
+                    raise RuntimeError(
+                        f"Terminal MT5 belum berpindah ke akun #{target_login} (aktif saat ini: #{cur_id})."
+                    )
 
         self._connected = True
         self._enforce_demo_guardrail()

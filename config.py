@@ -147,11 +147,20 @@ def apply_account_profile(settings: Settings, profile: dict[str, Any] | None) ->
     """Return a Settings copy overridden by an active saved MT5 account profile."""
     if not profile:
         return settings
+    mode = str(profile.get("account_mode") or "").strip().upper()
+    if mode == "AUTO":
+        effective_demo_only = False
+    elif mode == "DEMO":
+        effective_demo_only = True
+    elif mode == "REAL":
+        effective_demo_only = False
+    else:
+        effective_demo_only = bool(profile.get("demo_only", True))
     return replace(
         settings,
         mt5_login=int(profile["login"]),
         mt5_password=str(profile.get("password") or ""),
         mt5_server=str(profile["server"]),
         mt5_symbol=str(profile.get("symbol") or settings.mt5_symbol or "XAUUSD"),
-        demo_only=bool(profile.get("demo_only", True)),
+        demo_only=effective_demo_only,
     )

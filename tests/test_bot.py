@@ -822,6 +822,97 @@ class TestWebDashboard(unittest.TestCase):
             self.assertTrue(ov_off["config"]["is_cent"])
             self.assertIsNone(ov_off["pnl"])
 
+    def test_warm_terminal_login_switch_and_db_self_heal(self) -> None:
+        import sqlite3
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "legacy.db"
+            # Simulate v1.3.1 DB before account_mode column where Real #186228889 got polluted by Demo IDR
+            conn = sqlite3.connect(db_path)
+            conn.executescript(
+                """
+                CREATE TABLE mt5_accounts (
+                    account_id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    login INTEGER NOT NULL,
+                    password TEXT NOT NULL DEFAULT '',
+                    server TEXT NOT NULL,
+                    symbol TEXT NOT NULL DEFAULT 'XAUUSD',
+                    demo_only INTEGER NOT NULL DEFAULT 1,
+                    account_type TEXT NOT NULL DEFAULT 'DEMO',
+                    currency TEXT NOT NULL DEFAULT 'IDR',
+                    is_cent INTEGER NOT NULL DEFAULT 0,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_at_utc TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                );
+                INSERT INTO mt5_accounts VALUES (
+                    'acc_186228889', 'real', 186228889, 'pw', 'HFMarketsGlobal-Live12',
+                    'XAUUSD', 1, 'DEMO', 'IDR', 0, 1, '2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z'
+                );
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            healed_storage = BotStorage(db_path)
+            active = healed_storage.get_active_mt5_account()
+            self.assertIsNotNone(active)
+            self.assertFalse(active["demo_only"])
+            self.assertEqual(active["account_mode"], "AUTO")
+            sanitized = healed_storage.list_mt5_accounts()[0]
+            self.assertEqual(sanitized["account_type"], "REAL")
+            self.assertEqual(sanitized["currency"], "")
+
+            # Simulate warm MT5 terminal still attached to old Demo #235403088 during initialize()
+            current_acc = {"login": 235403088, "server": "HFMarketsGlobal-Demo4", "currency": "IDR", "trade_mode": 0}
+            login_calls: list[tuple[int, str]] = []
+
+            def _fake_login(login_id: int, password: str = "", server: str = "", timeout: int = 15000) -> bool:
+                login_calls.append((int(login_id), server))
+                current_acc.update(
+                    {"login": int(login_id), "server": server, "currency": "USC", "trade_mode": 2}
+                )
+                return True
+
+            fake_cli = SimpleNamespace(
+                ACCOUNT_TRADE_MODE_DEMO=0,
+                initialize=lambda **kw: True,  # Leaves current_acc on 235403088 until .login() runs!
+                login=_fake_login,
+                shutdown=lambda: None,
+                last_error=lambda: (1, "OK"),
+                account_info=lambda: SimpleNamespace(
+                    login=current_acc["login"],
+                    server=current_acc["server"],
+                    currency=current_acc["currency"],
+                    leverage=1000,
+                    balance=25000.0,
+                    equity=25000.0,
+                    margin=0.0,
+                    margin_free=25000.0,
+                    profit=0.0,
+                    trade_mode=current_acc["trade_mode"],
+                ),
+                terminal_info=lambda: SimpleNamespace(trade_allowed=True, connected=True),
+                symbol_info=lambda s: SimpleNamespace(name="XAUUSDc", visible=True, trade_mode=4) if s == "XAUUSDc" else None,
+                symbols_get=lambda: [SimpleNamespace(name="XAUUSDc")],
+                symbol_select=lambda s, e: True,
+            )
+
+            from config import apply_account_profile
+            cfg_real = apply_account_profile(Settings(mt5_rpyc_host="mt5"), active)
+            self.assertFalse(cfg_real.demo_only)
+            bridge = MT5Bridge(cfg_real)
+            bridge._rpyc_client = fake_cli  # type: ignore[assignment]
+            bridge.connect()
+            self.assertEqual(login_calls, [(186228889, "HFMarketsGlobal-Live12")])
+            info = bridge.get_account_info()
+            self.assertEqual(info["login"], 186228889)
+            self.assertEqual(info["account_type"], "REAL")
+            self.assertEqual(info["currency"], "USC")
+            self.assertTrue(info["is_cent"])
+
     def test_skill_editor_and_position_controls(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

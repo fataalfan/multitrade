@@ -190,6 +190,7 @@ class BotStorage:
                     server TEXT NOT NULL,
                     symbol TEXT NOT NULL DEFAULT 'XAUUSD',
                     demo_only INTEGER NOT NULL DEFAULT 1,
+                    account_mode TEXT NOT NULL DEFAULT 'AUTO',
                     account_type TEXT NOT NULL DEFAULT 'AUTO',
                     currency TEXT NOT NULL DEFAULT '',
                     is_cent INTEGER NOT NULL DEFAULT 0,
@@ -209,12 +210,16 @@ class BotStorage:
             acc_cols = {
                 r["name"] for r in conn.execute("PRAGMA table_info(mt5_accounts)").fetchall()
             }
-            migrated_acc = False
+            migrated_mode = False
+            if "account_mode" not in acc_cols:
+                conn.execute(
+                    "ALTER TABLE mt5_accounts ADD COLUMN account_mode TEXT NOT NULL DEFAULT 'AUTO'"
+                )
+                migrated_mode = True
             if "account_type" not in acc_cols:
                 conn.execute(
                     "ALTER TABLE mt5_accounts ADD COLUMN account_type TEXT NOT NULL DEFAULT 'AUTO'"
                 )
-                migrated_acc = True
             if "currency" not in acc_cols:
                 conn.execute(
                     "ALTER TABLE mt5_accounts ADD COLUMN currency TEXT NOT NULL DEFAULT ''"
@@ -223,19 +228,20 @@ class BotStorage:
                 conn.execute(
                     "ALTER TABLE mt5_accounts ADD COLUMN is_cent INTEGER NOT NULL DEFAULT 0"
                 )
-            if migrated_acc:
-                # Fix any pre-existing Real/Live server accounts accidentally saved with demo_only=1
-                cur = conn.execute(
+            if migrated_mode:
+                # Heal any pre-existing Real/Live accounts whose demo_only/currency were mislabeled during race
+                conn.execute(
                     """
                     UPDATE mt5_accounts
-                    SET demo_only = 0, account_type = 'REAL'
-                    WHERE demo_only = 1
-                      AND (LOWER(server) LIKE '%live%' OR LOWER(server) LIKE '%real%')
+                    SET demo_only = 0,
+                        account_mode = 'AUTO',
+                        account_type = 'REAL',
+                        currency = ''
+                    WHERE (LOWER(server) LIKE '%live%' OR LOWER(server) LIKE '%real%' OR LOWER(label) LIKE '%real%')
                       AND LOWER(server) NOT LIKE '%demo%'
                     """
                 )
-                if cur.rowcount:
-                    self._bump_mt5_account_epoch(conn)
+                self._bump_mt5_account_epoch(conn)
 
     def save_news_assessment(self, assessment: NewsAssessment) -> None:
         with self._connect() as conn:
@@ -1068,9 +1074,17 @@ class BotStorage:
         d["is_active"] = bool(d.get("is_active", 0))
         d["is_cent"] = bool(d.get("is_cent", 0))
         d["currency"] = str(d.get("currency") or "").strip().upper()
+        acct_mode = str(d.get("account_mode") or "").strip().upper()
+        if acct_mode not in {"AUTO", "DEMO", "REAL"}:
+            acct_mode = "AUTO"
+        d["account_mode"] = acct_mode
         acct_type = str(d.get("account_type") or "").strip().upper()
         if acct_type not in {"DEMO", "REAL", "CONTEST"}:
-            acct_type = "DEMO" if d["demo_only"] else "REAL"
+            srv_lower = str(d.get("server") or "").lower()
+            if ("live" in srv_lower or "real" in srv_lower) and "demo" not in srv_lower:
+                acct_type = "REAL"
+            else:
+                acct_type = "DEMO" if d["demo_only"] else "REAL"
         d["account_type"] = acct_type
         d["has_password"] = bool(pw)
         return d
@@ -1170,6 +1184,7 @@ class BotStorage:
         server: str,
         symbol: str = "XAUUSD",
         demo_only: bool = True,
+        account_mode: Optional[str] = None,
         account_type: Optional[str] = None,
         currency: Optional[str] = None,
         is_cent: Optional[bool] = None,
@@ -1186,7 +1201,7 @@ class BotStorage:
 
         with self._connect() as conn:
             existing = conn.execute(
-                "SELECT password, created_at_utc, is_active, account_type, currency, is_cent FROM mt5_accounts WHERE account_id = ?",
+                "SELECT password, created_at_utc, is_active, account_mode, account_type, currency, is_cent FROM mt5_accounts WHERE account_id = ?",
                 (aid,),
             ).fetchone()
             final_pw = password if password else (str(existing["password"]) if existing is not None else "")
@@ -1195,10 +1210,23 @@ class BotStorage:
             created = str(existing["created_at_utc"]) if existing is not None else now
             keep_active = bool(existing["is_active"]) if existing is not None else False
             will_activate = activate or keep_active
+            final_mode = (
+                account_mode.strip().upper()
+                if account_mode
+                else (
+                    str(existing["account_mode"] or "AUTO").upper()
+                    if existing is not None
+                    else ("DEMO" if demo_only else "REAL")
+                )
+            )
+            if final_mode not in {"AUTO", "DEMO", "REAL"}:
+                final_mode = "AUTO"
+            srv_lower = clean_server.lower()
+            inferred_real = ("live" in srv_lower or "real" in srv_lower) and "demo" not in srv_lower
             final_type = (
                 account_type.strip().upper()
                 if account_type
-                else ("DEMO" if demo_only else "REAL")
+                else ("REAL" if (final_mode == "REAL" or (final_mode == "AUTO" and inferred_real)) else ("DEMO" if demo_only else "REAL"))
             )
             final_curr = (
                 currency.strip().upper()
@@ -1216,9 +1244,9 @@ class BotStorage:
                 """
                 INSERT INTO mt5_accounts (
                     account_id, label, login, password, server, symbol,
-                    demo_only, account_type, currency, is_cent,
+                    demo_only, account_mode, account_type, currency, is_cent,
                     is_active, created_at_utc, updated_at_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(account_id) DO UPDATE SET
                     label = excluded.label,
                     login = excluded.login,
@@ -1226,6 +1254,7 @@ class BotStorage:
                     server = excluded.server,
                     symbol = excluded.symbol,
                     demo_only = excluded.demo_only,
+                    account_mode = excluded.account_mode,
                     account_type = excluded.account_type,
                     currency = excluded.currency,
                     is_cent = excluded.is_cent,
@@ -1239,7 +1268,8 @@ class BotStorage:
                     final_pw,
                     clean_server,
                     clean_symbol,
-                    1 if demo_only else 0,
+                    1 if (final_mode == "DEMO" or (final_mode != "AUTO" and demo_only)) else 0,
+                    final_mode,
                     final_type,
                     final_curr,
                     final_cent,
@@ -1276,9 +1306,12 @@ class BotStorage:
             if row is None:
                 return None
             new_demo = (1 if is_demo else 0) if update_demo_only else int(row["demo_only"])
+            cur_mode = str(row["account_mode"] or "AUTO").upper()
+            new_mode = "AUTO" if update_demo_only else cur_mode
             new_sym = symbol.strip() if symbol else str(row["symbol"])
             changed = (
                 int(row["demo_only"]) != new_demo
+                or cur_mode != new_mode
                 or str(row["account_type"] or "").upper() != clean_type
                 or str(row["currency"] or "").upper() != clean_curr
                 or int(row["is_cent"] or 0) != (1 if is_cent else 0)
@@ -1288,12 +1321,12 @@ class BotStorage:
                 conn.execute(
                     """
                     UPDATE mt5_accounts
-                    SET demo_only = ?, account_type = ?, currency = ?, is_cent = ?, symbol = ?, updated_at_utc = ?
+                    SET demo_only = ?, account_mode = ?, account_type = ?, currency = ?, is_cent = ?, symbol = ?, updated_at_utc = ?
                     WHERE account_id = ?
                     """,
-                    (new_demo, clean_type, clean_curr, 1 if is_cent else 0, new_sym, now, account_id),
+                    (new_demo, new_mode, clean_type, clean_curr, 1 if is_cent else 0, new_sym, now, account_id),
                 )
-                if update_demo_only and int(row["demo_only"]) != new_demo:
+                if (update_demo_only and int(row["demo_only"]) != new_demo) or cur_mode != new_mode:
                     self._bump_mt5_account_epoch(conn)
             updated = conn.execute(
                 "SELECT * FROM mt5_accounts WHERE account_id = ?", (account_id,)

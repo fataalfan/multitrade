@@ -1177,7 +1177,7 @@
       document.getElementById("acc-password").placeholder = "(Biarkan kosong jika password tidak berubah)";
       document.getElementById("acc-server").value = a.server;
       document.getElementById("acc-symbol").value = a.symbol || "XAUUSD";
-      document.getElementById("acc-mode").value = "AUTO";
+      document.getElementById("acc-mode").value = a.account_mode || "AUTO";
     }
 
     async function quickSwitchAccount() {
@@ -1243,6 +1243,7 @@
             server,
             symbol,
             demo_only: demoOnly,
+            account_mode: modeVal,
             auto_detect_mode: autoDetect,
             activate: activateNow,
             verify_connection: activateNow,
@@ -1428,23 +1429,25 @@
 
       // KPIs
       const acc = mt5.account;
-      const eqVal = acc ? acc.equity : pnl.equity;
-      const balVal = acc ? acc.balance : pnl.balance;
-      document.getElementById("kpi-currency").textContent = accountIsCent
+      const hasPnlData = Boolean(acc || data.pnl);
+      const eqVal = acc ? acc.equity : (data.pnl ? pnl.equity : null);
+      const balVal = acc ? acc.balance : (data.pnl ? pnl.balance : null);
+      document.getElementById("kpi-currency").textContent = hasPnlData
         ? `${accountCurrency} · ${accountType}`
-        : `${accountCurrency} · ${accountType}`;
+        : accountType;
       document.getElementById("kpi-equity").textContent = fmtMoney(eqVal, false);
       const usdEquiv = (accountIsCent && balVal !== null && balVal !== undefined && !Number.isNaN(Number(balVal)))
         ? ` (≈ $${(Number(balVal) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD)`
         : "";
       document.getElementById("kpi-balance").textContent = `Balance: ${fmtMoney(balVal, false)}${usdEquiv}`;
 
-      const dailyPnl = pnl.daily_total_pnl ?? 0;
+      const dailyPnl = hasPnlData ? (pnl.daily_total_pnl ?? 0) : null;
       const dEl = document.getElementById("kpi-daily-pnl");
       dEl.textContent = fmtMoney(dailyPnl, true);
       dEl.className = "kpi-val " + (dailyPnl > 0 ? "pos" : dailyPnl < 0 ? "neg" : "");
-      document.getElementById("kpi-floating").textContent =
-        `Realized: ${fmtMoney(pnl.daily_realized_pnl ?? 0, true)} · Floating: ${fmtMoney(pnl.floating_pnl ?? 0, true)}`;
+      document.getElementById("kpi-floating").textContent = hasPnlData
+        ? `Realized: ${fmtMoney(pnl.daily_realized_pnl ?? 0, true)} · Floating: ${fmtMoney(pnl.floating_pnl ?? 0, true)}`
+        : "Menunggu koneksi MT5...";
 
       const dd = Number(pnl.daily_drawdown_pct ?? 0);
       document.getElementById("kpi-dd").textContent = `${dd.toFixed(2)}%`;

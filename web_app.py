@@ -113,6 +113,7 @@ class AccountSaveRequest(BaseModel):
     server: str = Field(min_length=1, max_length=120)
     symbol: str = Field(default="XAUUSD", min_length=2, max_length=32)
     demo_only: bool = True
+    account_mode: Optional[str] = None
     auto_detect_mode: bool = False
     activate: bool = False
     verify_connection: bool = True
@@ -474,7 +475,16 @@ def create_app(
         active_account = next((a for a in accounts if a.get("is_active")), None)
 
         live_acc = mt5_live.get("account") or {}
-        if mt5_live.get("connected") and live_acc and active_account is not None:
+        live_matches_active = bool(
+            mt5_live.get("connected")
+            and live_acc
+            and active_account is not None
+            and (
+                live_acc.get("login") is None
+                or int(live_acc["login"]) == int(active_account["login"])
+            )
+        )
+        if live_matches_active and active_account is not None:
             is_demo_live = bool(live_acc.get("is_demo", rcfg.demo_only))
             acct_type_live = str(
                 live_acc.get("account_type") or ("DEMO" if is_demo_live else "REAL")
@@ -495,7 +505,7 @@ def create_app(
                 currency=curr_live,
                 is_cent=is_cent_live,
                 symbol=str(live_acc.get("symbol") or "") or None,
-                update_demo_only=False,
+                update_demo_only=(str(active_account.get("account_mode") or "AUTO").upper() == "AUTO"),
             )
             accounts = storage.list_mt5_accounts()
             active_account = next((a for a in accounts if a.get("is_active")), None)
@@ -515,7 +525,7 @@ def create_app(
             latest_pnl.model_dump() if pnl_matches_active and latest_pnl is not None else None
         )
         currency = (
-            str(live_acc.get("currency") or "").upper()
+            (str(live_acc.get("currency") or "").upper() if (mt5_live.get("connected") and live_acc) else "")
             or str((active_account or {}).get("currency") or "").upper()
             or str((effective_pnl or {}).get("currency") or "").upper()
             or "USD"
@@ -619,8 +629,22 @@ def create_app(
             raise HTTPException(status_code=400, detail="Password MT5 wajib diisi untuk akun baru.")
 
         verified_info: Optional[dict[str, Any]] = None
-        detected_demo = body.demo_only
-        detected_type: Optional[str] = "DEMO" if body.demo_only else "REAL"
+        effective_mode = (
+            body.account_mode.strip().upper()
+            if body.account_mode
+            else ("AUTO" if body.auto_detect_mode else ("DEMO" if body.demo_only else "REAL"))
+        )
+        if effective_mode not in {"AUTO", "DEMO", "REAL"}:
+            effective_mode = "AUTO"
+        is_auto = body.auto_detect_mode or effective_mode == "AUTO"
+        srv_lower = body.server.strip().lower()
+        inferred_real = ("live" in srv_lower or "real" in srv_lower) and "demo" not in srv_lower
+        detected_demo = False if (effective_mode == "REAL" or is_auto) else body.demo_only
+        detected_type: Optional[str] = (
+            "REAL"
+            if (effective_mode == "REAL" or (is_auto and inferred_real))
+            else ("DEMO" if body.demo_only else "REAL")
+        )
         detected_currency: Optional[str] = None
         detected_cent: Optional[bool] = None
         detected_symbol = body.symbol.strip() or "XAUUSD"
@@ -633,7 +657,8 @@ def create_app(
                     "password": effective_pw,
                     "server": body.server.strip(),
                     "symbol": detected_symbol,
-                    "demo_only": False if body.auto_detect_mode else body.demo_only,
+                    "account_mode": effective_mode,
+                    "demo_only": False if is_auto else (effective_mode == "DEMO"),
                 },
             )
             try:
@@ -646,9 +671,11 @@ def create_app(
                     detail=f"Gagal login ke MT5 #{body.login} ({body.server}): {exc}",
                 ) from exc
 
-            if verified_info:
-                if body.auto_detect_mode:
-                    detected_demo = bool(verified_info.get("is_demo", body.demo_only))
+            if verified_info and (
+                verified_info.get("login") is None or int(verified_info["login"]) == int(body.login)
+            ):
+                if is_auto:
+                    detected_demo = bool(verified_info.get("is_demo", False))
                 detected_type = str(
                     verified_info.get("account_type") or ("DEMO" if detected_demo else "REAL")
                 ).upper()
@@ -672,6 +699,7 @@ def create_app(
                 server=body.server,
                 symbol=detected_symbol,
                 demo_only=detected_demo,
+                account_mode=effective_mode,
                 account_type=detected_type,
                 currency=detected_currency,
                 is_cent=detected_cent,
@@ -692,11 +720,15 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Akun '{account_id}' tidak ditemukan.")
 
         verify = True if body is None else body.verify_connection
-        auto_detect = False if body is None else body.auto_detect_mode
+        auto_detect = (
+            (False if body is None else body.auto_detect_mode)
+            or str(profile.get("account_mode") or "").upper() == "AUTO"
+        )
         verified_info: Optional[dict[str, Any]] = None
         if verify:
             probe_profile = dict(profile)
             if auto_detect:
+                probe_profile["account_mode"] = "AUTO"
                 probe_profile["demo_only"] = False
             candidate_cfg = apply_account_profile(cfg, probe_profile)
             try:
@@ -709,7 +741,10 @@ def create_app(
                     detail=f"Gagal login ke MT5 #{profile['login']} ({profile['server']}): {exc}",
                 ) from exc
 
-        if verified_info:
+        if verified_info and (
+            verified_info.get("login") is None
+            or int(verified_info["login"]) == int(profile["login"])
+        ):
             is_demo_live = bool(verified_info.get("is_demo", profile.get("demo_only", True)))
             acct_type_live = str(
                 verified_info.get("account_type") or ("DEMO" if is_demo_live else "REAL")

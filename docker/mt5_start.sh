@@ -37,7 +37,7 @@ if [ ! -e "$mt5file" ]; then
     rm -f /config/.wine/drive_c/mt5setup.exe
 fi
 
-# 3. Start MetaTrader 5 terminal inside KasmVNC display (if installer did not already start it)
+# 3. Start MetaTrader 5 terminal inside KasmVNC display + auto-restart watchdog
 if [ -e "$mt5file" ]; then
     if ! pgrep -f "terminal64.exe" >/dev/null 2>&1; then
         echo "[mt5 3/6] Starting MetaTrader 5 terminal64.exe..."
@@ -45,6 +45,15 @@ if [ -e "$mt5file" ]; then
     else
         echo "[mt5 3/6] MetaTrader 5 terminal64.exe sudah berjalan."
     fi
+    (
+        while true; do
+            sleep 12
+            if [ -e "$mt5file" ] && ! pgrep -f "terminal64.exe" >/dev/null 2>&1 && ! pgrep -f "liveupdate" >/dev/null 2>&1; then
+                echo "[mt5 watchdog] terminal64.exe tertutup, menghidupkan kembali..."
+                $wine_executable "$mt5file" $MT5_CMD_OPTIONS &
+            fi
+        done
+    ) &
 else
     echo "[mt5 ERROR] terminal64.exe tidak ditemukan setelah instalasi!"
 fi
