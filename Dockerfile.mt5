@@ -1,16 +1,16 @@
 FROM ghcr.io/gmag11/metatrader5-docker:2.3
 
-# MetaQuotes 2026 official mt5linux.sh uses winehq-staging + Windows 11 mode + WebView2
-# to bypass the MT5 "A debugger has been found running in your system" error.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends wget gnupg2 ca-certificates xvfb \
-    && apt-get purge -y 'wine*' \
-    && apt-get autoremove -y \
+# Restore WineHQ archive key BEFORE apt-get update (removed by base image cleanup),
+# then switch Wine from 10.0 stable to winehq-staging per MetaQuotes 2026 mt5linux.sh.
+RUN export DEBIAN_FRONTEND=noninteractive \
     && mkdir -pm755 /etc/apt/keyrings \
     && wget -qO /etc/apt/keyrings/winehq-archive.key https://dl.winehq.org/wine-builds/winehq.key \
-    && wget -qNP /etc/apt/sources.list.d/ https://dl.winehq.org/wine-builds/debian/dists/bookworm/winehq-bookworm.sources \
+    && wget -qO /etc/apt/sources.list.d/winehq-bookworm.sources https://dl.winehq.org/wine-builds/debian/dists/bookworm/winehq-bookworm.sources \
     && dpkg --add-architecture i386 \
     && apt-get update \
+    && (apt-get purge -y winehq-stable wine-stable wine-stable-amd64 wine-stable-i386 || true) \
+    && apt-get autoremove -y \
+    && apt-get install -y --no-install-recommends xvfb \
     && apt-get install -y --install-recommends winehq-staging \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /etc/apt/keyrings/winehq-archive.key
