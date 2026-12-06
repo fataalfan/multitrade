@@ -11,7 +11,7 @@ from agents.meta_brain_agent import MetaBrainAgent
 from agents.news_agent import NewsResearchAgent
 from agents.pnl_agent import PnLAuditorAgent
 from agents.risk_agent import MoneyManagementAgent
-from config import Settings
+from config import Settings, apply_account_profile
 from gemini_client import GeminiStructuredClient
 from models import ExecutionResult, NewsAssessment, PnLSnapshot, RiskDecision, TradeSignal
 from mt5_bridge import MT5Bridge
@@ -24,13 +24,42 @@ class TradingOrchestrator:
     """Runs individual agent jobs and full XAUUSD multi-agent trading cycles."""
 
     def __init__(self, settings: Settings) -> None:
-        self.settings = settings
-        self.settings.ensure_dirs()
+        self.base_settings = settings
+        self.base_settings.ensure_dirs()
         self.storage = BotStorage(settings.db_path)
-        self.mt5 = MT5Bridge(settings)
-        self.risk_agent = MoneyManagementAgent(settings)
+        self.storage.ensure_default_mt5_account(settings)
+        self._account_epoch = self.storage.get_mt5_account_epoch()
+        resolved = apply_account_profile(settings, self.storage.get_active_mt5_account())
+        self.settings = resolved
+        self.mt5 = MT5Bridge(resolved)
+        self.risk_agent = MoneyManagementAgent(resolved)
         self.pnl_agent = PnLAuditorAgent(self.mt5, self.storage)
         self._gemini: Optional[GeminiStructuredClient] = None
+
+    def sync_active_account(self, reconnect: bool = True) -> bool:
+        """Reload active saved MT5 account if switched from Web Dashboard."""
+        epoch = self.storage.get_mt5_account_epoch()
+        if epoch == self._account_epoch:
+            return False
+        resolved = apply_account_profile(self.base_settings, self.storage.get_active_mt5_account())
+        was_connected = self.mt5._connected
+        if was_connected:
+            self.mt5.shutdown()
+        self.settings = resolved
+        self.mt5.settings = resolved
+        self.mt5._resolved_symbol = None
+        self.mt5._broker_offset_sec = None
+        self.risk_agent.settings = resolved
+        self._account_epoch = epoch
+        logger.info(
+            "[AccountSync] Beralih ke akun MT5 #%s (%s | demo_only=%s)",
+            resolved.mt5_login,
+            resolved.mt5_server,
+            resolved.demo_only,
+        )
+        if reconnect and was_connected:
+            self.mt5.connect()
+        return True
 
     def _get_gemini(self) -> GeminiStructuredClient:
         if self._gemini is None:
@@ -41,6 +70,7 @@ class TradingOrchestrator:
         return self._gemini
 
     def ensure_mt5_connected(self) -> None:
+        self.sync_active_account(reconnect=False)
         if not self.mt5._connected:
             self.mt5.connect()
 

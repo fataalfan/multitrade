@@ -181,6 +181,19 @@ class BotStorage:
                     source_tickets_json TEXT NOT NULL DEFAULT '[]',
                     created_at_utc TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS mt5_accounts (
+                    account_id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    login INTEGER NOT NULL,
+                    password TEXT NOT NULL DEFAULT '',
+                    server TEXT NOT NULL,
+                    symbol TEXT NOT NULL DEFAULT 'XAUUSD',
+                    demo_only INTEGER NOT NULL DEFAULT 1,
+                    is_active INTEGER NOT NULL DEFAULT 0,
+                    created_at_utc TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                );
                 """
             )
             cols = {
@@ -1003,3 +1016,199 @@ class BotStorage:
             )
 
         return perf
+
+    @staticmethod
+    def _sanitize_account_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        d = dict(row)
+        pw = str(d.pop("password", "") or "")
+        d["login"] = int(d["login"])
+        d["demo_only"] = bool(d.get("demo_only", 1))
+        d["is_active"] = bool(d.get("is_active", 0))
+        d["has_password"] = bool(pw)
+        return d
+
+    def get_mt5_account_epoch(self) -> str:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'mt5_account_epoch'"
+            ).fetchone()
+        return str(row["value"]) if row is not None else "0"
+
+    def _bump_mt5_account_epoch(self, conn: sqlite3.Connection) -> str:
+        cur_row = conn.execute(
+            "SELECT value FROM bot_state WHERE key = 'mt5_account_epoch'"
+        ).fetchone()
+        next_epoch = str(int(cur_row["value"]) + 1) if cur_row is not None and str(cur_row["value"]).isdigit() else "1"
+        conn.execute(
+            """
+            INSERT INTO bot_state (key, value) VALUES ('mt5_account_epoch', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (next_epoch,),
+        )
+        return next_epoch
+
+    def ensure_default_mt5_account(self, settings: Any) -> None:
+        """Seed saved MT5 account list from .env once if table is currently empty."""
+        if getattr(settings, "mt5_login", None) is None or not getattr(settings, "mt5_server", ""):
+            return
+        with self._connect() as conn:
+            count_row = conn.execute("SELECT COUNT(*) AS cnt FROM mt5_accounts").fetchone()
+            if int(count_row["cnt"]) > 0:
+                return
+            now = datetime.now(timezone.utc).isoformat()
+            login = int(settings.mt5_login)
+            conn.execute(
+                """
+                INSERT INTO mt5_accounts (
+                    account_id, label, login, password, server, symbol,
+                    demo_only, is_active, created_at_utc, updated_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (
+                    f"acc_{login}",
+                    f"Default ({login})",
+                    login,
+                    str(getattr(settings, "mt5_password", "") or ""),
+                    str(settings.mt5_server),
+                    str(getattr(settings, "mt5_symbol", "XAUUSD") or "XAUUSD"),
+                    1 if getattr(settings, "demo_only", True) else 0,
+                    now,
+                    now,
+                ),
+            )
+            self._bump_mt5_account_epoch(conn)
+
+    def list_mt5_accounts(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM mt5_accounts ORDER BY is_active DESC, updated_at_utc DESC"
+            ).fetchall()
+        return [self._sanitize_account_row(r) for r in rows]
+
+    def get_mt5_account(self, account_id: str) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM mt5_accounts WHERE account_id = ?",
+                (account_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d["login"] = int(d["login"])
+        d["demo_only"] = bool(d.get("demo_only", 1))
+        d["is_active"] = bool(d.get("is_active", 0))
+        return d
+
+    def get_active_mt5_account(self) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM mt5_accounts WHERE is_active = 1 LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d["login"] = int(d["login"])
+        d["demo_only"] = bool(d.get("demo_only", 1))
+        d["is_active"] = True
+        return d
+
+    def upsert_mt5_account(
+        self,
+        *,
+        label: str,
+        login: int,
+        password: str,
+        server: str,
+        symbol: str = "XAUUSD",
+        demo_only: bool = True,
+        account_id: Optional[str] = None,
+        activate: bool = False,
+    ) -> dict[str, Any]:
+        clean_label = label.strip() or f"Akun {login}"
+        clean_server = server.strip()
+        clean_symbol = symbol.strip().upper() or "XAUUSD"
+        if not clean_server:
+            raise ValueError("Server broker tidak boleh kosong.")
+        aid = (account_id or "").strip() or f"acc_{int(login)}_{clean_server.lower().replace(' ', '_')[:24]}"
+        now = datetime.now(timezone.utc).isoformat()
+
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT password, created_at_utc, is_active FROM mt5_accounts WHERE account_id = ?",
+                (aid,),
+            ).fetchone()
+            final_pw = password if password else (str(existing["password"]) if existing is not None else "")
+            if not final_pw:
+                raise ValueError("Password MT5 wajib diisi untuk akun baru.")
+            created = str(existing["created_at_utc"]) if existing is not None else now
+            keep_active = bool(existing["is_active"]) if existing is not None else False
+            will_activate = activate or keep_active
+            if activate:
+                conn.execute("UPDATE mt5_accounts SET is_active = 0")
+            conn.execute(
+                """
+                INSERT INTO mt5_accounts (
+                    account_id, label, login, password, server, symbol,
+                    demo_only, is_active, created_at_utc, updated_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(account_id) DO UPDATE SET
+                    label = excluded.label,
+                    login = excluded.login,
+                    password = excluded.password,
+                    server = excluded.server,
+                    symbol = excluded.symbol,
+                    demo_only = excluded.demo_only,
+                    is_active = excluded.is_active,
+                    updated_at_utc = excluded.updated_at_utc
+                """,
+                (
+                    aid,
+                    clean_label,
+                    int(login),
+                    final_pw,
+                    clean_server,
+                    clean_symbol,
+                    1 if demo_only else 0,
+                    1 if will_activate else 0,
+                    created,
+                    now,
+                ),
+            )
+            if will_activate:
+                self._bump_mt5_account_epoch(conn)
+            row = conn.execute(
+                "SELECT * FROM mt5_accounts WHERE account_id = ?", (aid,)
+            ).fetchone()
+        return self._sanitize_account_row(row)
+
+    def activate_mt5_account(self, account_id: str) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM mt5_accounts WHERE account_id = ?", (account_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Akun '{account_id}' tidak ditemukan.")
+            conn.execute("UPDATE mt5_accounts SET is_active = 0")
+            conn.execute(
+                "UPDATE mt5_accounts SET is_active = 1, updated_at_utc = ? WHERE account_id = ?",
+                (now, account_id),
+            )
+            self._bump_mt5_account_epoch(conn)
+            updated = conn.execute(
+                "SELECT * FROM mt5_accounts WHERE account_id = ?", (account_id,)
+            ).fetchone()
+        return self._sanitize_account_row(updated)
+
+    def delete_mt5_account(self, account_id: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT is_active FROM mt5_accounts WHERE account_id = ?", (account_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            if bool(row["is_active"]):
+                raise ValueError("Akun yang sedang aktif tidak boleh dihapus. Switch ke akun lain dulu.")
+            cur = conn.execute("DELETE FROM mt5_accounts WHERE account_id = ?", (account_id,))
+        return int(cur.rowcount or 0) > 0

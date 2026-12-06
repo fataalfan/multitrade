@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from agents.risk_agent import MoneyManagementAgent
 from config import Settings
@@ -36,6 +36,7 @@ class SMCScalpingEngine:
         storage: BotStorage,
         risk_agent: MoneyManagementAgent,
         mt5_lock: Optional[threading.RLock] = None,
+        on_account_sync: Optional[Callable[[], Optional[Settings]]] = None,
     ) -> None:
         self.settings = settings
         self.mt5 = mt5_bridge
@@ -43,10 +44,12 @@ class SMCScalpingEngine:
         self.risk_agent = risk_agent
         self.skill_manager = SkillManager(settings)
         self.lock = mt5_lock or threading.RLock()
+        self._on_account_sync = on_account_sync
 
         self._spec: Optional[SymbolSpec] = None
         self._last_smc_refresh: Optional[datetime] = None
         self._last_heartbeat: Optional[datetime] = None
+        self._last_account_sync: Optional[datetime] = None
         self._last_rate_warn: Optional[datetime] = None
 
         self._h1_struct = StructureResult("NEUTRAL", "NONE", None, None)
@@ -381,6 +384,18 @@ class SMCScalpingEngine:
         if self._last_heartbeat is None or (now - self._last_heartbeat).total_seconds() >= 10:
             self.storage.touch_scheduler_heartbeat()
             self._last_heartbeat = now
+
+        if self._on_account_sync is not None and (
+            self._last_account_sync is None
+            or (now - self._last_account_sync).total_seconds() >= 2.0
+        ):
+            self._last_account_sync = now
+            new_settings = self._on_account_sync()
+            if new_settings is not None:
+                self.settings = new_settings
+                self.risk_agent.settings = new_settings
+                self._spec = None
+                self._last_smc_refresh = None
 
         if self._spec is None:
             with self.lock:

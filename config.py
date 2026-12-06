@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 from dotenv import load_dotenv
 
 
@@ -140,3 +141,17 @@ class Settings:
         self.skills_dir.mkdir(parents=True, exist_ok=True)
         self.proposals_dir.mkdir(parents=True, exist_ok=True)
         self.backups_dir.mkdir(parents=True, exist_ok=True)
+
+
+def apply_account_profile(settings: Settings, profile: dict[str, Any] | None) -> Settings:
+    """Return a Settings copy overridden by an active saved MT5 account profile."""
+    if not profile:
+        return settings
+    return replace(
+        settings,
+        mt5_login=int(profile["login"]),
+        mt5_password=str(profile.get("password") or ""),
+        mt5_server=str(profile["server"]),
+        mt5_symbol=str(profile.get("symbol") or settings.mt5_symbol or "XAUUSD"),
+        demo_only=bool(profile.get("demo_only", True)),
+    )

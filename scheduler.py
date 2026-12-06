@@ -82,13 +82,20 @@ def start_scheduler(settings: Settings) -> None:
     stop_event = threading.Event()
     scalper_thread: threading.Thread | None = None
 
+    def _locked_sync_account() -> Settings | None:
+        with mt5_lock:
+            if orch.sync_active_account(reconnect=True):
+                return orch.settings
+        return None
+
     if settings.smc_scalping_enabled:
         scalper = SMCScalpingEngine(
-            settings=settings,
+            settings=orch.settings,
             mt5_bridge=orch.mt5,
             storage=orch.storage,
             risk_agent=orch.risk_agent,
             mt5_lock=mt5_lock,
+            on_account_sync=_locked_sync_account,
         )
         scalper_thread = threading.Thread(
             target=scalper.run_loop,

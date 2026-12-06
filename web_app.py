@@ -23,7 +23,7 @@ from agents.meta_brain_agent import MetaBrainAgent
 from agents.risk_agent import MoneyManagementAgent
 from analytics import _to_local, build_period_recaps_and_calendar, compute_trade_stats
 from backtester import HistoricalBacktester
-from config import Settings
+from config import Settings, apply_account_profile
 from gemini_client import GeminiStructuredClient
 from indicators import compute_ema_series
 from mt5_bridge import MT5Bridge
@@ -103,6 +103,22 @@ class CategoryCreateRequest(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=1, max_length=256)
+
+
+class AccountSaveRequest(BaseModel):
+    account_id: Optional[str] = None
+    label: str = Field(min_length=1, max_length=80)
+    login: int = Field(ge=1)
+    password: str = Field(default="", max_length=256)
+    server: str = Field(min_length=1, max_length=120)
+    symbol: str = Field(default="XAUUSD", min_length=2, max_length=32)
+    demo_only: bool = True
+    activate: bool = False
+    verify_connection: bool = True
+
+
+class AccountActivateRequest(BaseModel):
+    verify_connection: bool = True
 
 
 _SESSION_COOKIE_NAME = "mt5_session"
@@ -292,8 +308,23 @@ def create_app(
     cfg = settings or Settings()
     cfg.ensure_dirs()
     storage = BotStorage(cfg.db_path)
+    storage.ensure_default_mt5_account(cfg)
     skill_mgr = SkillManager(cfg)
     mk_bridge = bridge_factory or MT5Bridge
+
+    def _runtime_cfg() -> Settings:
+        return apply_account_profile(cfg, storage.get_active_mt5_account())
+
+    def _verify_mt5_profile(profile_cfg: Settings) -> dict[str, Any]:
+        bridge = mk_bridge(profile_cfg)
+        try:
+            bridge.connect()
+            return bridge.get_account_info()
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
 
     app = FastAPI(title="XAUUSD Multi-Agent MT5 Dashboard", version="1.1.0")
     password_login_enabled = bool(cfg.web_username and cfg.web_password)
@@ -398,36 +429,37 @@ def create_app(
 
     @app.get("/api/overview", dependencies=[Depends(verify_token)])
     def overview() -> dict[str, object]:
+        rcfg = _runtime_cfg()
         latest_pnl = storage.get_latest_pnl()
         latest_news = storage.get_latest_news()
         pnl_history = storage.get_pnl_history(limit=100)
         cycles = storage.get_recent_cycles(limit=35)
         proposals = storage.list_skill_proposals(limit=20)
         active_skill = (
-            cfg.active_skill_path.read_text(encoding="utf-8")
-            if cfg.active_skill_path.exists()
+            rcfg.active_skill_path.read_text(encoding="utf-8")
+            if rcfg.active_skill_path.exists()
             else ""
         )
-        logs = _tail_lines(cfg.data_dir / "bot.log", max_lines=100)
-        mt5_live = _read_mt5_live(cfg, mk_bridge, storage=storage)
+        logs = _tail_lines(rcfg.data_dir / "bot.log", max_lines=100)
+        mt5_live = _read_mt5_live(rcfg, mk_bridge, storage=storage)
         sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
         now_utc = datetime.now(timezone.utc)
         in_session = MoneyManagementAgent.is_within_session(
-            now_utc, cfg.session_start_utc, cfg.session_end_utc
+            now_utc, rcfg.session_start_utc, rcfg.session_end_utc
         )
         paused = storage.is_bot_paused()
-        trading_mode = storage.get_trading_mode(cfg.default_trading_mode)
+        trading_mode = storage.get_trading_mode(rcfg.default_trading_mode)
 
         blockers: list[str] = []
         if not sched["online"]:
             blockers.append("Scheduler belum aktif (jalankan: python main.py run-scheduler)")
-        if cfg.dry_run:
+        if rcfg.dry_run:
             blockers.append("DRY_RUN=true (mode simulasi, belum kirim order ke MT5)")
         if paused:
             blockers.append("Bot di-PAUSE dari Web Dashboard")
         if not in_session:
             blockers.append(
-                f"Di luar jam sesi trading ({cfg.session_start_utc:02d}:00-{cfg.session_end_utc:02d}:00 UTC, sekarang {now_utc.strftime('%H:%M UTC')})"
+                f"Di luar jam sesi trading ({rcfg.session_start_utc:02d}:00-{rcfg.session_end_utc:02d}:00 UTC, sekarang {now_utc.strftime('%H:%M UTC')})"
             )
         if not mt5_live["connected"]:
             blockers.append(f"MT5 belum terhubung: {mt5_live['error']}")
@@ -442,42 +474,46 @@ def create_app(
             if mt5_live.get("account")
             else (effective_pnl or {}).get("currency", "USD")
         ) or "USD"
+        accounts = storage.list_mt5_accounts()
+        active_account = next((a for a in accounts if a.get("is_active")), None)
 
         return {
             "config": {
-                "version": cfg.app_version,
-                "symbol": cfg.mt5_symbol,
+                "version": rcfg.app_version,
+                "symbol": rcfg.mt5_symbol,
                 "currency": currency,
-                "tz_offset_hours": cfg.account_tz_offset_hours,
+                "tz_offset_hours": rcfg.account_tz_offset_hours,
                 "timeframes": ["H1", "M5", "M1"],
                 "trading_mode": trading_mode,
-                "smc_scalping_enabled": cfg.smc_scalping_enabled,
-                "tick_poll_ms": cfg.tick_poll_ms,
-                "trade_cooldown_seconds": cfg.trade_cooldown_seconds,
-                "min_lot": cfg.min_lot,
-                "max_lot": cfg.max_lot,
-                "be_trigger_points": cfg.be_trigger_points,
-                "trailing_distance_points": cfg.trailing_distance_points,
-                "trailing_step_points": cfg.trailing_step_points,
-                "demo_only": cfg.demo_only,
-                "dry_run": cfg.dry_run,
+                "smc_scalping_enabled": rcfg.smc_scalping_enabled,
+                "tick_poll_ms": rcfg.tick_poll_ms,
+                "trade_cooldown_seconds": rcfg.trade_cooldown_seconds,
+                "min_lot": rcfg.min_lot,
+                "max_lot": rcfg.max_lot,
+                "be_trigger_points": rcfg.be_trigger_points,
+                "trailing_distance_points": rcfg.trailing_distance_points,
+                "trailing_step_points": rcfg.trailing_step_points,
+                "demo_only": rcfg.demo_only,
+                "dry_run": rcfg.dry_run,
                 "paused": paused,
                 "in_session": in_session,
                 "now_utc": now_utc.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "risk_per_trade_pct": cfg.risk_per_trade_pct,
-                "max_daily_loss_pct": cfg.max_daily_loss_pct,
-                "max_open_positions": cfg.max_open_positions,
-                "max_spread_points": cfg.max_spread_points,
-                "min_rr_ratio": cfg.min_rr_ratio,
-                "session_utc": f"{cfg.session_start_utc:02d}:00-{cfg.session_end_utc:02d}:00",
+                "risk_per_trade_pct": rcfg.risk_per_trade_pct,
+                "max_daily_loss_pct": rcfg.max_daily_loss_pct,
+                "max_open_positions": rcfg.max_open_positions,
+                "max_spread_points": rcfg.max_spread_points,
+                "min_rr_ratio": rcfg.min_rr_ratio,
+                "session_utc": f"{rcfg.session_start_utc:02d}:00-{rcfg.session_end_utc:02d}:00",
                 "models": {
-                    "analyst": cfg.gemini_analyst_model,
-                    "news": cfg.gemini_news_model,
-                    "meta_brain": cfg.gemini_brain_model,
-                    "fallback": cfg.gemini_fallback_model,
+                    "analyst": rcfg.gemini_analyst_model,
+                    "news": rcfg.gemini_news_model,
+                    "meta_brain": rcfg.gemini_brain_model,
+                    "fallback": rcfg.gemini_fallback_model,
                 },
-                "auth_enabled": bool(cfg.web_dashboard_token.strip()),
+                "auth_enabled": bool(rcfg.web_dashboard_token.strip()),
             },
+            "accounts": accounts,
+            "active_account": active_account,
             "scheduler": sched,
             "readiness_notes": blockers,
             "mt5_live": mt5_live,
@@ -490,12 +526,101 @@ def create_app(
             "cycles": cycles,
             "proposals": proposals,
             "skill_categories": skill_mgr.list_categories(),
-            "skill_performance": storage.get_skill_performance(cfg.account_tz_offset_hours),
-            "agents": get_agents_roster(cfg, storage, mt5_live, bool(sched["online"])),
+            "skill_performance": storage.get_skill_performance(rcfg.account_tz_offset_hours),
+            "agents": get_agents_roster(rcfg, storage, mt5_live, bool(sched["online"])),
             "lessons": storage.list_agent_lessons(limit=25),
             "active_skill": active_skill,
             "logs": logs,
         }
+
+    @app.get("/api/accounts", dependencies=[Depends(verify_token)])
+    def list_accounts() -> dict[str, object]:
+        accounts = storage.list_mt5_accounts()
+        active = next((a for a in accounts if a.get("is_active")), None)
+        return {
+            "accounts": accounts,
+            "active_account_id": active["account_id"] if active else None,
+        }
+
+    @app.post("/api/accounts", dependencies=[Depends(verify_token)])
+    def save_account(body: AccountSaveRequest) -> dict[str, object]:
+        existing = storage.get_mt5_account(body.account_id) if body.account_id else None
+        effective_pw = body.password or (str(existing["password"]) if existing else "")
+        if not effective_pw:
+            raise HTTPException(status_code=400, detail="Password MT5 wajib diisi untuk akun baru.")
+
+        verified_info: Optional[dict[str, Any]] = None
+        if body.activate and body.verify_connection:
+            candidate_cfg = apply_account_profile(
+                cfg,
+                {
+                    "login": body.login,
+                    "password": effective_pw,
+                    "server": body.server.strip(),
+                    "symbol": body.symbol.strip().upper(),
+                    "demo_only": body.demo_only,
+                },
+            )
+            try:
+                verified_info = _verify_mt5_profile(candidate_cfg)
+            except PermissionError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Gagal login ke MT5 #{body.login} ({body.server}): {exc}",
+                ) from exc
+
+        try:
+            saved = storage.upsert_mt5_account(
+                label=body.label,
+                login=body.login,
+                password=body.password,
+                server=body.server,
+                symbol=body.symbol,
+                demo_only=body.demo_only,
+                account_id=body.account_id,
+                activate=body.activate,
+            )
+            return {"ok": True, "account": saved, "account_info": verified_info}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/accounts/{account_id}/activate", dependencies=[Depends(verify_token)])
+    def activate_account(
+        account_id: str,
+        body: Optional[AccountActivateRequest] = None,
+    ) -> dict[str, object]:
+        profile = storage.get_mt5_account(account_id)
+        if profile is None:
+            raise HTTPException(status_code=404, detail=f"Akun '{account_id}' tidak ditemukan.")
+
+        verify = True if body is None else body.verify_connection
+        verified_info: Optional[dict[str, Any]] = None
+        if verify:
+            candidate_cfg = apply_account_profile(cfg, profile)
+            try:
+                verified_info = _verify_mt5_profile(candidate_cfg)
+            except PermissionError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Gagal login ke MT5 #{profile['login']} ({profile['server']}): {exc}",
+                ) from exc
+
+        activated = storage.activate_mt5_account(account_id)
+        return {"ok": True, "account": activated, "account_info": verified_info}
+
+    @app.delete("/api/accounts/{account_id}", dependencies=[Depends(verify_token)])
+    def delete_account(account_id: str) -> dict[str, object]:
+        try:
+            deleted = storage.delete_mt5_account(account_id)
+            if not deleted:
+                raise HTTPException(status_code=404, detail=f"Akun '{account_id}' tidak ditemukan.")
+            return {"ok": True}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/chart", dependencies=[Depends(verify_token)])
     def chart_data(
@@ -506,7 +631,7 @@ def create_app(
         if timeframe not in {"M1", "M5", "M15", "H1", "H4"}:
             raise HTTPException(status_code=400, detail="Timeframe harus M1, M5, M15, H1, atau H4.")
 
-        bridge = mk_bridge(cfg)
+        bridge = mk_bridge(_runtime_cfg())
         try:
             bridge.connect()
             spec = bridge.get_symbol_spec()
@@ -608,7 +733,7 @@ def create_app(
                 return bt_trades
             return sorted([*live_list, *bt_trades], key=lambda t: t.time_utc, reverse=True)
 
-        bridge = mk_bridge(cfg)
+        bridge = mk_bridge(_runtime_cfg())
         try:
             bridge.connect()
             acc = bridge.get_account_info()
@@ -727,7 +852,7 @@ def create_app(
 
     @app.post("/api/positions/{ticket}/close", dependencies=[Depends(verify_token)])
     def close_position(ticket: int) -> dict[str, object]:
-        bridge = mk_bridge(cfg)
+        bridge = mk_bridge(_runtime_cfg())
         try:
             bridge.connect()
             res = bridge.close_position(ticket)
@@ -744,7 +869,7 @@ def create_app(
 
     @app.post("/api/positions/{ticket}/modify", dependencies=[Depends(verify_token)])
     def modify_position(ticket: int, body: ModifyPositionRequest) -> dict[str, object]:
-        bridge = mk_bridge(cfg)
+        bridge = mk_bridge(_runtime_cfg())
         try:
             bridge.connect()
             res = bridge.modify_position_sl_tp(ticket, body.stop_loss, body.take_profit)
@@ -822,10 +947,11 @@ def create_app(
         if body.clear_previous:
             storage.clear_backtest_data()
 
-        bridge = mk_bridge(cfg)
+        rcfg = _runtime_cfg()
+        bridge = mk_bridge(rcfg)
         try:
             bridge.connect()
-            bt = HistoricalBacktester(cfg, storage)
+            bt = HistoricalBacktester(rcfg, storage)
             result = bt.run(
                 date_from_utc=dt_from,
                 date_to_utc=dt_to,
@@ -883,10 +1009,11 @@ def create_app(
 
     @app.get("/api/agents", dependencies=[Depends(verify_token)])
     def list_agents() -> dict[str, object]:
-        mt5_live = _read_mt5_live(cfg, mk_bridge, storage=storage)
+        rcfg = _runtime_cfg()
+        mt5_live = _read_mt5_live(rcfg, mk_bridge, storage=storage)
         sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
         return {
-            "agents": get_agents_roster(cfg, storage, mt5_live, bool(sched["online"])),
+            "agents": get_agents_roster(rcfg, storage, mt5_live, bool(sched["online"])),
             "lessons": storage.list_agent_lessons(limit=25),
         }
 
@@ -905,12 +1032,13 @@ def create_app(
     def post_agent_chat(agent_id: str, body: AgentChatRequest) -> dict[str, object]:
         if agent_id not in AGENT_PROFILES:
             raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' tidak ditemukan.")
-        mt5_live = _read_mt5_live(cfg, mk_bridge, storage=storage)
+        rcfg = _runtime_cfg()
+        mt5_live = _read_mt5_live(rcfg, mk_bridge, storage=storage)
         try:
             res = chat_with_agent(
                 agent_id=agent_id,
                 user_message=body.message,
-                settings=cfg,
+                settings=rcfg,
                 storage=storage,
                 mt5_live=mt5_live,
                 gemini=_optional_gemini(),
@@ -953,7 +1081,7 @@ def create_app(
             await websocket.close(code=1008)
             return
         await websocket.accept()
-        bridge = mk_bridge(cfg)
+        bridge = mk_bridge(_runtime_cfg())
         last_msc: Optional[int] = None
         prev_bid: Optional[float] = None
         try:
