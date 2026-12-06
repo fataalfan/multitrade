@@ -442,6 +442,8 @@
         <button class="btn-block primary" onclick="triggerAction('/api/actions/news-check', {}, 'Update News Analyst')">📰 Update News Analyst</button>
         <button class="btn-block purple" onclick="runSelfLearningAction()">🧬 Riset &amp; Belajar Mandiri</button>
         <button class="btn-block" onclick="triggerAction('/api/actions/run-once', {bypass_prefilter: true}, 'Siklus Analisa AI')">▶ Jalankan 1 Siklus AI</button>
+        <button class="btn-block" onclick="openLlmModal()">⚙️ Ganti Model &amp; API AI</button>
+        <div class="mode-hint mono" id="sidebar-llm-info">AI: memuat...</div>
       </div>
 
       <div class="side-box">
@@ -468,6 +470,7 @@
           <span class="pill" id="pill-session">SESSION</span>
         </div>
         <div class="topbar-right">
+          <button class="pill blue" id="topbar-llm-btn" onclick="openLlmModal()" title="Ganti Model & API Key AI (Sumopod / Gemini)" style="cursor:pointer;">🤖 AI Model</button>
           <span class="mono kpi-sub" id="mt5-tick-info">Quote: -</span>
           <span class="mono kpi-sub" id="last-refresh">-</span>
           <span class="pill blue" id="auth-user-pill" style="display:none;"></span>
@@ -836,6 +839,7 @@
               <span id="chat-agent-title">💬 Komunikasi dengan Agent</span>
               <span style="display:flex;gap:6px;align-items:center;">
                 <span class="pill blue" id="chat-agent-status">-</span>
+                <button style="padding:3px 8px;font-size:11px;" onclick="openLlmModal()">⚙️ Model AI</button>
                 <button style="padding:3px 8px;font-size:11px;" onclick="clearAgentChat()">Clear Chat</button>
               </span>
             </h2>
@@ -935,6 +939,78 @@
             <button class="primary" onclick="saveAccountProfile(true)">⇄ Simpan &amp; Aktifkan</button>
             <button onclick="resetAccountForm()">Reset Form</button>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="llm-modal">
+    <div class="modal-card" style="max-width:680px;">
+      <div class="modal-head">
+        <div>
+          <strong style="font-size:15px;">Pengaturan Provider &amp; Model AI</strong>
+          <div class="kpi-sub">Mendukung Sumopod (<code>https://ai.sumopod.com/v1</code>), Google Gemini, dan endpoint OpenAI-compatible.</div>
+        </div>
+        <button onclick="closeLlmModal()">✕ Tutup</button>
+      </div>
+
+      <datalist id="llm-models-datalist"></datalist>
+      <div class="acc-form-grid">
+        <div>
+          <label for="llm-provider">Provider AI</label>
+          <select id="llm-provider" style="width:100%;padding:7px 9px;" onchange="onLlmProviderChange()">
+            <option value="auto">Auto-Deteksi (sk- → Sumopod, AIza → Google)</option>
+            <option value="sumopod">Sumopod AI (ai.sumopod.com/v1)</option>
+            <option value="google">Google Gemini Official</option>
+            <option value="openai">Custom OpenAI-Compatible</option>
+          </select>
+        </div>
+        <div>
+          <label for="llm-base-url">Base URL (kosongkan jika Google Official)</label>
+          <input type="text" id="llm-base-url" placeholder="https://ai.sumopod.com/v1" />
+        </div>
+        <div style="grid-column: 1 / -1;">
+          <label for="llm-api-key">API Key (Sumopod sk-... atau Google AIza...)</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input type="password" id="llm-api-key" style="flex:1;min-width:220px;" placeholder="Kosongkan jika tetap memakai API key tersimpan" />
+            <button type="button" class="primary" onclick="fetchLlmModels()">🔄 Muat Daftar Model</button>
+          </div>
+          <div class="kpi-sub" id="llm-key-status" style="margin-top:4px;">Status API key: memeriksa...</div>
+        </div>
+
+        <div style="grid-column: 1 / -1;">
+          <label for="llm-quick-pick">Pilih Cepat 1 Model untuk Semua Agent (dari daftar server)</label>
+          <select id="llm-quick-pick" style="width:100%;padding:7px 9px;" onchange="applyQuickModelPick()">
+            <option value="">-- Klik "Muat Daftar Model" untuk melihat semua model yang tersedia --</option>
+          </select>
+        </div>
+
+        <div>
+          <label for="llm-news-model">Model News &amp; Chat</label>
+          <input type="text" id="llm-news-model" list="llm-models-datalist" placeholder="misal: gpt-4o-mini / gemini-2.5-flash" />
+        </div>
+        <div>
+          <label for="llm-analyst-model">Model Technical Analyst</label>
+          <input type="text" id="llm-analyst-model" list="llm-models-datalist" placeholder="misal: gpt-4o-mini / gemini-2.5-flash" />
+        </div>
+        <div>
+          <label for="llm-brain-model">Model Meta-Brain &amp; Self-Learn</label>
+          <input type="text" id="llm-brain-model" list="llm-models-datalist" placeholder="misal: gpt-4o-mini / gemini-2.5-pro" />
+        </div>
+        <div>
+          <label for="llm-fallback-model">Model Fallback (Saat Quota/429)</label>
+          <input type="text" id="llm-fallback-model" list="llm-models-datalist" placeholder="misal: gemini-3.5-flash-lite / gpt-4o-mini" />
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:14px;">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);cursor:pointer;">
+          <input type="checkbox" id="llm-test-conn" checked />
+          <span>Tes koneksi ke model sebelum simpan</span>
+        </label>
+        <div style="display:flex;gap:8px;">
+          <button type="button" onclick="closeLlmModal()">Batal</button>
+          <button type="button" class="primary" id="btn-save-llm" onclick="saveLlmSettings()">💾 Tes &amp; Simpan Pengaturan AI</button>
         </div>
       </div>
     </div>
@@ -1278,6 +1354,110 @@
       }
     }
 
+    function onLlmProviderChange() {
+      const prov = document.getElementById("llm-provider").value;
+      const baseEl = document.getElementById("llm-base-url");
+      if (prov === "sumopod") {
+        baseEl.value = "https://ai.sumopod.com/v1";
+      } else if (prov === "google") {
+        baseEl.value = "";
+      }
+    }
+
+    function populateLlmModelDropdown(models) {
+      const dl = document.getElementById("llm-models-datalist");
+      const quick = document.getElementById("llm-quick-pick");
+      if (dl) {
+        dl.innerHTML = (models || []).map(m => `<option value="${escapeHtml(m)}"></option>`).join("");
+      }
+      if (quick) {
+        const cur = document.getElementById("llm-news-model").value.trim();
+        quick.innerHTML = `<option value="">-- Pilih cepat 1 model untuk semua agent (${models.length} model) --</option>`
+          + (models || []).map(m => `<option value="${escapeHtml(m)}"${m === cur ? " selected" : ""}>${escapeHtml(m)}</option>`).join("");
+      }
+    }
+
+    function applyQuickModelPick() {
+      const val = document.getElementById("llm-quick-pick").value;
+      if (!val) return;
+      document.getElementById("llm-news-model").value = val;
+      document.getElementById("llm-analyst-model").value = val;
+      document.getElementById("llm-brain-model").value = val;
+    }
+
+    async function openLlmModal() {
+      document.getElementById("llm-modal").classList.add("open");
+      try {
+        const st = await apiFetch("/api/llm/settings");
+        document.getElementById("llm-provider").value = st.provider || "auto";
+        document.getElementById("llm-base-url").value = st.base_url || "";
+        document.getElementById("llm-api-key").value = "";
+        document.getElementById("llm-news-model").value = st.news_model || "";
+        document.getElementById("llm-analyst-model").value = st.analyst_model || "";
+        document.getElementById("llm-brain-model").value = st.brain_model || "";
+        document.getElementById("llm-fallback-model").value = st.fallback_model || "";
+        document.getElementById("llm-key-status").textContent = st.has_api_key
+          ? `Tersimpan: ${st.api_key_masked || "Ada"} (aktif: ${String(st.resolved_provider || "").toUpperCase()})`
+          : "Belum ada API key tersimpan. Masukkan API Key Sumopod atau Gemini Anda.";
+        if (st.has_api_key) {
+          fetchLlmModels(true);
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    function closeLlmModal() {
+      document.getElementById("llm-modal").classList.remove("open");
+    }
+
+    async function fetchLlmModels(silent = false) {
+      try {
+        if (!silent) showToast("Memuat daftar model dari provider AI...");
+        const res = await apiFetch("/api/llm/models", {
+          method: "POST",
+          body: JSON.stringify({
+            provider: document.getElementById("llm-provider").value,
+            base_url: document.getElementById("llm-base-url").value.trim(),
+            api_key: document.getElementById("llm-api-key").value.trim(),
+          }),
+        });
+        populateLlmModelDropdown(res.models || []);
+        if (!silent) showToast(`Berhasil memuat ${(res.models || []).length} model dari ${String(res.provider || "").toUpperCase()}.`);
+      } catch (err) {
+        if (!silent) showToast(err.message, true);
+      }
+    }
+
+    async function saveLlmSettings() {
+      const btn = document.getElementById("btn-save-llm");
+      btn.disabled = true;
+      btn.textContent = "Menyimpan...";
+      try {
+        const res = await apiFetch("/api/llm/settings", {
+          method: "PUT",
+          body: JSON.stringify({
+            provider: document.getElementById("llm-provider").value,
+            base_url: document.getElementById("llm-base-url").value.trim(),
+            api_key: document.getElementById("llm-api-key").value.trim(),
+            news_model: document.getElementById("llm-news-model").value.trim(),
+            analyst_model: document.getElementById("llm-analyst-model").value.trim(),
+            brain_model: document.getElementById("llm-brain-model").value.trim(),
+            fallback_model: document.getElementById("llm-fallback-model").value.trim(),
+            test_connection: document.getElementById("llm-test-conn").checked,
+          }),
+        });
+        showToast(`Model AI disimpan (${String(res.llm.resolved_provider || "").toUpperCase()} · ${res.llm.news_model})!`);
+        closeLlmModal();
+        await loadOverview();
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "💾 Tes & Simpan Pengaturan AI";
+      }
+    }
+
     async function apiFetch(url, opts = {}) {
       const res = await fetch(url, { ...opts, headers: { ...getHeaders(), ...(opts.headers || {}) } });
       if (res.status === 401) {
@@ -1351,6 +1531,17 @@
       latestAgents = data.agents || [];
       latestAccounts = data.accounts || [];
       latestActiveAccountId = data.active_account ? data.active_account.account_id : null;
+      const llmInfo = cfg.llm || {};
+      const provLabel = String(llmInfo.resolved_provider || llmInfo.provider || "google").toUpperCase();
+      const modLabel = llmInfo.news_model || (cfg.models && cfg.models.news) || "-";
+      const llmEl = document.getElementById("sidebar-llm-info");
+      if (llmEl) {
+        llmEl.textContent = `AI: ${provLabel} · ${modLabel}`;
+      }
+      const topLlmBtn = document.getElementById("topbar-llm-btn");
+      if (topLlmBtn) {
+        topLlmBtn.textContent = `🤖 ${provLabel}: ${modLabel}`;
+      }
       accountCurrency = String(cfg.currency || (mt5.account && mt5.account.currency) || "USD").toUpperCase();
       accountIsCent = Boolean(cfg.is_cent || (mt5.account && mt5.account.is_cent));
       accountType = String(cfg.account_type || (mt5.account && mt5.account.account_type) || (cfg.demo_only ? "DEMO" : "REAL")).toUpperCase();

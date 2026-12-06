@@ -23,8 +23,8 @@ from agents.meta_brain_agent import MetaBrainAgent
 from agents.risk_agent import MoneyManagementAgent
 from analytics import _to_local, build_period_recaps_and_calendar, compute_trade_stats
 from backtester import HistoricalBacktester
-from config import Settings, apply_account_profile
-from gemini_client import GeminiStructuredClient
+from config import Settings, apply_account_profile, apply_llm_profile
+from gemini_client import GeminiStructuredClient, resolve_provider_and_base_url
 from indicators import compute_ema_series
 from mt5_bridge import MT5Bridge
 from orchestrator import TradingOrchestrator
@@ -122,6 +122,23 @@ class AccountSaveRequest(BaseModel):
 class AccountActivateRequest(BaseModel):
     verify_connection: bool = True
     auto_detect_mode: bool = False
+
+
+class LlmModelsFetchRequest(BaseModel):
+    provider: str = "auto"
+    base_url: str = ""
+    api_key: str = ""
+
+
+class LlmSettingsUpdateRequest(BaseModel):
+    provider: str = "auto"
+    base_url: str = ""
+    api_key: str = ""
+    analyst_model: str = Field(min_length=1, max_length=120)
+    news_model: str = Field(min_length=1, max_length=120)
+    brain_model: str = Field(min_length=1, max_length=120)
+    fallback_model: str = Field(default="", max_length=120)
+    test_connection: bool = True
 
 
 _SESSION_COOKIE_NAME = "mt5_session"
@@ -318,7 +335,26 @@ def create_app(
     mk_bridge = bridge_factory or MT5Bridge
 
     def _runtime_cfg() -> Settings:
-        return apply_account_profile(cfg, storage.get_active_mt5_account())
+        resolved = apply_account_profile(cfg, storage.get_active_mt5_account())
+        return apply_llm_profile(resolved, storage.get_llm_settings())
+
+    def _sanitized_llm_info(rcfg: Settings) -> dict[str, object]:
+        prov, url = resolve_provider_and_base_url(
+            rcfg.gemini_api_key, provider=rcfg.llm_provider, base_url=rcfg.llm_base_url
+        )
+        clean_key = (rcfg.gemini_api_key or "").strip()
+        has_key = bool(clean_key and clean_key != "your_gemini_api_key_here")
+        return {
+            "provider": rcfg.llm_provider,
+            "resolved_provider": prov,
+            "base_url": url,
+            "has_api_key": has_key,
+            "api_key_masked": storage.mask_api_key(clean_key),
+            "analyst_model": rcfg.gemini_analyst_model,
+            "news_model": rcfg.gemini_news_model,
+            "brain_model": rcfg.gemini_brain_model,
+            "fallback_model": rcfg.gemini_fallback_model,
+        }
 
     def _verify_mt5_profile(profile_cfg: Settings) -> dict[str, Any]:
         bridge = mk_bridge(profile_cfg)
@@ -609,6 +645,7 @@ def create_app(
                     "meta_brain": rcfg.gemini_brain_model,
                     "fallback": rcfg.gemini_fallback_model,
                 },
+                "llm": _sanitized_llm_info(rcfg),
                 "auth_enabled": bool(rcfg.web_dashboard_token.strip()),
             },
             "accounts": accounts,
@@ -1192,14 +1229,83 @@ def create_app(
         finally:
             orch.mt5.shutdown()
 
-    def _optional_gemini() -> Optional[GeminiStructuredClient]:
-        key = (cfg.gemini_api_key or "").strip()
+    def _optional_gemini(rcfg: Optional[Settings] = None) -> Optional[GeminiStructuredClient]:
+        target = rcfg or _runtime_cfg()
+        key = (target.gemini_api_key or "").strip()
         if not key or key == "your_gemini_api_key_here":
             return None
         try:
-            return GeminiStructuredClient(key, fallback_model=cfg.gemini_fallback_model)
+            return GeminiStructuredClient(
+                key,
+                fallback_model=target.gemini_fallback_model,
+                provider=target.llm_provider,
+                base_url=target.llm_base_url,
+            )
         except Exception:
             return None
+
+    @app.get("/api/llm/settings", dependencies=[Depends(verify_token)])
+    def get_llm_settings_api() -> dict[str, object]:
+        return _sanitized_llm_info(_runtime_cfg())
+
+    @app.post("/api/llm/models", dependencies=[Depends(verify_token)])
+    def list_llm_models_api(body: Optional[LlmModelsFetchRequest] = None) -> dict[str, object]:
+        rcfg = _runtime_cfg()
+        req = body or LlmModelsFetchRequest(
+            provider=rcfg.llm_provider, base_url=rcfg.llm_base_url, api_key=""
+        )
+        effective_key = req.api_key.strip() or rcfg.gemini_api_key
+        try:
+            return GeminiStructuredClient.list_available_models(
+                effective_key,
+                provider=req.provider,
+                base_url=req.base_url,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Gagal memuat daftar model: {exc}") from exc
+
+    @app.put("/api/llm/settings", dependencies=[Depends(verify_token)])
+    def update_llm_settings_api(body: LlmSettingsUpdateRequest) -> dict[str, object]:
+        rcfg = _runtime_cfg()
+        effective_key = body.api_key.strip() or rcfg.gemini_api_key
+        if not effective_key or effective_key == "your_gemini_api_key_here":
+            raise HTTPException(status_code=400, detail="API Key wajib diisi.")
+
+        test_reply: Optional[str] = None
+        if body.test_connection:
+            try:
+                client = GeminiStructuredClient(
+                    effective_key,
+                    fallback_model=body.fallback_model.strip(),
+                    provider=body.provider,
+                    base_url=body.base_url,
+                )
+                test_reply = client.generate_text(
+                    model=body.news_model.strip(),
+                    system_instruction="Respond briefly.",
+                    prompt="Reply with OK",
+                    temperature=0.0,
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Tes koneksi AI gagal: {exc}",
+                ) from exc
+
+        storage.save_llm_settings(
+            provider=body.provider,
+            base_url=body.base_url,
+            api_key=effective_key,
+            analyst_model=body.analyst_model,
+            news_model=body.news_model,
+            brain_model=body.brain_model,
+            fallback_model=body.fallback_model,
+        )
+        return {
+            "ok": True,
+            "llm": _sanitized_llm_info(_runtime_cfg()),
+            "test_reply": test_reply,
+        }
 
     @app.get("/api/agents", dependencies=[Depends(verify_token)])
     def list_agents() -> dict[str, object]:
@@ -1235,7 +1341,7 @@ def create_app(
                 settings=rcfg,
                 storage=storage,
                 mt5_live=mt5_live,
-                gemini=_optional_gemini(),
+                gemini=_optional_gemini(rcfg),
             )
             return {"ok": True, **res}
         except ValueError as exc:
@@ -1256,8 +1362,9 @@ def create_app(
 
     @app.post("/api/actions/self-learn", dependencies=[Depends(verify_token)])
     def trigger_self_learning(body: SelfLearnRequest) -> dict[str, object]:
-        gemini = _optional_gemini()
-        brain = MetaBrainAgent(cfg, gemini, storage)
+        rcfg = _runtime_cfg()
+        gemini = _optional_gemini(rcfg)
+        brain = MetaBrainAgent(rcfg, gemini, storage)
         try:
             res = brain.run_self_learning(auto_apply=body.auto_apply, use_llm=gemini is not None)
             return {"ok": True, "learning": res}
