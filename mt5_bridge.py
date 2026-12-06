@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -529,19 +530,44 @@ class MT5Bridge:
 
     def _resolve_symbol(self, preferred: str) -> str:
         cli = self.client
-        info = cli.symbol_info(preferred)
+        pref = (preferred or "XAUUSD").strip()
+        if not pref or pref.startswith("#") or "GOLDMAN" in pref.upper():
+            pref = "XAUUSD"
+
+        info = cli.symbol_info(pref)
         if info is not None and int(getattr(info, "trade_mode", 4) or 0) != 0:
             if not info.visible:
-                cli.symbol_select(preferred, True)
-            return preferred
+                cli.symbol_select(pref, True)
+            return pref
 
-        candidates = [
-            s.name
-            for s in (cli.symbols_get() or [])
-            if preferred.upper() in s.name.upper() or "GOLD" in s.name.upper()
-        ]
+        pref_up = pref.upper()
+        is_gold_query = "XAU" in pref_up or "GOLD" in pref_up
+
+        def _candidate_rank(name: str) -> Optional[tuple[int, int, str]]:
+            up = name.upper()
+            if up == pref_up:
+                return (0, len(name), name)
+            if up.startswith(pref_up):
+                return (1, len(name), name)
+            if pref_up in up:
+                return (2, len(name), name)
+            if is_gold_query:
+                if "XAUUSD" in up:
+                    return (3, len(name), name)
+                if re.match(r"^GOLD([._+\-]|C|M|S|CENT|MICRO)?$", up):
+                    return (4, len(name), name)
+            return None
+
+        ranked: list[tuple[tuple[int, int, str], str]] = []
+        for sym in cli.symbols_get() or []:
+            rk = _candidate_rank(sym.name)
+            if rk is not None:
+                ranked.append((rk, sym.name))
+        ranked.sort(key=lambda item: item[0])
+
+        candidates = [name for _, name in ranked]
         tradeable: list[str] = []
-        for name in sorted(candidates, key=len):
+        for name in candidates:
             s_info = cli.symbol_info(name)
             if s_info is not None and int(getattr(s_info, "trade_mode", 4) or 0) != 0:
                 tradeable.append(name)
@@ -552,11 +578,11 @@ class MT5Bridge:
             return chosen
         if info is not None:
             if not info.visible:
-                cli.symbol_select(preferred, True)
-            return preferred
+                cli.symbol_select(pref, True)
+            return pref
         if not candidates:
-            raise RuntimeError(f"Symbol '{preferred}' tidak ditemukan di Market Watch broker.")
-        chosen = sorted(candidates, key=len)[0]
+            raise RuntimeError(f"Symbol '{pref}' tidak ditemukan di Market Watch broker.")
+        chosen = candidates[0]
         cli.symbol_select(chosen, True)
         return chosen
 

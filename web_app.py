@@ -648,6 +648,8 @@ def create_app(
         detected_currency: Optional[str] = None
         detected_cent: Optional[bool] = None
         detected_symbol = body.symbol.strip() or "XAUUSD"
+        if detected_symbol.startswith("#") or "GOLDMAN" in detected_symbol.upper():
+            detected_symbol = "XAUUSD"
 
         if body.activate and body.verify_connection:
             candidate_cfg = apply_account_profile(

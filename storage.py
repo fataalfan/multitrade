@@ -242,6 +242,15 @@ class BotStorage:
                     """
                 )
                 self._bump_mt5_account_epoch(conn)
+            cur_sym = conn.execute(
+                """
+                UPDATE mt5_accounts
+                SET symbol = 'XAUUSD'
+                WHERE symbol LIKE '#%' OR LOWER(symbol) LIKE '%goldman%' OR TRIM(symbol) = ''
+                """
+            )
+            if cur_sym.rowcount:
+                self._bump_mt5_account_epoch(conn)
 
     def save_news_assessment(self, assessment: NewsAssessment) -> None:
         with self._connect() as conn:
@@ -1194,6 +1203,8 @@ class BotStorage:
         clean_label = label.strip() or f"Akun {login}"
         clean_server = server.strip()
         clean_symbol = symbol.strip() or "XAUUSD"
+        if clean_symbol.startswith("#") or "GOLDMAN" in clean_symbol.upper():
+            clean_symbol = "XAUUSD"
         if not clean_server:
             raise ValueError("Server broker tidak boleh kosong.")
         aid = (account_id or "").strip() or f"acc_{int(login)}_{clean_server.lower().replace(' ', '_')[:24]}"
@@ -1309,6 +1320,8 @@ class BotStorage:
             cur_mode = str(row["account_mode"] or "AUTO").upper()
             new_mode = "AUTO" if update_demo_only else cur_mode
             new_sym = symbol.strip() if symbol else str(row["symbol"])
+            if not new_sym or new_sym.startswith("#") or "GOLDMAN" in new_sym.upper():
+                new_sym = "XAUUSD"
             changed = (
                 int(row["demo_only"]) != new_demo
                 or cur_mode != new_mode

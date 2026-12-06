@@ -849,7 +849,7 @@ class TestWebDashboard(unittest.TestCase):
                 );
                 INSERT INTO mt5_accounts VALUES (
                     'acc_186228889', 'real', 186228889, 'pw', 'HFMarketsGlobal-Live12',
-                    'XAUUSD', 1, 'DEMO', 'IDR', 0, 1, '2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z'
+                    '#GoldmanSachs', 1, 'DEMO', 'IDR', 0, 1, '2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z'
                 );
                 """
             )
@@ -861,6 +861,7 @@ class TestWebDashboard(unittest.TestCase):
             self.assertIsNotNone(active)
             self.assertFalse(active["demo_only"])
             self.assertEqual(active["account_mode"], "AUTO")
+            self.assertEqual(active["symbol"], "XAUUSD")
             sanitized = healed_storage.list_mt5_accounts()[0]
             self.assertEqual(sanitized["account_type"], "REAL")
             self.assertEqual(sanitized["currency"], "")
@@ -895,8 +896,24 @@ class TestWebDashboard(unittest.TestCase):
                     trade_mode=current_acc["trade_mode"],
                 ),
                 terminal_info=lambda: SimpleNamespace(trade_allowed=True, connected=True),
-                symbol_info=lambda s: SimpleNamespace(name="XAUUSDc", visible=True, trade_mode=4) if s == "XAUUSDc" else None,
-                symbols_get=lambda: [SimpleNamespace(name="XAUUSDc")],
+                symbol_info=lambda s: (
+                    SimpleNamespace(name="#GoldmanSachs", visible=True, trade_mode=4)
+                    if s == "#GoldmanSachs"
+                    else (
+                        SimpleNamespace(name="XAUUSD", visible=True, trade_mode=0)
+                        if s == "XAUUSD"
+                        else (
+                            SimpleNamespace(name="XAUUSDc", visible=True, trade_mode=4)
+                            if s == "XAUUSDc"
+                            else None
+                        )
+                    )
+                ),
+                symbols_get=lambda: [
+                    SimpleNamespace(name="#GoldmanSachs"),
+                    SimpleNamespace(name="XAUUSD"),
+                    SimpleNamespace(name="XAUUSDc"),
+                ],
                 symbol_select=lambda s, e: True,
             )
 
@@ -907,6 +924,7 @@ class TestWebDashboard(unittest.TestCase):
             bridge._rpyc_client = fake_cli  # type: ignore[assignment]
             bridge.connect()
             self.assertEqual(login_calls, [(186228889, "HFMarketsGlobal-Live12")])
+            self.assertEqual(bridge.symbol, "XAUUSDc")
             info = bridge.get_account_info()
             self.assertEqual(info["login"], 186228889)
             self.assertEqual(info["account_type"], "REAL")
