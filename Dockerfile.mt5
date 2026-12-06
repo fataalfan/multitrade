@@ -1,0 +1,5 @@
+FROM ghcr.io/gmag11/metatrader5-docker:2.3
+
+COPY docker/mt5_start.sh /Metatrader/start.sh
+RUN sed -i 's/\r$//' /Metatrader/start.sh \
+    && chmod +x /Metatrader/start.sh

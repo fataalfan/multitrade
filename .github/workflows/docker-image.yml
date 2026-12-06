@@ -103,10 +103,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push SemVer Docker image
+      - name: Build and push SemVer Bot image (Linux Native)
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: Dockerfile
           push: true
           build-args: |
             BOT_VERSION=${{ steps.semver.outputs.version }}
@@ -115,8 +116,20 @@ jobs:
             ghcr.io/${{ steps.semver.outputs.image_lower }}:${{ steps.semver.outputs.minor }}
             ghcr.io/${{ steps.semver.outputs.image_lower }}:${{ steps.semver.outputs.major }}
             ghcr.io/${{ steps.semver.outputs.image_lower }}:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=bot
+          cache-to: type=gha,mode=max,scope=bot
+
+      - name: Build and push SemVer MT5 Wine image (KasmVNC + RPyC)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.mt5
+          push: true
+          tags: |
+            ghcr.io/${{ steps.semver.outputs.image_lower }}-mt5:${{ steps.semver.outputs.version }}
+            ghcr.io/${{ steps.semver.outputs.image_lower }}-mt5:latest
+          cache-from: type=gha,scope=mt5
+          cache-to: type=gha,mode=max,scope=mt5
 
   deploy-vps:
     needs: build-and-release
@@ -151,23 +164,25 @@ jobs:
           printf '%s\n' "${VPS_SSH_KEY}" | tr -d '\r' > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
 
-      - name: Sync docker-compose.yml & Deploy SemVer container to VPS
+      - name: Sync docker-compose.yml & Deploy SemVer containers to VPS
         run: |
           set -euo pipefail
           SSH_OPTS="-i ~/.ssh/id_deploy -p ${VPS_PORT} -o StrictHostKeyChecking=accept-new"
           SCP_OPTS="-i ~/.ssh/id_deploy -P ${VPS_PORT} -o StrictHostKeyChecking=accept-new"
           TARGET_IMAGE="${IMAGE_REPO}:${SEMVER}"
+          TARGET_MT5_IMAGE="${IMAGE_REPO}-mt5:${SEMVER}"
 
-          echo "Deploying ${TARGET_IMAGE} to ${VPS_USER}@${VPS_HOST}:${VPS_PORT}..."
+          echo "Deploying ${TARGET_IMAGE} + ${TARGET_MT5_IMAGE} to ${VPS_USER}@${VPS_HOST}:${VPS_PORT}..."
           ssh ${SSH_OPTS} "${VPS_USER}@${VPS_HOST}" "mkdir -p /opt/mt5-bot"
           scp ${SCP_OPTS} docker-compose.yml "${VPS_USER}@${VPS_HOST}:/opt/mt5-bot/docker-compose.yml"
 
-          ssh ${SSH_OPTS} "${VPS_USER}@${VPS_HOST}" bash -s -- "${TARGET_IMAGE}" "${SEMVER}" "${GHCR_LOGIN_USER}" "${GHCR_LOGIN_TOKEN}" <<'ENDSSH'
+          ssh ${SSH_OPTS} "${VPS_USER}@${VPS_HOST}" bash -s -- "${TARGET_IMAGE}" "${TARGET_MT5_IMAGE}" "${SEMVER}" "${GHCR_LOGIN_USER}" "${GHCR_LOGIN_TOKEN}" <<'ENDSSH'
             set -euo pipefail
             TARGET_IMAGE="$1"
-            SEMVER="$2"
-            GHCR_USER="$3"
-            GHCR_TOKEN="$4"
+            TARGET_MT5_IMAGE="$2"
+            SEMVER="$3"
+            GHCR_USER="$4"
+            GHCR_TOKEN="$5"
 
             cd /opt/mt5-bot
             if [ ! -f .env ]; then
@@ -188,9 +203,10 @@ jobs:
             }
 
             upsert_env "BOT_IMAGE" "${TARGET_IMAGE}"
+            upsert_env "MT5_IMAGE" "${TARGET_MT5_IMAGE}"
             upsert_env "BOT_VERSION" "${SEMVER}"
 
-            docker compose pull mt5-bot caddy
+            docker compose pull
             docker compose up -d --remove-orphans
             docker image prune -f
             docker compose ps

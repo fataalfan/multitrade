@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import json
+import threading
 import time
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from config import Settings
@@ -13,8 +16,325 @@ from models import ClosedTradeRecord, ExecutionResult, MarketSnapshot
 
 try:
     import MetaTrader5 as mt5
-except ImportError:  # Allows running tests or inspecting code without MT5 installed
+except ImportError:  # Allows running on Linux (via RPyC) or offline tests without Windows MT5 wheel
     mt5 = None  # type: ignore[assignment]
+
+try:
+    import rpyc
+except ImportError:
+    rpyc = None  # type: ignore[assignment]
+
+
+_RPYC_REMOTE_HELPERS = """
+import json as _rpyc_json
+from datetime import datetime as _rpyc_dt, timezone as _rpyc_tz
+import MetaTrader5 as _rpyc_mt5
+
+def _rpyc_const(name):
+    return getattr(_rpyc_mt5, name)
+
+def _rpyc_initialize(kw_json):
+    kw = _rpyc_json.loads(kw_json)
+    return bool(_rpyc_mt5.initialize(**kw))
+
+def _rpyc_shutdown():
+    return _rpyc_mt5.shutdown()
+
+def _rpyc_last_error():
+    err = _rpyc_mt5.last_error()
+    return _rpyc_json.dumps([int(err[0]), str(err[1])]) if err else _rpyc_json.dumps([0, ""])
+
+def _rpyc_account_info():
+    a = _rpyc_mt5.account_info()
+    if a is None:
+        return None
+    return _rpyc_json.dumps({
+        "login": int(a.login),
+        "server": str(a.server),
+        "currency": str(a.currency),
+        "leverage": int(a.leverage),
+        "balance": float(a.balance),
+        "equity": float(a.equity),
+        "margin": float(a.margin),
+        "margin_free": float(a.margin_free),
+        "profit": float(a.profit),
+        "trade_mode": int(a.trade_mode),
+    })
+
+def _rpyc_terminal_info():
+    t = _rpyc_mt5.terminal_info()
+    if t is None:
+        return None
+    return _rpyc_json.dumps({
+        "trade_allowed": bool(getattr(t, "trade_allowed", True)),
+        "connected": bool(getattr(t, "connected", True)),
+    })
+
+def _rpyc_symbol_info(sym):
+    s = _rpyc_mt5.symbol_info(sym)
+    if s is None:
+        return None
+    return _rpyc_json.dumps({
+        "name": str(s.name),
+        "visible": bool(s.visible),
+        "digits": int(s.digits),
+        "point": float(s.point),
+        "trade_tick_size": float(s.trade_tick_size),
+        "trade_tick_value": float(s.trade_tick_value),
+        "volume_min": float(s.volume_min),
+        "volume_max": float(s.volume_max),
+        "volume_step": float(s.volume_step),
+        "filling_mode": int(s.filling_mode),
+        "trade_stops_level": int(getattr(s, "trade_stops_level", 0) or 0),
+    })
+
+def _rpyc_symbol_select(sym, enable):
+    return bool(_rpyc_mt5.symbol_select(sym, bool(enable)))
+
+def _rpyc_symbols_get():
+    syms = _rpyc_mt5.symbols_get() or []
+    return _rpyc_json.dumps([str(s.name) for s in syms])
+
+def _rpyc_symbol_info_tick(sym):
+    t = _rpyc_mt5.symbol_info_tick(sym)
+    if t is None:
+        return None
+    return _rpyc_json.dumps({
+        "time": int(t.time),
+        "time_msc": int(getattr(t, "time_msc", 0) or int(t.time) * 1000),
+        "bid": float(t.bid),
+        "ask": float(t.ask),
+    })
+
+def _rpyc_rates_to_json(raw):
+    if raw is None or len(raw) == 0:
+        return None
+    names = getattr(raw.dtype, "names", None) or ()
+    has_tv = "tick_volume" in names
+    has_sp = "spread" in names
+    out = [
+        {
+            "time": int(r["time"]),
+            "open": float(r["open"]),
+            "high": float(r["high"]),
+            "low": float(r["low"]),
+            "close": float(r["close"]),
+            "tick_volume": int(r["tick_volume"]) if has_tv else 1,
+            "spread": int(r["spread"]) if has_sp else 0,
+        }
+        for r in raw
+    ]
+    return _rpyc_json.dumps(out)
+
+def _rpyc_copy_rates_from_pos(sym, tf, start_pos, count):
+    return _rpyc_rates_to_json(_rpyc_mt5.copy_rates_from_pos(sym, int(tf), int(start_pos), int(count)))
+
+def _rpyc_copy_rates_range(sym, tf, ts_from, ts_to):
+    df = _rpyc_dt.fromtimestamp(float(ts_from), tz=_rpyc_tz.utc)
+    dt = _rpyc_dt.fromtimestamp(float(ts_to), tz=_rpyc_tz.utc)
+    return _rpyc_rates_to_json(_rpyc_mt5.copy_rates_range(sym, int(tf), df, dt))
+
+def _rpyc_positions_get(sym=None, ticket=None):
+    if ticket is not None:
+        ps = _rpyc_mt5.positions_get(ticket=int(ticket)) or []
+    elif sym is not None:
+        ps = _rpyc_mt5.positions_get(symbol=sym) or []
+    else:
+        ps = _rpyc_mt5.positions_get() or []
+    return _rpyc_json.dumps([
+        {
+            "ticket": int(p.ticket),
+            "symbol": str(p.symbol),
+            "type": int(p.type),
+            "volume": float(p.volume),
+            "price_open": float(p.price_open),
+            "price_current": float(getattr(p, "price_current", p.price_open)),
+            "sl": float(p.sl),
+            "tp": float(p.tp),
+            "profit": float(p.profit),
+            "swap": float(p.swap),
+            "magic": int(p.magic),
+            "time": int(p.time),
+            "comment": str(p.comment),
+        }
+        for p in ps
+    ])
+
+def _rpyc_history_deals_get(ts_from, ts_to):
+    df = _rpyc_dt.fromtimestamp(float(ts_from), tz=_rpyc_tz.utc)
+    dt = _rpyc_dt.fromtimestamp(float(ts_to), tz=_rpyc_tz.utc)
+    deals = _rpyc_mt5.history_deals_get(df, dt) or []
+    return _rpyc_json.dumps([
+        {
+            "ticket": int(d.ticket),
+            "order": int(d.order),
+            "symbol": str(d.symbol),
+            "type": int(d.type),
+            "entry": int(d.entry),
+            "volume": float(d.volume),
+            "price": float(d.price),
+            "profit": float(d.profit),
+            "swap": float(d.swap),
+            "commission": float(d.commission),
+            "magic": int(d.magic),
+            "time": int(d.time),
+            "comment": str(d.comment),
+        }
+        for d in deals
+    ])
+
+def _rpyc_order_send(req_json):
+    req = _rpyc_json.loads(req_json)
+    res = _rpyc_mt5.order_send(req)
+    if res is None:
+        return None
+    return _rpyc_json.dumps({
+        "retcode": int(res.retcode),
+        "order": int(getattr(res, "order", 0) or 0),
+        "price": float(getattr(res, "price", 0.0) or 0.0),
+        "comment": str(getattr(res, "comment", "")),
+    })
+"""
+
+
+class _RemoteRatesList(list):
+    """List of rate dicts exposing `.dtype.names` so caller parsing works identically to numpy."""
+
+    dtype = SimpleNamespace(
+        names=("time", "open", "high", "low", "close", "tick_volume", "spread")
+    )
+
+
+class _RPyCMT5Client:
+    """Thread-safe JSON-over-RPyC client speaking to Windows Python + MetaTrader5 inside Wine."""
+
+    def __init__(self, host: str, port: int = 8001, timeout: int = 25) -> None:
+        if rpyc is None:
+            raise RuntimeError("Package 'rpyc' belum terinstall untuk koneksi MT5 Linux.")
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self._lock = threading.RLock()
+        self._conn: Any = None
+        self._consts: dict[str, Any] = {}
+
+    def _ensure_conn(self) -> Any:
+        if self._conn is not None:
+            try:
+                self._conn.ping()
+                return self._conn
+            except Exception:
+                self._close_conn()
+
+        conn = rpyc.classic.connect(self.host, self.port)
+        conn._config["sync_request_timeout"] = self.timeout
+        conn.execute(_RPYC_REMOTE_HELPERS)
+        self._conn = conn
+        return conn
+
+    def _close_conn(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
+    def _call(self, fn_name: str, *args: Any) -> Any:
+        with self._lock:
+            for attempt in range(2):
+                try:
+                    conn = self._ensure_conn()
+                    fn = conn.namespace[fn_name]
+                    return fn(*args)
+                except Exception:
+                    self._close_conn()
+                    if attempt == 1:
+                        raise
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if name in self._consts:
+            return self._consts[name]
+        val = self._call("_rpyc_const", name)
+        self._consts[name] = val
+        return val
+
+    def initialize(self, **kwargs: Any) -> bool:
+        return bool(self._call("_rpyc_initialize", json.dumps(kwargs)))
+
+    def shutdown(self) -> None:
+        # Close only the RPyC TCP socket so the shared MT5 terminal inside Wine stays warm
+        self._close_conn()
+
+    def last_error(self) -> tuple[int, str]:
+        raw = self._call("_rpyc_last_error")
+        arr = json.loads(raw)
+        return int(arr[0]), str(arr[1])
+
+    def account_info(self) -> Optional[SimpleNamespace]:
+        raw = self._call("_rpyc_account_info")
+        return SimpleNamespace(**json.loads(raw)) if raw else None
+
+    def terminal_info(self) -> Optional[SimpleNamespace]:
+        raw = self._call("_rpyc_terminal_info")
+        return SimpleNamespace(**json.loads(raw)) if raw else None
+
+    def symbol_info(self, symbol: str) -> Optional[SimpleNamespace]:
+        raw = self._call("_rpyc_symbol_info", symbol)
+        return SimpleNamespace(**json.loads(raw)) if raw else None
+
+    def symbol_select(self, symbol: str, enable: bool) -> bool:
+        return bool(self._call("_rpyc_symbol_select", symbol, enable))
+
+    def symbols_get(self) -> list[SimpleNamespace]:
+        raw = self._call("_rpyc_symbols_get")
+        return [SimpleNamespace(name=n) for n in (json.loads(raw) if raw else [])]
+
+    def symbol_info_tick(self, symbol: str) -> Optional[SimpleNamespace]:
+        raw = self._call("_rpyc_symbol_info_tick", symbol)
+        return SimpleNamespace(**json.loads(raw)) if raw else None
+
+    def copy_rates_from_pos(
+        self, symbol: str, timeframe: int, start_pos: int, count: int
+    ) -> Optional[_RemoteRatesList]:
+        raw = self._call("_rpyc_copy_rates_from_pos", symbol, timeframe, start_pos, count)
+        return _RemoteRatesList(json.loads(raw)) if raw else None
+
+    def copy_rates_range(
+        self, symbol: str, timeframe: int, date_from: datetime, date_to: datetime
+    ) -> Optional[_RemoteRatesList]:
+        ts_from = (
+            date_from if date_from.tzinfo else date_from.replace(tzinfo=timezone.utc)
+        ).timestamp()
+        ts_to = (
+            date_to if date_to.tzinfo else date_to.replace(tzinfo=timezone.utc)
+        ).timestamp()
+        raw = self._call("_rpyc_copy_rates_range", symbol, timeframe, ts_from, ts_to)
+        return _RemoteRatesList(json.loads(raw)) if raw else None
+
+    def positions_get(
+        self, symbol: Optional[str] = None, ticket: Optional[int] = None
+    ) -> list[SimpleNamespace]:
+        raw = self._call("_rpyc_positions_get", symbol, ticket)
+        return [SimpleNamespace(**d) for d in (json.loads(raw) if raw else [])]
+
+    def history_deals_get(
+        self, date_from: datetime, date_to: datetime
+    ) -> list[SimpleNamespace]:
+        ts_from = (
+            date_from if date_from.tzinfo else date_from.replace(tzinfo=timezone.utc)
+        ).timestamp()
+        ts_to = (
+            date_to if date_to.tzinfo else date_to.replace(tzinfo=timezone.utc)
+        ).timestamp()
+        raw = self._call("_rpyc_history_deals_get", ts_from, ts_to)
+        return [SimpleNamespace(**d) for d in (json.loads(raw) if raw else [])]
+
+    def order_send(self, request: dict[str, Any]) -> Optional[SimpleNamespace]:
+        raw = self._call("_rpyc_order_send", json.dumps(request))
+        return SimpleNamespace(**json.loads(raw)) if raw else None
 
 
 @dataclass(frozen=True)
@@ -42,6 +362,22 @@ class MT5Bridge:
         self._resolved_symbol: Optional[str] = None
         self._broker_offset_sec: Optional[int] = None
         self._broker_offset_checked_at: float = 0.0
+        self._rpyc_client: Optional[_RPyCMT5Client] = None
+
+    @property
+    def client(self) -> Any:
+        if self.settings.mt5_rpyc_host:
+            if self._rpyc_client is None:
+                self._rpyc_client = _RPyCMT5Client(
+                    self.settings.mt5_rpyc_host,
+                    self.settings.mt5_rpyc_port,
+                )
+            return self._rpyc_client
+        if mt5 is None:
+            raise RuntimeError(
+                "Package 'MetaTrader5' belum terinstall. Di Linux set MT5_RPYC_HOST (misal: mt5)."
+            )
+        return mt5
 
     def get_broker_utc_offset_seconds(self) -> int:
         """Auto-detect broker server timezone offset vs UTC (rounded to 30m)."""
@@ -57,7 +393,7 @@ class MT5Bridge:
         if is_weekend_closed:
             return self._broker_offset_sec if self._broker_offset_sec is not None else 7200
         try:
-            tick = mt5.symbol_info_tick(self.symbol)
+            tick = self.client.symbol_info_tick(self.symbol)
             if tick is not None and tick.time > 0:
                 diff = float(tick.time) - time.time()
                 if -43200 <= diff <= 50400:
@@ -70,11 +406,8 @@ class MT5Bridge:
         return self._broker_offset_sec if self._broker_offset_sec is not None else 7200
 
     def connect(self) -> None:
-        """Initialize connection to the local MT5 desktop terminal."""
-        if mt5 is None:
-            raise RuntimeError(
-                "Package 'MetaTrader5' belum terinstall. Jalankan: pip install -r requirements.txt"
-            )
+        """Initialize connection to the local MT5 terminal or remote Linux RPyC bridge."""
+        cli = self.client
 
         init_kwargs: dict[str, Any] = {}
         if self.settings.mt5_path:
@@ -84,45 +417,56 @@ class MT5Bridge:
             init_kwargs["password"] = self.settings.mt5_password
             init_kwargs["server"] = self.settings.mt5_server
 
-        if not mt5.initialize(**init_kwargs):
-            code, msg = mt5.last_error()
-            raise RuntimeError(f"Gagal initialize MT5 ({code}): {msg}")
+        if not cli.initialize(**init_kwargs):
+            if self.settings.mt5_rpyc_host and "path" in init_kwargs:
+                kw_no_path = {k: v for k, v in init_kwargs.items() if k != "path"}
+                if not cli.initialize(**kw_no_path):
+                    code, msg = cli.last_error()
+                    raise RuntimeError(f"Gagal initialize MT5 RPyC ({code}): {msg}")
+            else:
+                code, msg = cli.last_error()
+                raise RuntimeError(f"Gagal initialize MT5 ({code}): {msg}")
 
         self._connected = True
         self._enforce_demo_guardrail()
         self._resolved_symbol = self._resolve_symbol(self.settings.mt5_symbol)
 
     def shutdown(self) -> None:
-        if mt5 is not None and self._connected:
-            mt5.shutdown()
+        if self._connected:
+            try:
+                self.client.shutdown()
+            except Exception:
+                pass
             self._connected = False
 
     def _enforce_demo_guardrail(self) -> None:
-        acc = mt5.account_info()
+        cli = self.client
+        acc = cli.account_info()
         if acc is None:
             raise RuntimeError("MT5 belum login ke akun trading.")
-        if self.settings.demo_only and acc.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
+        if self.settings.demo_only and acc.trade_mode != cli.ACCOUNT_TRADE_MODE_DEMO:
             raise PermissionError(
                 f"DEMO_ONLY=true aktif, tetapi akun #{acc.login} bukan akun DEMO "
                 f"(trade_mode={acc.trade_mode}). Eksekusi diblokir demi keamanan."
             )
 
     def _resolve_symbol(self, preferred: str) -> str:
-        info = mt5.symbol_info(preferred)
+        cli = self.client
+        info = cli.symbol_info(preferred)
         if info is not None:
             if not info.visible:
-                mt5.symbol_select(preferred, True)
+                cli.symbol_select(preferred, True)
             return preferred
 
         candidates = [
             s.name
-            for s in (mt5.symbols_get() or [])
+            for s in (cli.symbols_get() or [])
             if preferred.upper() in s.name.upper() or "GOLD" in s.name.upper()
         ]
         if not candidates:
             raise RuntimeError(f"Symbol '{preferred}' tidak ditemukan di Market Watch broker.")
         chosen = sorted(candidates, key=len)[0]
-        mt5.symbol_select(chosen, True)
+        cli.symbol_select(chosen, True)
         return chosen
 
     @property
@@ -132,10 +476,11 @@ class MT5Bridge:
         return self._resolved_symbol
 
     def get_account_info(self) -> dict[str, Any]:
-        acc = mt5.account_info()
+        cli = self.client
+        acc = cli.account_info()
         if acc is None:
             raise RuntimeError("Gagal membaca account_info dari MT5.")
-        term = mt5.terminal_info()
+        term = cli.terminal_info()
         return {
             "login": acc.login,
             "server": acc.server,
@@ -147,22 +492,23 @@ class MT5Bridge:
             "margin_free": float(acc.margin_free),
             "profit": float(acc.profit),
             "trade_mode": int(acc.trade_mode),
-            "is_demo": acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO,
+            "is_demo": acc.trade_mode == cli.ACCOUNT_TRADE_MODE_DEMO,
             "algo_trading_enabled": bool(term.trade_allowed) if term is not None else True,
         }
 
     def get_symbol_spec(self) -> SymbolSpec:
-        info = mt5.symbol_info(self.symbol)
+        cli = self.client
+        info = cli.symbol_info(self.symbol)
         if info is None:
             raise RuntimeError(f"Gagal membaca symbol_info untuk {self.symbol}")
 
         # Bitmask: 1 = FOK, 2 = IOC
         if info.filling_mode & 2:
-            filling = mt5.ORDER_FILLING_IOC
+            filling = cli.ORDER_FILLING_IOC
         elif info.filling_mode & 1:
-            filling = mt5.ORDER_FILLING_FOK
+            filling = cli.ORDER_FILLING_FOK
         else:
-            filling = mt5.ORDER_FILLING_RETURN
+            filling = cli.ORDER_FILLING_RETURN
 
         return SymbolSpec(
             name=info.name,
@@ -180,7 +526,7 @@ class MT5Bridge:
     def get_tick(self, spec: Optional[SymbolSpec] = None) -> dict[str, Any]:
         """Fast tick lookup for sub-second scalping loop."""
         s = spec or self.get_symbol_spec()
-        tick = mt5.symbol_info_tick(self.symbol)
+        tick = self.client.symbol_info_tick(self.symbol)
         if tick is None:
             raise RuntimeError(f"Tick tidak tersedia untuk {self.symbol}")
         bid = round(float(tick.bid), s.digits)
@@ -195,17 +541,18 @@ class MT5Bridge:
 
     def get_rates(self, timeframe: str, bars: int = 150) -> list[dict[str, float | int]]:
         """Fetch raw OHLCV dicts for one timeframe ('H4', 'H1', 'M15', 'M5', or 'M1')."""
+        cli = self.client
         tf_map = {
-            "H4": mt5.TIMEFRAME_H4,
-            "H1": mt5.TIMEFRAME_H1,
-            "M15": mt5.TIMEFRAME_M15,
-            "M5": mt5.TIMEFRAME_M5,
-            "M1": mt5.TIMEFRAME_M1,
+            "H4": cli.TIMEFRAME_H4,
+            "H1": cli.TIMEFRAME_H1,
+            "M15": cli.TIMEFRAME_M15,
+            "M5": cli.TIMEFRAME_M5,
+            "M1": cli.TIMEFRAME_M1,
         }
         tf_const = tf_map[timeframe.upper()]
-        raw = mt5.copy_rates_from_pos(self.symbol, tf_const, 0, bars)
+        raw = cli.copy_rates_from_pos(self.symbol, tf_const, 0, bars)
         if raw is None or len(raw) < 10:
-            code, msg = mt5.last_error()
+            code, msg = cli.last_error()
             got = 0 if raw is None else len(raw)
             raise RuntimeError(
                 f"Data candle {self.symbol} {timeframe} tidak mencukupi (got={got}, err={code}:{msg})."
@@ -230,12 +577,13 @@ class MT5Bridge:
         date_to_utc: datetime,
     ) -> list[dict[str, float | int]]:
         """Fetch historical OHLCV dicts in a UTC window with timestamps normalized to UTC epoch."""
+        cli = self.client
         tf_map = {
-            "H4": mt5.TIMEFRAME_H4,
-            "H1": mt5.TIMEFRAME_H1,
-            "M15": mt5.TIMEFRAME_M15,
-            "M5": mt5.TIMEFRAME_M5,
-            "M1": mt5.TIMEFRAME_M1,
+            "H4": cli.TIMEFRAME_H4,
+            "H1": cli.TIMEFRAME_H1,
+            "M15": cli.TIMEFRAME_M15,
+            "M5": cli.TIMEFRAME_M5,
+            "M1": cli.TIMEFRAME_M1,
         }
         tf_const = tf_map[timeframe.upper()]
         df = date_from_utc if date_from_utc.tzinfo else date_from_utc.replace(tzinfo=timezone.utc)
@@ -243,7 +591,7 @@ class MT5Bridge:
         offset = self.get_broker_utc_offset_seconds()
         broker_from = df.astimezone(timezone.utc) + timedelta(seconds=offset)
         broker_to = dt.astimezone(timezone.utc) + timedelta(seconds=offset)
-        raw = mt5.copy_rates_range(self.symbol, tf_const, broker_from, broker_to)
+        raw = cli.copy_rates_range(self.symbol, tf_const, broker_from, broker_to)
         if raw is None or len(raw) == 0:
             return []
         has_tick_vol = "tick_volume" in (raw.dtype.names or ())
@@ -263,21 +611,22 @@ class MT5Bridge:
 
     def get_market_snapshot(self, bars: int = 240) -> MarketSnapshot:
         """Fetch H4, H1, M15, M5, M1 candles and live Bid/Ask for XAUUSD."""
+        cli = self.client
         spec = self.get_symbol_spec()
-        tick = mt5.symbol_info_tick(self.symbol)
+        tick = cli.symbol_info_tick(self.symbol)
         if tick is None:
             raise RuntimeError(f"Gagal membaca tick terbaru untuk {self.symbol}")
 
         tf_map = {
-            "H4": mt5.TIMEFRAME_H4,
-            "H1": mt5.TIMEFRAME_H1,
-            "M15": mt5.TIMEFRAME_M15,
-            "M5": mt5.TIMEFRAME_M5,
-            "M1": mt5.TIMEFRAME_M1,
+            "H4": cli.TIMEFRAME_H4,
+            "H1": cli.TIMEFRAME_H1,
+            "M15": cli.TIMEFRAME_M15,
+            "M5": cli.TIMEFRAME_M5,
+            "M1": cli.TIMEFRAME_M1,
         }
         summaries = {}
         for label, tf_const in tf_map.items():
-            raw = mt5.copy_rates_from_pos(self.symbol, tf_const, 0, bars)
+            raw = cli.copy_rates_from_pos(self.symbol, tf_const, 0, bars)
             if raw is None or len(raw) < 20:
                 if label in ("H4", "M15"):
                     summaries[label] = None
@@ -312,7 +661,8 @@ class MT5Bridge:
         )
 
     def get_open_positions(self, magic_only: bool = True) -> list[dict[str, Any]]:
-        positions = mt5.positions_get(symbol=self.symbol) or []
+        cli = self.client
+        positions = cli.positions_get(symbol=self.symbol) or []
         offset = self.get_broker_utc_offset_seconds()
         results = []
         for pos in positions:
@@ -322,7 +672,7 @@ class MT5Bridge:
                 {
                     "ticket": int(pos.ticket),
                     "symbol": pos.symbol,
-                    "type": "BUY" if pos.type == mt5.POSITION_TYPE_BUY else "SELL",
+                    "type": "BUY" if pos.type == cli.POSITION_TYPE_BUY else "SELL",
                     "volume": float(pos.volume),
                     "price_open": float(pos.price_open),
                     "price_current": float(getattr(pos, "price_current", pos.price_open)),
@@ -341,26 +691,27 @@ class MT5Bridge:
     def close_position(self, ticket: int) -> ExecutionResult:
         """Close an open MT5 position by ticket (enforces DEMO_ONLY guardrail)."""
         self._enforce_demo_guardrail()
-        positions = mt5.positions_get(ticket=ticket) or []
+        cli = self.client
+        positions = cli.positions_get(ticket=ticket) or []
         if not positions:
             raise ValueError(f"Posisi ticket #{ticket} tidak ditemukan di MT5.")
         pos = positions[0]
         spec = self.get_symbol_spec() if pos.symbol == self.symbol else None
-        tick = mt5.symbol_info_tick(pos.symbol)
+        tick = cli.symbol_info_tick(pos.symbol)
         if tick is None:
             raise RuntimeError(f"Tick tidak tersedia untuk {pos.symbol}.")
 
-        is_buy_pos = pos.type == mt5.POSITION_TYPE_BUY
-        close_type = mt5.ORDER_TYPE_SELL if is_buy_pos else mt5.ORDER_TYPE_BUY
+        is_buy_pos = pos.type == cli.POSITION_TYPE_BUY
+        close_type = cli.ORDER_TYPE_SELL if is_buy_pos else cli.ORDER_TYPE_BUY
         price = float(tick.bid if is_buy_pos else tick.ask)
-        filling = spec.filling_mode if spec else mt5.ORDER_FILLING_IOC
+        filling = spec.filling_mode if spec else cli.ORDER_FILLING_IOC
 
-        term = mt5.terminal_info()
+        term = cli.terminal_info()
         if term is not None and not term.trade_allowed:
             raise RuntimeError("Algo Trading belum diaktifkan di terminal MT5.")
 
         request = {
-            "action": mt5.TRADE_ACTION_DEAL,
+            "action": cli.TRADE_ACTION_DEAL,
             "symbol": pos.symbol,
             "volume": float(pos.volume),
             "type": close_type,
@@ -369,15 +720,15 @@ class MT5Bridge:
             "deviation": 30,
             "magic": int(pos.magic),
             "comment": "WebUI_Close",
-            "type_time": mt5.ORDER_TIME_GTC,
+            "type_time": cli.ORDER_TIME_GTC,
             "type_filling": filling,
         }
-        result = mt5.order_send(request)
+        result = cli.order_send(request)
         if result is None:
-            code, msg = mt5.last_error()
+            code, msg = cli.last_error()
             raise RuntimeError(f"Gagal close posisi #{ticket} ({code}): {msg}")
 
-        ok = result.retcode == mt5.TRADE_RETCODE_DONE
+        ok = result.retcode == cli.TRADE_RETCODE_DONE
         return ExecutionResult(
             executed=ok,
             dry_run=False,
@@ -395,29 +746,30 @@ class MT5Bridge:
     ) -> ExecutionResult:
         """Update SL/TP of an open MT5 position by ticket."""
         self._enforce_demo_guardrail()
-        positions = mt5.positions_get(ticket=ticket) or []
+        cli = self.client
+        positions = cli.positions_get(ticket=ticket) or []
         if not positions:
             raise ValueError(f"Posisi ticket #{ticket} tidak ditemukan di MT5.")
         pos = positions[0]
-        info = mt5.symbol_info(pos.symbol)
+        info = cli.symbol_info(pos.symbol)
         digits = int(info.digits) if info else 2
 
         new_sl = round(float(stop_loss), digits) if stop_loss is not None else float(pos.sl)
         new_tp = round(float(take_profit), digits) if take_profit is not None else float(pos.tp)
 
         request = {
-            "action": mt5.TRADE_ACTION_SLTP,
+            "action": cli.TRADE_ACTION_SLTP,
             "symbol": pos.symbol,
             "position": int(pos.ticket),
             "sl": new_sl,
             "tp": new_tp,
         }
-        result = mt5.order_send(request)
+        result = cli.order_send(request)
         if result is None:
-            code, msg = mt5.last_error()
+            code, msg = cli.last_error()
             raise RuntimeError(f"Gagal modify SL/TP #{ticket} ({code}): {msg}")
 
-        ok = result.retcode == mt5.TRADE_RETCODE_DONE
+        ok = result.retcode == cli.TRADE_RETCODE_DONE
         return ExecutionResult(
             executed=ok,
             dry_run=False,
@@ -434,21 +786,22 @@ class MT5Bridge:
     def get_closed_trades(
         self, days: int = 7, magic_only: bool = True, all_symbols: bool = False
     ) -> list[ClosedTradeRecord]:
+        cli = self.client
         now = datetime.now(timezone.utc)
         start = now - timedelta(days=days)
         end = now + timedelta(days=2)  # Buffer for broker server clocks ahead of UTC
         offset = self.get_broker_utc_offset_seconds()
-        deals = mt5.history_deals_get(start, end) or []
+        deals = cli.history_deals_get(start, end) or []
         records: list[ClosedTradeRecord] = []
         for deal in deals:
-            if deal.entry not in (mt5.DEAL_ENTRY_OUT, mt5.DEAL_ENTRY_INOUT):
+            if deal.entry not in (cli.DEAL_ENTRY_OUT, cli.DEAL_ENTRY_INOUT):
                 continue
             if not all_symbols and self.symbol and deal.symbol != self.symbol:
                 continue
             if magic_only and deal.magic != self.settings.mt5_magic:
                 continue
             net = float(deal.profit) + float(deal.swap) + float(deal.commission)
-            side = "BUY" if deal.type == mt5.DEAL_TYPE_BUY else "SELL"
+            side = "BUY" if deal.type == cli.DEAL_TYPE_BUY else "SELL"
             records.append(
                 ClosedTradeRecord(
                     ticket=int(deal.ticket),
@@ -477,13 +830,14 @@ class MT5Bridge:
     ) -> ExecutionResult:
         """Send a BUY or SELL market order to MT5 (or simulate in DRY_RUN mode)."""
         self._enforce_demo_guardrail()
+        cli = self.client
         spec = self.get_symbol_spec()
-        tick = mt5.symbol_info_tick(self.symbol)
+        tick = cli.symbol_info_tick(self.symbol)
         if tick is None:
             raise RuntimeError("Tick tidak tersedia saat hendak eksekusi order.")
 
         is_buy = action.upper() == "BUY"
-        order_type = mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL
+        order_type = cli.ORDER_TYPE_BUY if is_buy else cli.ORDER_TYPE_SELL
         price = round(float(tick.ask if is_buy else tick.bid), spec.digits)
         sl = round(float(stop_loss), spec.digits)
         tp = round(float(take_profit), spec.digits)
@@ -501,14 +855,14 @@ class MT5Bridge:
                 comment="DRY_RUN=true: Order disimulasikan tanpa dikirim ke broker.",
             )
 
-        term = mt5.terminal_info()
+        term = cli.terminal_info()
         if term is not None and not term.trade_allowed:
             raise RuntimeError(
                 "Algo Trading belum diaktifkan di terminal MT5! Klik tombol 'Algo Trading' di MT5."
             )
 
         request = {
-            "action": mt5.TRADE_ACTION_DEAL,
+            "action": cli.TRADE_ACTION_DEAL,
             "symbol": self.symbol,
             "volume": float(lot_size),
             "type": order_type,
@@ -518,15 +872,15 @@ class MT5Bridge:
             "deviation": 25,
             "magic": self.settings.mt5_magic,
             "comment": comment[:31],
-            "type_time": mt5.ORDER_TIME_GTC,
+            "type_time": cli.ORDER_TIME_GTC,
             "type_filling": spec.filling_mode,
         }
-        result = mt5.order_send(request)
+        result = cli.order_send(request)
         if result is None:
-            code, msg = mt5.last_error()
+            code, msg = cli.last_error()
             raise RuntimeError(f"order_send mengembalikan None ({code}): {msg}")
 
-        ok = result.retcode == mt5.TRADE_RETCODE_DONE
+        ok = result.retcode == cli.TRADE_RETCODE_DONE
         return ExecutionResult(
             executed=ok,
             dry_run=False,

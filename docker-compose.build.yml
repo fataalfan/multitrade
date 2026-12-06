@@ -1,4 +1,9 @@
 services:
+  mt5:
+    build:
+      context: .
+      dockerfile: Dockerfile.mt5
+
   mt5-bot:
     build:
       context: .

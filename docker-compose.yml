@@ -1,25 +1,44 @@
 services:
-  mt5-bot:
-    image: ${BOT_IMAGE:-xauusd-mt5-bot:latest}
-    container_name: xauusd-mt5-bot
+  mt5:
+    image: ${MT5_IMAGE:-ghcr.io/fataalfan/multitrade-mt5:latest}
+    container_name: xauusd-mt5-wine
     restart: unless-stopped
     shm_size: "1gb"
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Jakarta
+      - CUSTOM_USER=admin
+      - PASSWORD=${VNC_PASSWORD:-mt5setup}
+    expose:
+      - "8001"
+    ports:
+      # KasmVNC hanya di-bind ke localhost VPS! Akses aman via SSH tunnel:
+      # ssh -L 3000:127.0.0.1:3000 ubuntu@IP_VPS -> buka http://localhost:3000
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - mt5_config:/config
+    networks:
+      - bot_net
+
+  mt5-bot:
+    image: ${BOT_IMAGE:-ghcr.io/fataalfan/multitrade:latest}
+    container_name: xauusd-mt5-bot
+    restart: unless-stopped
+    depends_on:
+      - mt5
     env_file:
       - .env
     environment:
       - WEB_HOST=0.0.0.0
       - WEB_PORT=8000
-      - VNC_PASSWORD=${VNC_PASSWORD:-mt5setup}
+      - MT5_RPYC_HOST=mt5
+      - MT5_RPYC_PORT=8001
     expose:
       - "8000"
-    ports:
-      # noVNC hanya di-bind ke localhost VPS! Akses aman via SSH tunnel:
-      # ssh -L 6080:127.0.0.1:6080 ubuntu@IP_VPS
-      - "127.0.0.1:6080:6080"
     volumes:
       - bot_data:/app/data
       - bot_skills:/app/skills
-      - mt5_wine_data:/mt5
       - ./.env:/app/.env:ro
     networks:
       - bot_net
@@ -62,7 +81,7 @@ services:
 volumes:
   bot_data:
   bot_skills:
-  mt5_wine_data:
+  mt5_config:
   caddy_data:
   caddy_config:
 

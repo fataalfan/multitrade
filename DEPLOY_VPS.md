@@ -2,8 +2,8 @@
 
 Alur CI/CD ini membuat Anda **cukup `git push` dari PC Windows**:
 1. **GitHub Actions** otomatis menentukan **Semantic Version (`vX.Y.Z`)** & membuat Git tag rilis.
-2. **GitHub Actions** membangun Docker Image (`Wine + Windows Python + MT5 + Bot + Web`) dan mengunggahnya ke **GHCR (`ghcr.io`)** dengan tag versi `vX.Y.Z`.
-3. **GitHub Actions** otomatis **SSH ke VPS**, memperbarui `BOT_IMAGE` & `BOT_VERSION` di `/opt/mt5-bot/.env`, men-pull image versi terbaru, dan me-restart container — **tanpa source code sedikit pun di VPS**!
+2. **GitHub Actions** membangun 2 Docker Image terpisah (`mt5` berbasis `Wine 10 + KasmVNC + MT5 Terminal + RPyC` dan `mt5-bot` berbasis `Linux Python native`) lalu mengunggahnya ke **GHCR (`ghcr.io`)** dengan tag versi `vX.Y.Z`.
+3. **GitHub Actions** otomatis **SSH ke VPS**, memperbarui `BOT_IMAGE`, `MT5_IMAGE`, & `BOT_VERSION` di `/opt/mt5-bot/.env`, men-pull image versi terbaru, dan me-restart container — **tanpa source code sedikit pun di VPS**!
 
 ---
 
@@ -119,12 +119,12 @@ Versi aktif akan langsung terlihat di **sidebar kiri Web Dashboard** (`MT5 Contr
 ---
 
 ## Langkah 6 — Login MT5 Pertama Kali (1x Saja) & Buka Web Dashboard
-Setelah deploy pertama selesai:
-1. Dari PowerShell PC Windows, buka SSH tunnel ke noVNC:
+Setelah deploy pertama selesai (tunggu 2–3 menit pada boot pertama agar container `mt5` selesai mengunduh dan memasang MT5 secara otomatis ke volume `mt5_config`):
+1. Dari PowerShell PC Windows, buka SSH tunnel ke KasmVNC:
    ```powershell
-   ssh -L 6080:127.0.0.1:6080 ubuntu@IP_VPS_ANDA
+   ssh -L 3000:127.0.0.1:3000 ubuntu@IP_VPS_ANDA
    ```
-2. Buka `http://localhost:6080/vnc.html`, masukkan `VNC_PASSWORD`, selesaikan installer MT5, login ke akun broker, buka chart `XAUUSD`, dan klik **Algo Trading** sampai hijau.
+2. Buka `http://localhost:3000`, login KasmVNC dengan username `admin` dan password `VNC_PASSWORD` dari `.env`. Di layar desktop Wine, terminal MetaTrader 5 sudah otomatis terpasang — cukup login ke akun broker Anda, buka chart `XAUUSD`, dan pastikan tombol **Algo Trading** menyala hijau.
 3. Setelah selesai, buka Web Dashboard dari mana saja (HP/Laptop):
    ```
    https://bot.domainanda.com

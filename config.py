@@ -73,6 +73,8 @@ class Settings:
     mt5_password: str = os.getenv("MT5_PASSWORD", "")
     mt5_server: str = os.getenv("MT5_SERVER", "")
     mt5_path: str = os.getenv("MT5_PATH", r"C:\Program Files\MetaTrader 5\terminal64.exe")
+    mt5_rpyc_host: str = os.getenv("MT5_RPYC_HOST", "").strip()
+    mt5_rpyc_port: int = _get_int("MT5_RPYC_PORT", 8001)
 
     # Safety
     demo_only: bool = _get_bool("DEMO_ONLY", True)

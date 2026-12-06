@@ -1,23 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export WINEPREFIX="${WINEPREFIX:-/mt5/wineprefix}"
-export WINEARCH=win64
-export WINEDEBUG=-all
-export WINEDLLOVERRIDES="mscoree,mshtml="
-export DISPLAY=:99
+MT5_HOST="${MT5_RPYC_HOST:-mt5}"
+MT5_PORT="${MT5_RPYC_PORT:-8001}"
 
-MT5_EXE="${WINEPREFIX}/drive_c/Program Files/MetaTrader 5/terminal64.exe"
-WIN_PY="C:\\Program Files\\Python310\\python.exe"
-
-# Wait until MT5 is installed and running
-while [ ! -f "${MT5_EXE}" ] || ! pgrep -f "terminal64.exe" >/dev/null 2>&1; do
-    echo "[scheduler] Menunggu MetaTrader 5 (terminal64.exe) aktif..."
-    sleep 6
+echo "[scheduler] Menunggu MT5 RPyC bridge (${MT5_HOST}:${MT5_PORT}) siap..."
+until python3 -c "import socket; s=socket.create_connection(('${MT5_HOST}', ${MT5_PORT}), timeout=2); s.close()" >/dev/null 2>&1; do
+    sleep 5
 done
 
-echo "[scheduler] MT5 terdeteksi berjalan. Menunggu 10 detik untuk inisialisasi IPC..."
-sleep 10
-
+echo "[scheduler] MT5 bridge aktif! Menjalankan scheduler bot..."
 cd /app
-exec wine "${WIN_PY}" C:\\app\\main.py run-scheduler
+exec /usr/local/bin/python3 /app/main.py run-scheduler

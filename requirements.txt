@@ -1,4 +1,5 @@
-MetaTrader5>=5.0.45
+MetaTrader5>=5.0.45; sys_platform == "win32"
+rpyc>=6.0.0,<7.0.0; sys_platform != "win32"
 google-genai>=2.33.0
 pydantic>=2.7.0
 python-dotenv>=1.0.1

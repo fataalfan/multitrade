@@ -34,7 +34,8 @@ from models import (
     SkillProposal,
     TradeSignal,
 )
-from mt5_bridge import SymbolSpec
+import mt5_bridge
+from mt5_bridge import MT5Bridge, SymbolSpec, _RemoteRatesList, _RPyCMT5Client
 from scalping_engine import SMCScalpingEngine
 from skill_manager import SkillManager
 from smc import detect_structure_bias, find_active_poi_zones, is_in_opposing_m5_zone
@@ -1551,6 +1552,198 @@ class TestAggressiveScalpingFSM(unittest.TestCase):
             ta_chat = client.post("/api/agents/technical_analyst/chat", json={"message": "Bagaimana bias market?"})
             self.assertEqual(ta_chat.status_code, 200)
             self.assertEqual(client.delete("/api/agents/technical_analyst/messages").json()["deleted"], 2)
+
+
+class RPyCMT5BridgeTests(unittest.TestCase):
+    def test_rpyc_mt5_client_bridge_offline_mock(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        sent_orders: list[dict] = []
+
+        fake_rates = _RemoteRatesList([
+            {
+                "time": 1764800000 + i * 300,
+                "open": 2650.0 + i * 0.2,
+                "high": 2650.5 + i * 0.2,
+                "low": 2649.8 + i * 0.2,
+                "close": 2650.3 + i * 0.2,
+                "tick_volume": 120 + i,
+                "spread": 18,
+            }
+            for i in range(10)
+        ])
+
+        fake_mt5 = SimpleNamespace(
+            TIMEFRAME_H4=16388,
+            TIMEFRAME_H1=16385,
+            TIMEFRAME_M15=15,
+            TIMEFRAME_M5=5,
+            TIMEFRAME_M1=1,
+            POSITION_TYPE_BUY=0,
+            ACCOUNT_TRADE_MODE_DEMO=0,
+            ORDER_TYPE_BUY=0,
+            ORDER_TYPE_SELL=1,
+            ORDER_FILLING_IOC=1,
+            ORDER_FILLING_FOK=0,
+            ORDER_FILLING_RETURN=2,
+            TRADE_ACTION_DEAL=1,
+            TRADE_ACTION_SLTP=6,
+            ORDER_TIME_GTC=0,
+            TRADE_RETCODE_DONE=10009,
+            DEAL_ENTRY_OUT=1,
+            initialize=lambda **kwargs: True,
+            shutdown=lambda: None,
+            last_error=lambda: (1, "Success"),
+            account_info=lambda: SimpleNamespace(
+                login=12345678,
+                server="HFMarketsGlobal-Demo4",
+                currency="USD",
+                leverage=500,
+                balance=10000.0,
+                equity=10025.5,
+                margin=150.0,
+                margin_free=9875.5,
+                profit=25.5,
+                trade_mode=0,
+            ),
+            terminal_info=lambda: SimpleNamespace(trade_allowed=True, connected=True),
+            symbol_info=lambda sym: SimpleNamespace(
+                name="XAUUSD",
+                visible=True,
+                digits=2,
+                point=0.01,
+                trade_tick_size=0.01,
+                trade_tick_value=1.0,
+                volume_min=0.01,
+                volume_max=100.0,
+                volume_step=0.01,
+                filling_mode=2,
+                trade_stops_level=10,
+            ),
+            symbol_select=lambda sym, enable: True,
+            symbols_get=lambda: [SimpleNamespace(name="XAUUSD"), SimpleNamespace(name="EURUSD")],
+            symbol_info_tick=lambda sym: SimpleNamespace(
+                time=1764803000,
+                time_msc=1764803000123,
+                bid=2652.10,
+                ask=2652.35,
+            ),
+            copy_rates_from_pos=lambda sym, tf, pos, count: fake_rates[-count:],
+            copy_rates_range=lambda sym, tf, df, dt: fake_rates,
+            positions_get=lambda **kwargs: [
+                SimpleNamespace(
+                    ticket=777001,
+                    symbol="XAUUSD",
+                    type=0,
+                    volume=0.02,
+                    price_open=2650.0,
+                    price_current=2652.1,
+                    sl=2645.0,
+                    tp=2660.0,
+                    profit=4.2,
+                    swap=0.0,
+                    magic=20261204,
+                    time=1764800100,
+                    comment="test-pos",
+                )
+            ],
+            history_deals_get=lambda df, dt: [],
+            order_send=lambda req: sent_orders.append(req)
+            or SimpleNamespace(
+                retcode=10009,
+                order=888002,
+                price=req["price"],
+                comment="Request executed",
+            ),
+        )
+        # Preserve `.dtype.names` on slice returned by fake_rates[-count:]
+        fake_mt5.copy_rates_from_pos = (
+            lambda sym, tf, pos, count: _RemoteRatesList(fake_rates[-count:])
+        )
+
+        connect_calls = 0
+
+        class FakeRPyCConn:
+            def __init__(self) -> None:
+                self._config: dict = {}
+                self.namespace: dict = {}
+                self.closed = False
+                self.ping_count = 0
+
+            def execute(self, code: str) -> None:
+                exec(compile(code, "<rpyc-test>", "exec"), self.namespace)
+
+            def ping(self) -> None:
+                self.ping_count += 1
+                if self.ping_count == 2:
+                    raise ConnectionError("simulated transient socket drop")
+
+            def close(self) -> None:
+                self.closed = True
+
+        def fake_connect(host: str, port: int):
+            nonlocal connect_calls
+            connect_calls += 1
+            self.assertEqual(host, "mt5")
+            self.assertEqual(port, 8001)
+            return FakeRPyCConn()
+
+        fake_rpyc = SimpleNamespace(classic=SimpleNamespace(connect=fake_connect))
+
+        with patch.dict(sys.modules, {"MetaTrader5": fake_mt5}), patch.object(
+            mt5_bridge, "rpyc", fake_rpyc
+        ):
+            settings = Settings(
+                mt5_rpyc_host="mt5",
+                mt5_rpyc_port=8001,
+                mt5_magic=20261204,
+                demo_only=True,
+                dry_run=False,
+                mt5_symbol="XAUUSD",
+            )
+            bridge = MT5Bridge(settings)
+            self.assertIsInstance(bridge.client, _RPyCMT5Client)
+
+            bridge.connect()
+            self.assertTrue(bridge._connected)
+            acct = bridge.get_account_info()
+            self.assertEqual(acct["login"], 12345678)
+            self.assertAlmostEqual(acct["equity"], 10025.5)
+
+            spec = bridge.get_symbol_spec()
+            self.assertEqual(spec.name, "XAUUSD")
+            self.assertEqual(spec.digits, 2)
+
+            candles = bridge.get_rates("M5", bars=10)
+            self.assertEqual(len(candles), 10)
+            self.assertAlmostEqual(candles[-1]["close"], fake_rates[-1]["close"])
+
+            # Next call hits ping_count == 2 -> auto-reconnects seamlessly
+            ranged = bridge.get_rates_range(
+                "M5",
+                datetime.fromtimestamp(1764800000, tz=timezone.utc),
+                datetime.fromtimestamp(1764803000, tz=timezone.utc),
+            )
+            self.assertEqual(len(ranged), 10)
+            self.assertGreaterEqual(connect_calls, 2)
+
+            positions = bridge.get_open_positions(magic_only=True)
+            self.assertEqual(len(positions), 1)
+            self.assertEqual(positions[0]["ticket"], 777001)
+
+            res = bridge.send_market_order(
+                action="BUY",
+                lot_size=0.02,
+                stop_loss=2647.0,
+                take_profit=2660.0,
+                comment="rpyc-test",
+            )
+            self.assertTrue(res.executed)
+            self.assertEqual(res.ticket, 888002)
+            self.assertEqual(len(sent_orders), 1)
+            self.assertEqual(sent_orders[0]["symbol"], "XAUUSD")
 
 
 if __name__ == "__main__":

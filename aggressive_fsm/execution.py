@@ -10,7 +10,7 @@ from typing import Optional
 from aggressive_fsm.config import FSMConfig
 from aggressive_fsm.models import CloseReport, EntrySignal, OpenPositionState
 from config import Settings
-from mt5_bridge import MT5Bridge, mt5
+from mt5_bridge import MT5Bridge
 
 
 class ExecutionAdapter(ABC):
@@ -119,28 +119,29 @@ class MT5ExecutionAdapter(ExecutionAdapter):
                 slippage=0.0,
             )
 
-        term = mt5.terminal_info()
+        cli = self.bridge.client
+        term = cli.terminal_info()
         if term is not None and not term.trade_allowed:
             raise RuntimeError("Algo Trading belum diaktifkan di terminal MT5!")
 
-        filling = mt5.ORDER_FILLING_IOC if self.cfg.order_type == "IOC_LIMIT" else spec.filling_mode
+        filling = cli.ORDER_FILLING_IOC if self.cfg.order_type == "IOC_LIMIT" else spec.filling_mode
         request = {
-            "action": mt5.TRADE_ACTION_DEAL,
+            "action": cli.TRADE_ACTION_DEAL,
             "symbol": self.bridge.symbol,
             "volume": float(self.cfg.order_volume),
-            "type": mt5.ORDER_TYPE_SELL,
+            "type": cli.ORDER_TYPE_SELL,
             "price": requested,
             "sl": hard_sl,
             "tp": tp,
             "deviation": 25,
             "magic": self.settings.mt5_magic,
             "comment": "FSM_AGGR_SELL",
-            "type_time": mt5.ORDER_TIME_GTC,
+            "type_time": cli.ORDER_TIME_GTC,
             "type_filling": filling,
         }
-        result = mt5.order_send(request)
-        if result is None or result.retcode != mt5.TRADE_RETCODE_DONE:
-            code, msg = mt5.last_error()
+        result = cli.order_send(request)
+        if result is None or result.retcode != cli.TRADE_RETCODE_DONE:
+            code, msg = cli.last_error()
             ret = getattr(result, "retcode", None)
             raise RuntimeError(f"MT5 SELL gagal (ret={ret}, err={code}:{msg})")
 
