@@ -298,28 +298,144 @@ class BotStorage:
                 ),
             )
 
+    @staticmethod
+    def _decode_cycle_row(r: sqlite3.Row) -> dict[str, Any]:
+        sig = json.loads(r["signal_json"]) if r["signal_json"] else {}
+        rsk = json.loads(r["risk_json"]) if r["risk_json"] else {}
+        exe = json.loads(r["execution_json"]) if r["execution_json"] else None
+        approved = bool(r["approved"])
+        executed = bool(r["executed"])
+        dry_run = bool(r["dry_run"])
+        action = str(r["action"] or "WAIT").upper()
+        exec_comment = str((exe or {}).get("comment") or "").strip()
+        reasoning = str(sig.get("reasoning") or "").strip()
+        risk_reason = str(rsk.get("reason") or "").strip()
+
+        if executed:
+            status_label = "EXECUTED"
+        elif dry_run and approved:
+            status_label = "DRY_RUN"
+        elif action in {"BUY", "SELL"} and approved and exe is not None and not executed:
+            status_label = "EXEC_FAILED"
+        elif approved:
+            status_label = "APPROVED"
+        elif action == "WAIT":
+            status_label = "WAIT"
+        else:
+            status_label = "REJECTED"
+
+        order_reason = reasoning or risk_reason or exec_comment or "-"
+        if status_label == "EXEC_FAILED" and exec_comment:
+            risk_reason = f"{risk_reason} | MT5: {exec_comment}" if risk_reason else f"MT5: {exec_comment}"
+
+        return {
+            "id": int(r["id"]),
+            "timestamp_utc": r["timestamp_utc"],
+            "symbol": r["symbol"],
+            "action": action,
+            "confidence": r["confidence"],
+            "approved": approved,
+            "risk_approved": approved,
+            "executed": executed,
+            "dry_run": dry_run,
+            "status_label": status_label,
+            "setup_name": sig.get("setup_name") or "-",
+            "h1_bias": sig.get("h1_bias") or "-",
+            "m5_structure": sig.get("m5_structure") or "-",
+            "m1_trigger": sig.get("m1_trigger") or "-",
+            "reasoning": reasoning or "-",
+            "risk_reason": risk_reason or "-",
+            "lot_size": rsk.get("lot_size"),
+            "execution_comment": exec_comment,
+            "order_reason": order_reason,
+            "signal": sig,
+            "risk": rsk,
+            "execution": exe,
+        }
+
     def get_recent_cycles(self, limit: int = 30) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM cycle_runs ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
-        results = []
+        return [self._decode_cycle_row(r) for r in rows]
+
+    def get_daily_cycle_stats(
+        self,
+        tz_offset_hours: int = 7,
+        now_utc: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Count today's cycle_runs accurately in the account's local timezone."""
+        tz = timezone(timedelta(hours=tz_offset_hours))
+        ref_now = now_utc or datetime.now(timezone.utc)
+        today_local_dt = ref_now.astimezone(tz)
+        today_date = today_local_dt.date()
+        day_start_utc = datetime(
+            today_date.year, today_date.month, today_date.day, tzinfo=tz
+        ).astimezone(timezone.utc)
+        # Widen SQLite scan by 1 day on each side to safely handle any ISO timestamp format
+        scan_from = (day_start_utc - timedelta(days=1)).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT timestamp_utc, action, approved, executed, dry_run
+                FROM cycle_runs
+                WHERE timestamp_utc >= ?
+                ORDER BY id DESC
+                """,
+                (scan_from,),
+            ).fetchall()
+
+        total = executed_cnt = dry_cnt = wait_cnt = rejected_cnt = approved_cnt = 0
         for r in rows:
-            results.append(
-                {
-                    "timestamp_utc": r["timestamp_utc"],
-                    "symbol": r["symbol"],
-                    "action": r["action"],
-                    "confidence": r["confidence"],
-                    "approved": bool(r["approved"]),
-                    "executed": bool(r["executed"]),
-                    "dry_run": bool(r["dry_run"]),
-                    "signal": json.loads(r["signal_json"]),
-                    "risk": json.loads(r["risk_json"]),
-                    "execution": json.loads(r["execution_json"]) if r["execution_json"] else None,
-                }
-            )
-        return results
+            ts_raw = str(r["timestamp_utc"] or "")
+            if not ts_raw:
+                continue
+            try:
+                dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if dt.astimezone(tz).date() != today_date:
+                    continue
+            except ValueError:
+                continue
+            total += 1
+            action = str(r["action"] or "WAIT").upper()
+            approved = bool(r["approved"])
+            executed = bool(r["executed"])
+            dry_run = bool(r["dry_run"])
+            if executed:
+                executed_cnt += 1
+            elif dry_run and approved:
+                dry_cnt += 1
+            elif approved:
+                approved_cnt += 1
+            elif action == "WAIT":
+                wait_cnt += 1
+            else:
+                rejected_cnt += 1
+
+        return {
+            "date": today_date.isoformat(),
+            "tz_offset_hours": tz_offset_hours,
+            "total_cycles": total,
+            "executed_count": executed_cnt,
+            "dry_run_count": dry_cnt,
+            "approved_count": approved_cnt,
+            "wait_count": wait_cnt,
+            "rejected_count": rejected_cnt,
+        }
+
+    def get_cycles_for_overview(
+        self,
+        tz_offset_hours: int = 7,
+        now_utc: Optional[datetime] = None,
+        max_limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """Return recent cycles ensuring all of today's cycles (up to 500) are included."""
+        stats = self.get_daily_cycle_stats(tz_offset_hours=tz_offset_hours, now_utc=now_utc)
+        target_limit = min(500, max(int(max_limit), int(stats["total_cycles"])))
+        return self.get_recent_cycles(limit=target_limit)
 
     def get_last_executed_trade_time(self) -> Optional[datetime]:
         with self._connect() as conn:

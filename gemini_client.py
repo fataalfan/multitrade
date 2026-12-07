@@ -191,14 +191,40 @@ class GeminiStructuredClient:
             for token in (
                 "429",
                 "503",
+                "404",
                 "too many requests",
                 "too_many_requests",
                 "resource_exhausted",
                 "service_unavailable",
                 "high demand",
                 "quota",
+                "not_found",
+                "not found",
+                "does not exist",
+                "model_not_found",
+                "unsupported",
             )
         )
+
+    @staticmethod
+    def _extract_interaction_text(interaction: Any) -> str:
+        txt = getattr(interaction, "output_text", None)
+        if txt:
+            return str(txt).strip()
+        outputs = getattr(interaction, "outputs", None) or []
+        parts: list[str] = []
+        for out in outputs:
+            t = getattr(out, "text", None)
+            if t:
+                parts.append(str(t))
+                continue
+            content = getattr(out, "content", None) or []
+            if isinstance(content, list):
+                for item in content:
+                    it = getattr(item, "text", None) or (item.get("text") if isinstance(item, dict) else None)
+                    if it:
+                        parts.append(str(it))
+        return "\n".join(p.strip() for p in parts if str(p).strip()).strip()
 
     @staticmethod
     def list_available_models(
@@ -250,7 +276,8 @@ class GeminiStructuredClient:
         *,
         model: str,
         system_instruction: str,
-        prompt: str,
+        prompt: str = "",
+        messages: Optional[list[dict[str, str]]] = None,
         temperature: float,
         json_mode: bool = False,
     ) -> str:
@@ -259,12 +286,19 @@ class GeminiStructuredClient:
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
+        chat_msgs: list[dict[str, str]] = [{"role": "system", "content": system_instruction}]
+        if messages:
+            for m in messages:
+                role = "assistant" if str(m.get("role", "user")).lower() in ("assistant", "model") else "user"
+                content = str(m.get("content") or "").strip()
+                if content:
+                    chat_msgs.append({"role": role, "content": content})
+        elif prompt:
+            chat_msgs.append({"role": "user", "content": prompt})
+
         payload: dict[str, Any] = {
             "model": model,
-            "messages": [
-                {"role": "system", "content": system_instruction},
-                {"role": "user", "content": prompt},
-            ],
+            "messages": chat_msgs,
             "temperature": temperature,
         }
         if json_mode:
@@ -421,11 +455,12 @@ class GeminiStructuredClient:
                 input=prompt,
                 generation_config={"temperature": temperature},
             )
-            if not interaction.output_text:
+            out_txt = self._extract_interaction_text(interaction)
+            if not out_txt:
                 raise RuntimeError(
-                    f"Gemini model '{target_model}' mengembalikan output_text kosong (status={interaction.status})."
+                    f"Gemini model '{target_model}' mengembalikan output_text kosong (status={getattr(interaction, 'status', None)})."
                 )
-            return str(interaction.output_text).strip()
+            return out_txt
 
         try:
             return _call(model)
@@ -437,6 +472,101 @@ class GeminiStructuredClient:
             ):
                 logger.warning(
                     "Model '%s' gagal (%s). Fallback teks ke '%s'.",
+                    model,
+                    type(exc).__name__,
+                    self.fallback_model,
+                )
+                return _call(self.fallback_model)
+            raise
+
+    def generate_chat(
+        self,
+        *,
+        model: str,
+        system_instruction: str,
+        messages: list[dict[str, str]],
+        temperature: float = 0.4,
+    ) -> str:
+        """Send a true multi-turn conversation with automatic fallback."""
+        clean_msgs = [
+            {
+                "role": "assistant"
+                if str(m.get("role", "user")).lower() in ("assistant", "model")
+                else "user",
+                "content": str(m.get("content") or "").strip(),
+            }
+            for m in messages
+            if str(m.get("content") or "").strip()
+        ]
+        if not clean_msgs:
+            raise ValueError("Riwayat pesan chat kosong.")
+
+        def _transcript() -> str:
+            if len(clean_msgs) == 1:
+                return clean_msgs[0]["content"]
+            lines = [
+                f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content']}"
+                for m in clean_msgs[:-1]
+            ]
+            return (
+                "### RIWAYAT PERCAKAPAN SEBELUMNYA ###\n"
+                + "\n".join(lines)
+                + f"\n\n### PESAN USER TERBARU ###\n{clean_msgs[-1]['content']}"
+            )
+
+        def _call(target_model: str) -> str:
+            if self.is_openai_compat:
+                return self._openai_chat(
+                    model=target_model,
+                    system_instruction=system_instruction,
+                    messages=clean_msgs,
+                    temperature=temperature,
+                    json_mode=False,
+                )
+            if len(clean_msgs) > 1:
+                steps = [
+                    {
+                        "type": "model_output" if m["role"] == "assistant" else "user_input",
+                        "content": [{"type": "text", "text": m["content"]}],
+                    }
+                    for m in clean_msgs
+                ]
+                try:
+                    interaction = self._client.interactions.create(
+                        model=target_model,
+                        system_instruction=system_instruction,
+                        input=steps,
+                        generation_config={"temperature": temperature},
+                    )
+                    out_txt = self._extract_interaction_text(interaction)
+                    if out_txt:
+                        return out_txt
+                except Exception as step_exc:
+                    if self._is_retryable_capacity_or_quota_error(step_exc):
+                        raise
+            interaction = self._client.interactions.create(
+                model=target_model,
+                system_instruction=system_instruction,
+                input=_transcript(),
+                generation_config={"temperature": temperature},
+            )
+            out_txt = self._extract_interaction_text(interaction)
+            if not out_txt:
+                raise RuntimeError(
+                    f"Gemini model '{target_model}' mengembalikan output_text kosong (status={getattr(interaction, 'status', None)})."
+                )
+            return out_txt
+
+        try:
+            return _call(model)
+        except Exception as exc:
+            if (
+                self.fallback_model
+                and self.fallback_model != model
+                and self._is_retryable_capacity_or_quota_error(exc)
+            ):
+                logger.warning(
+                    "Model '%s' gagal (%s). Fallback chat ke '%s'.",
                     model,
                     type(exc).__name__,
                     self.fallback_model,

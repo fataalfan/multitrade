@@ -760,7 +760,14 @@
           <section class="card">
             <h2>
               <span>Rekomendasi &amp; Kurasi Order oleh AI Agent</span>
-              <button class="primary" onclick="triggerAction('/api/actions/run-once', {bypass_prefilter: true}, 'Analisa AI Baru')">▶ Tinjau Market Sekarang</button>
+              <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <span class="pill blue" id="tradelog-daily-summary">Hari ini: 0 log</span>
+                <select id="tradelog-scope-filter" onchange="renderTradeLogFromCache()">
+                  <option value="today">Hari Ini</option>
+                  <option value="all" selected>Semua Riwayat</option>
+                </select>
+                <button class="primary" onclick="triggerAction('/api/actions/run-once', {bypass_prefilter: true}, 'Analisa AI Baru')">▶ Tinjau Market Sekarang</button>
+              </span>
             </h2>
             <div class="scroll-box" style="max-height:560px;">
               <table>
@@ -1875,7 +1882,13 @@
       const openPositions = mt5.open_positions || [];
       document.getElementById("badge-open-pos").textContent = openPositions.length;
       document.getElementById("badge-skills-count").textContent = (data.skill_categories || []).filter(c => c.enabled).length;
-      document.getElementById("badge-tradelog-count").textContent = (data.cycles || []).length;
+      const dailyStats = data.daily_trade_log_stats || null;
+      const dailyCount = dailyStats ? Number(dailyStats.total_cycles ?? 0) : (data.cycles || []).length;
+      const tlBadge = document.getElementById("badge-tradelog-count");
+      tlBadge.textContent = dailyCount;
+      if (dailyStats) {
+        tlBadge.title = `Total Trade Log Harian (${dailyStats.date}): ${dailyCount} (Exec: ${dailyStats.executed_count || 0}, Wait: ${dailyStats.wait_count || 0}, Reject: ${dailyStats.rejected_count || 0})`;
+      }
       document.getElementById("badge-agents-count").textContent = latestAgents.length;
 
       document.getElementById("sidebar-guardrails").innerHTML = `
@@ -1955,7 +1968,7 @@
       renderSkillCategories(data.skill_categories || []);
 
       // Tab 3: Trade Log (AI Cycles + Closed Scalp + MT5 Closed + System Logs)
-      renderTradeLog(data.cycles || [], eff, mt5.closed_trades || [], data.logs || []);
+      renderTradeLog(data.cycles || [], eff, mt5.closed_trades || [], data.logs || [], dailyStats);
 
       // Tab 4: Agents Roster, Lessons & Proposals
       renderAgentsTab(latestAgents, latestLessons, data.proposals || []);
@@ -2229,35 +2242,103 @@
     }
 
     /* ================= TAB 3: TRADE LOG ================= */
-    function renderTradeLog(cycles, eff, mt5Closed, logs) {
+    function _localDateKey(isoStr, tzOffsetHours) {
+      if (!isoStr) return "";
+      const ms = Date.parse(isoStr);
+      if (Number.isNaN(ms)) return "";
+      const shifted = new Date(ms + Number(tzOffsetHours || 7) * 3600 * 1000);
+      return shifted.toISOString().slice(0, 10);
+    }
+
+    function renderTradeLogFromCache() {
+      if (!latestOverview) return;
+      const mt5 = latestOverview.mt5_live || {};
+      renderTradeLog(
+        latestOverview.cycles || [],
+        latestOverview.effectiveness || {},
+        mt5.closed_trades || [],
+        latestOverview.logs || [],
+        latestOverview.daily_trade_log_stats || null
+      );
+    }
+
+    function renderTradeLog(cycles, eff, mt5Closed, logs, dailyStats = null) {
+      const tzOff = Number((latestOverview && latestOverview.config && latestOverview.config.tz_offset_hours) ?? 7);
+      const todayKey = (dailyStats && dailyStats.date) || _localDateKey(new Date().toISOString(), tzOff);
+      const scopeEl = document.getElementById("tradelog-scope-filter");
+      const scope = scopeEl ? scopeEl.value : "all";
+      const filteredCycles = scope === "today"
+        ? (cycles || []).filter(c => _localDateKey(c.timestamp_utc, tzOff) === todayKey)
+        : (cycles || []);
+
+      const sumEl = document.getElementById("tradelog-daily-summary");
+      if (sumEl) {
+        if (dailyStats) {
+          sumEl.textContent = `Hari ini (${dailyStats.date}): ${dailyStats.total_cycles || 0} log · ${dailyStats.executed_count || 0} Exec · ${dailyStats.wait_count || 0} Wait · ${dailyStats.rejected_count || 0} Reject`;
+        } else {
+          sumEl.textContent = `Total: ${(cycles || []).length} log`;
+        }
+      }
+
       const cBody = document.getElementById("cycles-body");
-      if (!cycles.length) {
-        cBody.innerHTML = `<tr><td colspan="6" class="empty">Belum ada order yang disarankan/ditinjau oleh AI Agent. Klik "Tinjau Market Sekarang".</td></tr>`;
+      if (!filteredCycles.length) {
+        cBody.innerHTML = `<tr><td colspan="6" class="empty">${scope === "today" ? "Belum ada trade log hari ini." : "Belum ada order yang disarankan/ditinjau oleh AI Agent. Klik \"Tinjau Market Sekarang\"."}</td></tr>`;
       } else {
-        cBody.innerHTML = cycles.map(c => {
-          const act = String(c.action || "WAIT").toUpperCase();
+        cBody.innerHTML = filteredCycles.map(c => {
+          const sig = c.signal || {};
+          const rsk = c.risk || {};
+          const exe = c.execution || {};
+          const act = String(c.action || sig.action || "WAIT").toUpperCase();
           const actCls = act === "BUY" ? "green" : act === "SELL" ? "red" : "amber";
-          const okRisk = !!c.risk_approved;
-          const execOk = !!c.executed;
-          const equiv = `H1: ${c.h1_bias || "-"} | M5: ${c.m5_structure || "-"} | M1: ${c.m1_trigger || "-"}`;
-          const statusBadge = execOk
-            ? `<span class="pill green">EXECUTED</span>`
-            : (okRisk ? `<span class="pill blue">APPROVED</span>` : (act === "WAIT" ? `<span class="pill amber">WAIT</span>` : `<span class="pill red">REJECTED</span>`));
+          const okRisk = Boolean(c.approved ?? c.risk_approved ?? rsk.approved);
+          const execOk = Boolean(c.executed ?? exe.executed);
+          const isDry = Boolean(c.dry_run ?? exe.dry_run);
+
+          const setupName = c.setup_name || sig.setup_name || "-";
+          const h1Bias = c.h1_bias || sig.h1_bias || "-";
+          const m5Struct = c.m5_structure || sig.m5_structure || "-";
+          const m1Trig = c.m1_trigger || sig.m1_trigger || "-";
+          const equiv = `H1: ${h1Bias} | M5: ${m5Struct} | M1: ${m1Trig}`;
+
+          const analystReason = c.reasoning || sig.reasoning || c.order_reason || "-";
+          const execComment = c.execution_comment || exe.comment || "";
+          let riskReason = c.risk_reason || rsk.reason || "-";
+          if (!execOk && !isDry && okRisk && execComment && !riskReason.includes(execComment)) {
+            riskReason = `${riskReason} | MT5: ${execComment}`;
+          }
+
+          let statusBadge = `<span class="pill red">REJECTED</span>`;
+          if (execOk) {
+            statusBadge = `<span class="pill green">EXECUTED</span>`;
+          } else if (isDry && okRisk) {
+            statusBadge = `<span class="pill blue">DRY RUN</span>`;
+          } else if ((act === "BUY" || act === "SELL") && okRisk && c.execution) {
+            statusBadge = `<span class="pill red">EXEC FAILED</span>`;
+          } else if (okRisk) {
+            statusBadge = `<span class="pill blue">APPROVED</span>`;
+          } else if (act === "WAIT") {
+            statusBadge = `<span class="pill amber">WAIT</span>`;
+          }
+
+          const riskPillCls = okRisk ? "green" : (act === "WAIT" ? "amber" : "red");
+          const riskPillTxt = okRisk ? "OK" : (act === "WAIT" ? "WAIT" : "BLOCKED");
+          const lotInfo = (rsk.lot_size && Number(rsk.lot_size) > 0) ? ` · Lot ${Number(rsk.lot_size).toFixed(2)}` : "";
+
           return `
             <tr>
               <td class="mono">${fmtTimeLocal(c.timestamp_utc)}</td>
               <td>
                 <span class="pill ${actCls}">${escapeHtml(act)}</span>
-                <div class="kpi-sub mono">Conf ${(Number(c.confidence || 0) * 100).toFixed(0)}%</div>
+                <div class="kpi-sub mono">Conf ${(Number(c.confidence || 0) * 100).toFixed(0)}%${escapeHtml(lotInfo)}</div>
               </td>
               <td>
-                <div style="font-weight:600;font-size:12px;">${escapeHtml(c.setup_name || "-")}</div>
+                <div style="font-weight:600;font-size:12px;">${escapeHtml(setupName)}</div>
                 <div class="kpi-sub">${escapeHtml(equiv)}</div>
               </td>
-              <td class="kpi-sub" style="color:var(--text);max-width:260px;">${escapeHtml(c.reasoning || "-")}</td>
-              <td class="kpi-sub" style="max-width:220px;">
-                <span class="pill ${okRisk ? "green" : "red"}" style="margin-bottom:3px;">${okRisk ? "OK" : "BLOCKED"}</span>
-                <div>${escapeHtml(c.risk_reason || "-")}</div>
+              <td class="kpi-sub" style="color:var(--text);max-width:280px;">${escapeHtml(analystReason)}</td>
+              <td class="kpi-sub" style="max-width:250px;">
+                <span class="pill ${riskPillCls}" style="margin-bottom:3px;">${riskPillTxt}</span>
+                <div>${escapeHtml(riskReason)}</div>
               </td>
               <td>${statusBadge}</td>
             </tr>`;
@@ -2425,11 +2506,24 @@
           box.innerHTML = `<div class="empty">Belum ada percakapan dengan agent ini. Kirim pesan atau pilih salah satu prompt cepat di bawah.</div>`;
           return;
         }
-        box.innerHTML = msgs.map(m => `
-          <div class="chat-msg ${m.role === "user" ? "user" : "assistant"}">
+        box.innerHTML = msgs.map(m => {
+          const isUser = m.role === "user";
+          const meta = m.meta || {};
+          let modeTag = "";
+          if (!isUser) {
+            if (meta.used_llm === true) {
+              modeTag = ` · <span style="color:var(--green);">AI</span>`;
+            } else if (meta.used_llm === false) {
+              const errHint = meta.llm_error ? ` title="${escapeHtml(meta.llm_error)}"` : "";
+              modeTag = ` · <span style="color:var(--amber);"${errHint}>Lokal Fallback</span>`;
+            }
+          }
+          return `
+          <div class="chat-msg ${isUser ? "user" : "assistant"}">
             <div>${escapeHtml(m.content)}</div>
-            <div class="chat-meta">${m.role === "user" ? "Anda" : escapeHtml(agentId)} · ${fmtTimeLocal(m.created_at_utc)}</div>
-          </div>`).join("");
+            <div class="chat-meta">${isUser ? "Anda" : escapeHtml(agentId)} · ${fmtTimeLocal(m.created_at_utc)}${modeTag}</div>
+          </div>`;
+        }).join("");
         box.scrollTop = box.scrollHeight;
       } catch (err) {
         box.innerHTML = `<div class="empty">Gagal memuat chat: ${escapeHtml(err.message)}</div>`;
@@ -2440,22 +2534,41 @@
       ev.preventDefault();
       const inp = document.getElementById("agent-chat-input");
       const btn = document.getElementById("btn-send-chat");
+      const box = document.getElementById("agent-chat-box");
       const msg = inp.value.trim();
       if (!msg) return;
       inp.value = "";
       btn.disabled = true;
       btn.textContent = "Menjawab...";
+      if (box) {
+        const emptyEl = box.querySelector(".empty");
+        if (emptyEl) box.innerHTML = "";
+        box.insertAdjacentHTML("beforeend", `
+          <div class="chat-msg user">
+            <div>${escapeHtml(msg)}</div>
+            <div class="chat-meta">Anda · Baru saja</div>
+          </div>
+          <div class="chat-msg assistant" id="chat-typing-tmp">
+            <div style="color:var(--muted);">Sedang menganalisa &amp; menyusun jawaban...</div>
+          </div>`);
+        box.scrollTop = box.scrollHeight;
+      }
       try {
         const res = await apiFetch(`/api/agents/${encodeURIComponent(selectedAgentId)}/chat`, {
           method: "POST",
           body: JSON.stringify({ message: msg }),
         });
         await loadAgentMessages(selectedAgentId);
+        if (res.meta && res.meta.llm_error && !res.meta.used_llm) {
+          showToast(`Peringatan AI fallback lokal: ${res.meta.llm_error}`, true);
+        }
         if (res.meta && (res.meta.lesson_saved || res.meta.self_learning)) {
           showToast("Development Agent mencatat pelajaran baru & mengadaptasikan ke skill!");
           await loadOverview();
         }
       } catch (err) {
+        const tmp = document.getElementById("chat-typing-tmp");
+        if (tmp) tmp.remove();
         showToast(`Chat gagal: ${err.message}`, true);
       } finally {
         btn.disabled = false;

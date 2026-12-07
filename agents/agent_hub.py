@@ -4,15 +4,29 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from agents.master_agent import merge_master_settings
 from agents.meta_brain_agent import MetaBrainAgent
+from agents.risk_agent import MoneyManagementAgent
 from config import Settings
 from gemini_client import GeminiStructuredClient
-from skill_manager import SkillManager
+from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
 from storage import BotStorage
+
+logger = logging.getLogger("xauusd_bot.agent_hub")
+
+CONVERSATION_GUIDELINES = (
+    "\n\nAturan Komunikasi 2 Arah:\n"
+    "1. Jawab langsung maksud/pertanyaan user terlebih dahulu secara natural dan interaktif dalam Bahasa Indonesia.\n"
+    "2. Ingat dan lanjutkan konteks percakapan sebelumnya; jangan mengulang template laporan yang sama di setiap balasan.\n"
+    "3. Gunakan HANYA data dari KONTEKS LIVE AGENT (jangan mengarang harga, posisi, atau order yang tidak ada di data).\n"
+    "4. Jika user bertanya kenapa belum ada order / kenapa status WAIT / kenapa mode agresif tidak jalan, "
+    "jelaskan secara jujur dan spesifik berdasarkan `readiness_blockers`, `aggressive_diagnostics`, `skills_summary`, dan `recent_cycles`.\n"
+    "5. Jika pertanyaan user masih ambigu atau ada beberapa opsi tindakan, ajukan pertanyaan klarifikasi singkat di akhir jawaban."
+)
 
 
 AGENT_PROFILES: dict[str, dict[str, str]] = {
@@ -27,9 +41,9 @@ AGENT_PROFILES: dict[str, dict[str, str]] = {
             "keputusan trade saat market tidak sesuai ekspektasi."
         ),
         "system_prompt": (
-            "Anda adalah Master Agent (CEO) dari tim agent trading XAUUSD. Jelaskan dalam bahasa Indonesia "
-            "keputusan terbaru Anda (APPROVE/REDUCE/VETO untuk entry; HOLD/TIGHTEN/CLOSE untuk posisi), "
-            "alasan di balik keputusan tersebut, dan kondisi on/off yang aktif saat ini, berdasarkan data live."
+            "Anda adalah Master Agent (CEO) dari tim agent trading XAUUSD. Anda berperan sebagai mitra diskusi 2 arah "
+            "untuk membantu user memahami keputusan entry (APPROVE/REDUCE/VETO), supervisi posisi (HOLD/TIGHTEN/CLOSE), "
+            "blocker sistem, dan pengaturan mode agresif/konservatif berdasarkan data live." + CONVERSATION_GUIDELINES
         ),
     },
     "news_research": {
@@ -39,9 +53,9 @@ AGENT_PROFILES: dict[str, dict[str, str]] = {
         "icon": "📰",
         "default_task": "Memantau kalender ekonomi USD, Fed, inflasi, dan sentimen geopolitik emas.",
         "system_prompt": (
-            "Anda adalah Research News Agent untuk bot trading XAUUSD. "
-            "Jawab pertanyaan user dalam bahasa Indonesia secara objektif, ringkas, dan berbasis data LIVE "
-            "dari NewsAssessment terbaru, jadwal rilis makro, dan risiko blackout."
+            "Anda adalah Research News Agent untuk bot trading XAUUSD. Berkomunikasilah secara interaktif 2 arah "
+            "dalam Bahasa Indonesia berbasis data LIVE NewsAssessment terbaru, jadwal rilis makro, dan risiko blackout."
+            + CONVERSATION_GUIDELINES
         ),
     },
     "technical_analyst": {
@@ -51,9 +65,9 @@ AGENT_PROFILES: dict[str, dict[str, str]] = {
         "icon": "📈",
         "default_task": "Menganalisis bias market H4/H1/M5/M1, struktur SMC (BOS/CHoCH), OB, FVG, SNR & Strict Rules.",
         "system_prompt": (
-            "Anda adalah Technical Analyst Agent untuk XAUUSD. "
-            "Jawab pertanyaan user dalam bahasa Indonesia secara konkret berdasarkan data market LIVE, "
-            "bias H4/H1/M5/M1, zona OB/FVG/POI aktif, dan skill teknikal yang sedang aktif."
+            "Anda adalah Technical Analyst Agent untuk XAUUSD. Berkomunikasilah secara interaktif 2 arah dalam Bahasa Indonesia "
+            "berdasarkan data market LIVE, bias H4/H1/M5/M1, zona OB/FVG/POI aktif, skill teknikal yang ON/OFF, "
+            "serta diagnosa mode Agresif & recent_cycles." + CONVERSATION_GUIDELINES
         ),
     },
     "execution_risk": {
@@ -63,9 +77,9 @@ AGENT_PROFILES: dict[str, dict[str, str]] = {
         "icon": "⚡",
         "default_task": "Mengawal spread guard, lot dinamis berbasis equity, Auto-BE+, Trailing SL & kill-switch drawdown.",
         "system_prompt": (
-            "Anda adalah Execution & Risk Management Agent untuk bot trading MT5 XAUUSD. "
-            "Jawab pertanyaan user dalam bahasa Indonesia secara disiplin berdasarkan posisi terbuka, "
-            "spread, drawdown harian, aturan risk_per_trade_pct, dan status eksekusi aktual."
+            "Anda adalah Execution & Risk Management Agent untuk bot trading MT5 XAUUSD. Berkomunikasilah secara interaktif 2 arah "
+            "dalam Bahasa Indonesia secara disiplin berdasarkan posisi terbuka, spread, drawdown harian, aturan guardrail, "
+            "alasan WAIT/REJECTED di recent_cycles, dan status eksekusi aktual." + CONVERSATION_GUIDELINES
         ),
     },
     "development": {
@@ -75,10 +89,9 @@ AGENT_PROFILES: dict[str, dict[str, str]] = {
         "icon": "🧬",
         "default_task": "Meriset histori order tereksekusi & belajar mandiri dari kegagalan (seperti OB fakeout / SL sweep) untuk diadaptasikan ke skill.",
         "system_prompt": (
-            "Anda adalah Development & Quantitative Self-Learning Agent. "
-            "Tugas Anda meriset order yang telah dieksekusi dan lampau, mendeteksi pola jebakan market "
-            "(seperti OB fakeout yang menyapu SL, whipsaw, atau false bounce), dan mengadaptasikan "
-            "aturan perbaikan ke skill secara aman tanpa melonggarkan manajemen risiko. Jawab dalam bahasa Indonesia."
+            "Anda adalah Development & Quantitative Self-Learning Agent. Berkomunikasilah secara interaktif 2 arah dalam Bahasa Indonesia "
+            "untuk membantu user meriset histori order, mengevaluasi performa skill, mendeteksi jebakan market (OB fakeout/SL sweep), "
+            "dan menyesuaikan aturan skill secara aman." + CONVERSATION_GUIDELINES
         ),
     },
 }
@@ -188,41 +201,132 @@ def get_agents_roster(
     return roster
 
 
+def _compute_readiness_blockers(
+    settings: Settings,
+    storage: BotStorage,
+    mt5_live: dict[str, Any],
+    scheduler_online: Optional[bool],
+    skills: list[dict[str, Any]],
+) -> list[str]:
+    blockers: list[str] = []
+    now_utc = datetime.now(timezone.utc)
+    if scheduler_online is False:
+        blockers.append("Scheduler belum aktif / offline.")
+    if settings.dry_run:
+        blockers.append("DRY_RUN=true (simulasi saja, order tidak dikirim ke MT5).")
+    if storage.is_bot_paused():
+        blockers.append("Bot sedang di-PAUSE.")
+    if not MoneyManagementAgent.is_within_session(
+        now_utc, settings.session_start_utc, settings.session_end_utc
+    ):
+        blockers.append(
+            f"Di luar jam sesi trading ({settings.session_start_utc:02d}:00-{settings.session_end_utc:02d}:00 UTC, sekarang {now_utc.strftime('%H:%M UTC')})."
+        )
+    if not mt5_live.get("connected"):
+        blockers.append(f"MT5 belum terhubung ({mt5_live.get('error') or 'offline'}).")
+    else:
+        acc = mt5_live.get("account") or {}
+        if acc.get("algo_trading_enabled") is False:
+            blockers.append("Tombol 'Algo Trading' di MT5 belum aktif.")
+        mkt = mt5_live.get("market") or {}
+        sp = mkt.get("spread_points")
+        if sp is not None and int(sp) > settings.max_spread_points:
+            blockers.append(f"Spread saat ini {sp} pts > batas {settings.max_spread_points} pts.")
+    mode = storage.get_trading_mode(settings.default_trading_mode)
+    if mode == "AGGRESSIVE":
+        excluded = MANAGEMENT_CATEGORY_IDS | {"aggressive_velocity_fsm"}
+        agg_entry = [
+            c for c in skills
+            if c.get("enabled") and c.get("use_in_aggressive") and c.get("id") not in excluded
+        ]
+        if not agg_entry:
+            blockers.append("Mode AGRESIF tidak punya skill entry aktif (semua skill entry OFF).")
+        elif [c.get("id") for c in agg_entry] == ["strict_execution_rules"]:
+            blockers.append(
+                "Mode AGRESIF hanya mengaktifkan STRICT EXECUTION RULES (butuh H4+H1+M15); skill cepat M1/M5 (SMC/SNR/PA/EMA/RBR) sedang OFF."
+            )
+    return blockers
+
+
+def _summarize_recent_cycles(storage: BotStorage, limit: int = 8) -> list[dict[str, Any]]:
+    rows = storage.get_recent_cycles(limit=limit)
+    out: list[dict[str, Any]] = []
+    for c in rows:
+        out.append(
+            {
+                "timestamp_utc": c.get("timestamp_utc"),
+                "action": c.get("action"),
+                "status": c.get("status_label"),
+                "setup": c.get("setup_name"),
+                "order_reason": c.get("order_reason"),
+                "risk_reason": c.get("risk_reason"),
+                "executed": c.get("executed"),
+            }
+        )
+    return out
+
+
 def _build_agent_context(
     agent_id: str,
     settings: Settings,
     storage: BotStorage,
     mt5_live: dict[str, Any],
+    scheduler_online: Optional[bool] = None,
 ) -> dict[str, Any]:
     skill_mgr = SkillManager(settings)
+    skills = skill_mgr.list_categories()
+    smc_state = storage.get_smc_state() or {}
+    now_utc = datetime.now(timezone.utc)
+    blockers = _compute_readiness_blockers(settings, storage, mt5_live, scheduler_online, skills)
+
     base: dict[str, Any] = {
         "symbol": settings.mt5_symbol,
         "trading_mode": storage.get_trading_mode(settings.default_trading_mode),
         "paused": storage.is_bot_paused(),
-        "now_utc": datetime.now(timezone.utc).isoformat(),
+        "scheduler_online": scheduler_online,
+        "mt5_connected": bool(mt5_live.get("connected")),
+        "mt5_error": mt5_live.get("error"),
+        "readiness_blockers": blockers,
+        "daily_trade_log_stats": storage.get_daily_cycle_stats(
+            tz_offset_hours=settings.account_tz_offset_hours, now_utc=now_utc
+        ),
+        "aggressive_diagnostics": {
+            "wait_reason": smc_state.get("aggressive_wait_reason"),
+            "wait_category": smc_state.get("aggressive_wait_category"),
+            "wait_updated_at_utc": smc_state.get("aggressive_wait_updated_at_utc"),
+            "active_aggressive_skills": [
+                c["id"]
+                for c in skills
+                if c.get("enabled")
+                and c.get("use_in_aggressive")
+                and c.get("id") not in (MANAGEMENT_CATEGORY_IDS | {"aggressive_velocity_fsm"})
+            ],
+            "disabled_skills": [c["id"] for c in skills if not c.get("enabled")],
+        },
+        "recent_cycles": _summarize_recent_cycles(storage, limit=8),
+        "now_utc": now_utc.isoformat(),
     }
     if agent_id == "master_agent":
         base["master_settings"] = merge_master_settings(storage.get_master_settings_raw())
         base["recent_decisions"] = storage.get_master_decisions(limit=10)
         base["latest_news"] = (storage.get_latest_news().model_dump() if storage.get_latest_news() else None)
-        base["smc_state"] = storage.get_smc_state()
+        base["smc_state"] = smc_state
         base["open_positions"] = mt5_live.get("open_positions")
         base["effectiveness"] = storage.get_effectiveness_metrics(limit=10)
         base["skills"] = [
-            {"id": c["id"], "name": c["name"], "enabled": c["enabled"], "weight": c["weight"]}
-            for c in skill_mgr.list_categories()
+            {"id": c["id"], "name": c["name"], "enabled": c["enabled"], "use_in_aggressive": c.get("use_in_aggressive"), "weight": c["weight"]}
+            for c in skills
         ]
     elif agent_id == "news_research":
         news = storage.get_latest_news()
         base["latest_news"] = news.model_dump() if news else None
     elif agent_id == "technical_analyst":
         base["market"] = mt5_live.get("market")
-        base["smc_state"] = storage.get_smc_state()
+        base["smc_state"] = smc_state
         base["skills"] = [
-            {"id": c["id"], "name": c["name"], "enabled": c["enabled"], "weight": c["weight"]}
-            for c in skill_mgr.list_categories()
+            {"id": c["id"], "name": c["name"], "enabled": c["enabled"], "use_in_aggressive": c.get("use_in_aggressive"), "weight": c["weight"]}
+            for c in skills
         ]
-        base["recent_cycles"] = storage.get_recent_cycles(limit=8)
     elif agent_id == "execution_risk":
         base["account"] = mt5_live.get("account")
         base["open_positions"] = mt5_live.get("open_positions")
@@ -235,6 +339,8 @@ def _build_agent_context(
             "trailing_distance_points": settings.trailing_distance_points,
             "dry_run": settings.dry_run,
             "demo_only": settings.demo_only,
+            "session_start_utc": settings.session_start_utc,
+            "session_end_utc": settings.session_end_utc,
         }
         base["effectiveness"] = storage.get_effectiveness_metrics(limit=10)
     elif agent_id == "development":
@@ -243,8 +349,8 @@ def _build_agent_context(
         base["lessons"] = storage.list_agent_lessons(limit=15)
         base["proposals"] = storage.list_skill_proposals(limit=5)
         base["skills"] = [
-            {"id": c["id"], "name": c["name"], "enabled": c["enabled"], "params": c.get("params")}
-            for c in skill_mgr.list_categories()
+            {"id": c["id"], "name": c["name"], "enabled": c["enabled"], "use_in_aggressive": c.get("use_in_aggressive"), "params": c.get("params")}
+            for c in skills
         ]
     return base
 
@@ -254,11 +360,66 @@ def _fallback_agent_reply(
     user_message: str,
     ctx: dict[str, Any],
     action_note: str = "",
+    llm_error: Optional[str] = None,
 ) -> str:
     prefix = f"{action_note}\n\n" if action_note else ""
+    low = user_message.lower().strip()
+    mode = str(ctx.get("trading_mode") or "AGGRESSIVE")
+    blockers: list[str] = list(ctx.get("readiness_blockers") or [])
+    diag = ctx.get("aggressive_diagnostics") or {}
+    recent_cycles = ctx.get("recent_cycles") or []
+    daily = ctx.get("daily_trade_log_stats") or {}
+
+    asks_why_no_order = any(
+        kw in low
+        for kw in (
+            "kenapa", "mengapa", "tidak ada order", "belum order", "gak ada order",
+            "ga ada order", "tidak eksekusi", "wait", "stuck", "macet", "alasan", "agresif",
+        )
+    )
+    is_greeting = any(
+        low == g or low.startswith(g + " ") or low.startswith(g + ",")
+        for g in ("halo", "hai", "hi", "hello", "pagi", "siang", "sore", "malam", "tes", "test", "p")
+    )
+
+    if asks_why_no_order:
+        reasons: list[str] = []
+        if blockers:
+            reasons.extend(f"- {b}" for b in blockers)
+        if diag.get("wait_reason"):
+            reasons.append(f"- Diagnosa Mode Agresif: {diag['wait_reason']}")
+        if recent_cycles:
+            top = recent_cycles[0]
+            reasons.append(
+                f"- Siklus terakhir ({top.get('action')} / {top.get('status')}): {top.get('order_reason') or top.get('risk_reason') or '-'}"
+            )
+        if not reasons:
+            reasons.append("- Belum ada setup dari skill aktif yang memenuhi syarat entry saat ini.")
+        agent_label = AGENT_PROFILES[agent_id]["name"]
+        note_llm = f"\n\n*(Catatan: AI LLM sedang fallback lokal: {llm_error})*" if llm_error else ""
+        return (
+            f"{prefix}[{agent_label}]\n"
+            f"Menjawab pertanyaan Anda soal kenapa belum ada order / muncul status WAIT di mode {mode}:\n"
+            + "\n".join(reasons)
+            + f"\n\nRingkasan log hari ini ({daily.get('date', '-')}): {daily.get('total_cycles', 0)} siklus "
+            f"({daily.get('executed_count', 0)} eksekusi, {daily.get('wait_count', 0)} wait). "
+            "Jika ingin saya cek bagian tertentu (skill, spread, atau sesi), beri tahu saja."
+            + note_llm
+        )
+
+    if is_greeting and agent_id != "master_agent":
+        agent_label = AGENT_PROFILES[agent_id]["name"]
+        note_llm = f" (Mode fallback lokal: {llm_error})" if llm_error else ""
+        return (
+            f"{prefix}Halo! Saya {agent_label}.{note_llm}\n"
+            f"Saat ini bot berjalan di mode {mode} (Scheduler: {'ONLINE' if ctx.get('scheduler_online') else 'OFFLINE'}, "
+            f"MT5: {'Terhubung' if ctx.get('mt5_connected') else 'Offline'}). "
+            "Silakan tanya langsung apa yang ingin Anda cek—misalnya kondisi market, alasan WAIT/tidak ada order, "
+            "posisi aktif, atau penyesuaian skill."
+        )
+
     if agent_id == "master_agent":
         cfg = ctx.get("master_settings") or {}
-        mode = str(ctx.get("trading_mode") or "")
         mprof = (cfg.get("modes") or {}).get(mode, {})
         decisions = ctx.get("recent_decisions") or []
         lines = [
@@ -266,6 +427,8 @@ def _fallback_agent_reply(
             f"Switch global: {'ON' if cfg.get('enabled') else 'OFF'} | Profil {mode}: "
             f"{'ON' if mprof.get('enabled') else 'OFF'} | LLM: {'ON' if mprof.get('use_llm') else 'OFF'}",
         ]
+        if blockers:
+            lines.append("Blocker aktif: " + " ; ".join(blockers))
         if decisions:
             top = decisions[0]
             lines.append(f"Keputusan terakhir ({top.get('kind')}): {top.get('action')} - {top.get('detail')}")
@@ -285,22 +448,27 @@ def _fallback_agent_reply(
     if agent_id == "technical_analyst":
         m = ctx.get("market") or {}
         smc = ctx.get("smc_state") or {}
+        active_agg = ", ".join(diag.get("active_aggressive_skills") or []) or "TIDAK ADA"
+        wait_r = diag.get("wait_reason") or "-"
         return (
             f"{prefix}[Technical Analyst Agent - Data Live]\n"
             f"Quote: Bid {m.get('bid', '-')} / Ask {m.get('ask', '-')} (Spread {m.get('spread_points', '-')} pts)\n"
             f"Trend: H4={m.get('h4_trend', '-')} | H1={m.get('h1_trend', smc.get('h1_bias', '-'))} | "
             f"M15={m.get('m15_trend', '-')} | M5={m.get('m5_trend', smc.get('m5_bias', '-'))} | M1={m.get('m1_trend', '-')}\n"
-            f"POI SMC Aktif: {smc.get('active_pois_count', 0)} zona."
+            f"Skill Agresif Aktif: {active_agg} | POI SMC: {smc.get('active_pois_count', 0)} zona.\n"
+            f"Status Analisa: {wait_r}"
         )
     if agent_id == "execution_risk":
         acc = ctx.get("account") or {}
         g = ctx.get("guardrails") or {}
         opens = ctx.get("open_positions") or []
+        blocker_line = f"\nBlocker: {' ; '.join(blockers)}" if blockers else ""
         return (
             f"{prefix}[Execution & Risk Agent - Status Aktif]\n"
-            f"Mode: {ctx.get('trading_mode')} | Paused: {ctx.get('paused')} | Posisi Terbuka: {len(opens)}\n"
+            f"Mode: {mode} | Paused: {ctx.get('paused')} | Posisi Terbuka: {len(opens)}\n"
             f"Equity: {acc.get('equity', '-')} {acc.get('currency', '')} | Risk/Trade: {g.get('risk_per_trade_pct')}% | "
             f"Max Spread: {g.get('max_spread_points')} pts | Auto-BE+: +{g.get('be_trigger_points')} pts."
+            f"{blocker_line}"
         )
     # development
     lessons = ctx.get("lessons") or []
@@ -323,6 +491,7 @@ def chat_with_agent(
     storage: BotStorage,
     mt5_live: dict[str, Any],
     gemini: Optional[GeminiStructuredClient] = None,
+    scheduler_online: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Send a user message to a specific agent, execute self-learning if requested, and persist chat."""
     if agent_id not in AGENT_PROFILES:
@@ -406,34 +575,37 @@ def chat_with_agent(
             action_meta["self_learning"] = learn_res
             action_note = learn_res["summary"]
 
-    ctx = _build_agent_context(agent_id, settings, storage, mt5_live)
-    history = storage.get_agent_messages(agent_id, limit=10)
-    history_lines = "\n".join(
-        f"{'User' if m['role'] == 'user' else prof['name']}: {m['content']}"
-        for m in history[:-1]
+    ctx = _build_agent_context(
+        agent_id,
+        settings,
+        storage,
+        mt5_live,
+        scheduler_online=scheduler_online,
     )
+    history = storage.get_agent_messages(agent_id, limit=14)
+    chat_messages = [
+        {"role": str(m["role"]), "content": str(m["content"])}
+        for m in history
+        if str(m.get("content") or "").strip()
+    ]
+    if not chat_messages:
+        chat_messages = [{"role": "user", "content": text}]
 
     reply_text = ""
     used_llm = False
+    llm_error: Optional[str] = None
     if gemini is not None:
         try:
             action_block = (
-                f"### AKSI OTOMATIS YANG BARU DIJALANKAN ###\n{action_note}\n\n"
+                f"\n\n### AKSI OTOMATIS YANG BARU DIJALANKAN ###\n{action_note}"
                 if action_note
                 else ""
             )
-            history_block = (
-                f"### RIWAYAT CHAT SINGKAT ###\n{history_lines}\n\n"
-                if history_lines
-                else ""
-            )
-            prompt = (
+            full_system = (
+                f"{prof['system_prompt']}\n\n"
                 f"### KONTEKS LIVE AGENT ({prof['name']}) ###\n"
-                f"{json.dumps(ctx, indent=2, default=str)}\n\n"
+                f"{json.dumps(ctx, indent=2, default=str)}"
                 f"{action_block}"
-                f"{history_block}"
-                f"### PESAN USER ###\n{text}\n\n"
-                "Berikan jawaban yang jelas, tajam, terstruktur, dan langsung merujuk angka/data live di atas."
             )
             model_name = (
                 settings.gemini_news_model
@@ -444,17 +616,41 @@ def chat_with_agent(
                     else settings.gemini_analyst_model
                 )
             )
-            reply_text = gemini.generate_text(
-                model=model_name,
-                system_instruction=prof["system_prompt"],
-                prompt=prompt,
-                temperature=0.3,
-            )
+            if hasattr(gemini, "generate_chat"):
+                reply_text = gemini.generate_chat(
+                    model=model_name,
+                    system_instruction=full_system,
+                    messages=chat_messages,
+                    temperature=0.4,
+                )
+            else:
+                history_lines = "\n".join(
+                    f"{'User' if m['role'] == 'user' else prof['name']}: {m['content']}"
+                    for m in chat_messages[:-1]
+                )
+                prompt = (
+                    (f"### RIWAYAT CHAT ###\n{history_lines}\n\n" if history_lines else "")
+                    + f"### PESAN USER ###\n{text}"
+                )
+                reply_text = gemini.generate_text(
+                    model=model_name,
+                    system_instruction=full_system,
+                    prompt=prompt,
+                    temperature=0.4,
+                )
             used_llm = True
-        except Exception:
-            reply_text = _fallback_agent_reply(agent_id, text, ctx, action_note=action_note)
+        except Exception as exc:
+            llm_error = f"{type(exc).__name__}: {str(exc)[:160]}"
+            logger.warning("[AgentHub:%s] LLM chat fallback (%s)", agent_id, llm_error)
+            action_meta["llm_error"] = llm_error
+            reply_text = _fallback_agent_reply(
+                agent_id, text, ctx, action_note=action_note, llm_error=llm_error
+            )
     else:
-        reply_text = _fallback_agent_reply(agent_id, text, ctx, action_note=action_note)
+        action_meta["llm_error"] = "API key AI belum dikonfigurasi."
+        reply_text = _fallback_agent_reply(
+            agent_id, text, ctx, action_note=action_note
+        )
 
     action_meta["used_llm"] = used_llm
     assistant_msg = storage.save_agent_message(agent_id, "assistant", reply_text, meta=action_meta)

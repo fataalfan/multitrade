@@ -77,6 +77,12 @@ class SMCScalpingEngine:
         self._master = MasterAgent(settings, storage, gemini=None)
         self._master_veto_until: dict[str, datetime] = {}
         self._last_layer_time: Optional[datetime] = None
+        self._last_wait_key: Optional[str] = None
+        self._last_wait_reason: str = ""
+        self._last_wait_logged_at: Optional[datetime] = None
+        self._last_diag_saved_at: Optional[datetime] = None
+        self._logged_zone_rejects: dict[str, datetime] = {}
+        self._wait_log_interval_seconds: int = 300
     def refresh_smc_context(self, now_utc: datetime, force: bool = False) -> None:
         """Refresh H1/M5/M1 bars, SMC structure, and category readiness safely."""
         if (
@@ -133,28 +139,31 @@ class SMCScalpingEngine:
             and c.get("use_in_aggressive")
             and c.get("id") not in MANAGEMENT_CATEGORY_IDS
         ]
-        self.storage.save_smc_state(
-            {
-                "h1_bias": h1_struct.bias,
-                "h1_event": h1_struct.last_event,
-                "m5_bias": m5_struct.bias,
-                "m5_event": m5_struct.last_event,
-                "htf_aligned": aligned,
-                "aggressive_categories": active_cats,
-                "active_pois_count": len(pois),
-                "active_pois": [
-                    {
-                        "zone_id": p.zone_id,
-                        "bias": p.bias,
-                        "low": round(p.low, 2),
-                        "high": round(p.high, 2),
-                        "ob_low": round(p.ob_low, 2),
-                        "ob_high": round(p.ob_high, 2),
-                    }
-                    for p in pois[:6]
-                ],
-            }
-        )
+        prev_smc = self.storage.get_smc_state() or {}
+        smc_payload: dict[str, Any] = {
+            "h1_bias": h1_struct.bias,
+            "h1_event": h1_struct.last_event,
+            "m5_bias": m5_struct.bias,
+            "m5_event": m5_struct.last_event,
+            "htf_aligned": aligned,
+            "aggressive_categories": active_cats,
+            "active_pois_count": len(pois),
+            "active_pois": [
+                {
+                    "zone_id": p.zone_id,
+                    "bias": p.bias,
+                    "low": round(p.low, 2),
+                    "high": round(p.high, 2),
+                    "ob_low": round(p.ob_low, 2),
+                    "ob_high": round(p.ob_high, 2),
+                }
+                for p in pois[:6]
+            ],
+        }
+        for k in ("aggressive_wait_category", "aggressive_wait_reason", "aggressive_wait_updated_at_utc"):
+            if k in prev_smc:
+                smc_payload[k] = prev_smc[k]
+        self.storage.save_smc_state(smc_payload)
 
     def _sync_closed_positions(self, open_tickets: set[int], now_utc: datetime) -> None:
         open_meta = self.storage.get_open_scalp_trades()
@@ -447,12 +456,13 @@ class SMCScalpingEngine:
         return False, None
 
     def _active_entry_categories(self) -> list[dict[str, Any]]:
+        excluded = MANAGEMENT_CATEGORY_IDS | {"aggressive_velocity_fsm"}
         cats = [
             c
             for c in self.skill_manager.list_categories()
             if c.get("enabled")
             and c.get("use_in_aggressive")
-            and c.get("id") not in MANAGEMENT_CATEGORY_IDS
+            and c.get("id") not in excluded
         ]
         cats.sort(key=lambda c: int(c.get("weight", 5)), reverse=True)
         return cats
@@ -841,6 +851,87 @@ class SMCScalpingEngine:
             "execution": execution.model_dump(),
         }
 
+    def _record_aggressive_wait(
+        self,
+        *,
+        now: datetime,
+        symbol: str,
+        category_key: str,
+        setup_name: str,
+        analyst_reason: str,
+        risk_reason: str,
+        action: str = "WAIT",
+        ref_price: Optional[float] = None,
+        zone_key: Optional[str] = None,
+    ) -> None:
+        """Persist live aggressive wait diagnostics & throttled Trade Log reasons without tick spam."""
+        key_changed = category_key != self._last_wait_key
+        if (
+            key_changed
+            or self._last_diag_saved_at is None
+            or (now - self._last_diag_saved_at).total_seconds() >= 5.0
+        ):
+            self._last_diag_saved_at = now
+            state = self.storage.get_smc_state() or {}
+            state["aggressive_wait_category"] = category_key
+            state["aggressive_wait_reason"] = risk_reason or analyst_reason
+            state["aggressive_wait_updated_at_utc"] = now.isoformat()
+            self.storage.save_smc_state(state)
+
+        should_log = False
+        if zone_key:
+            last_z = self._logged_zone_rejects.get(zone_key)
+            if last_z is None or (now - last_z).total_seconds() >= 60.0:
+                self._logged_zone_rejects[zone_key] = now
+                should_log = True
+        elif (
+            key_changed
+            or self._last_wait_logged_at is None
+            or (now - self._last_wait_logged_at).total_seconds() >= self._wait_log_interval_seconds
+        ):
+            should_log = True
+
+        self._last_wait_key = category_key
+        self._last_wait_reason = risk_reason or analyst_reason
+
+        if not should_log:
+            return
+
+        self._last_wait_logged_at = now
+        signal = TradeSignal(
+            action=action,  # type: ignore[arg-type]
+            confidence=0.0,
+            setup_name=setup_name,
+            entry_price=ref_price,
+            stop_loss=None,
+            take_profit=None,
+            h1_bias=self._h1_struct.bias,
+            m5_structure=f"M5={self._m5_struct.bias} ({self._m5_struct.last_event})",
+            m1_trigger=f"POI={len(self._active_pois)} | {category_key}",
+            reasoning=analyst_reason,
+        )
+        risk_dec = RiskDecision(
+            approved=False,
+            reason=risk_reason,
+        )
+        self.storage.log_cycle(symbol, signal, risk_dec, None)
+        self.storage.update_agent_status(
+            "technical_analyst",
+            "ACTIVE",
+            f"Mode AGGRESSIVE · memantau {symbol}",
+            last_output=f"{action} ({setup_name}): {analyst_reason[:140]}",
+        )
+
+    def _clear_aggressive_wait(self) -> None:
+        self._last_wait_key = None
+        self._last_wait_reason = ""
+        state = self.storage.get_smc_state()
+        if state and "aggressive_wait_reason" in state:
+            state.pop("aggressive_wait_category", None)
+            state.pop("aggressive_wait_reason", None)
+            state.pop("aggressive_wait_updated_at_utc", None)
+            self.storage.save_smc_state(state)
+
     def _try_entry(
         self,
         *,
@@ -853,25 +944,85 @@ class SMCScalpingEngine:
         account_equity: float,
     ) -> Optional[dict[str, Any]]:
         if self.storage.is_bot_paused():
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="PAUSED",
+                setup_name="Aggressive_Paused",
+                analyst_reason="Mode Agresif ditahan karena bot dalam status PAUSE.",
+                risk_reason="Bot sedang di-PAUSE melalui Web Dashboard.",
+                ref_price=bid,
+            )
             return None
 
         latest_pnl = self.storage.get_latest_pnl()
         if latest_pnl and latest_pnl.daily_drawdown_pct >= self.settings.max_daily_loss_pct:
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="KILL_SWITCH",
+                setup_name="Aggressive_KillSwitch",
+                analyst_reason="Mode Agresif dihentikan sementara oleh proteksi drawdown harian.",
+                risk_reason=(
+                    f"Kill-switch aktif: daily drawdown {latest_pnl.daily_drawdown_pct:.2f}% "
+                    f">= batas {self.settings.max_daily_loss_pct:.2f}%."
+                ),
+                ref_price=bid,
+            )
             return None
 
         latest_news = self.storage.get_latest_news()
         if latest_news and latest_news.block_new_trades:
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="NEWS_BLACKOUT",
+                setup_name="Aggressive_NewsBlackout",
+                analyst_reason="Mode Agresif menunggu karena News Agent mengaktifkan blackout berita.",
+                risk_reason=f"News blackout ({latest_news.risk_level}): {latest_news.sources_summary[:120]}",
+                ref_price=bid,
+            )
             return None
 
         if not self.risk_agent.is_within_session(
             now, self.settings.session_start_utc, self.settings.session_end_utc
         ):
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="OUT_OF_SESSION",
+                setup_name="Aggressive_OutOfSession",
+                analyst_reason="Mode Agresif menunggu jam sesi trading aktif.",
+                risk_reason=(
+                    f"Di luar jam sesi trading ({self.settings.session_start_utc:02d}:00-"
+                    f"{self.settings.session_end_utc:02d}:00 UTC, sekarang {now.strftime('%H:%M UTC')})."
+                ),
+                ref_price=bid,
+            )
             return None
 
         if spread_pts > self.settings.max_spread_points:
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="HIGH_SPREAD",
+                setup_name="Aggressive_SpreadGuard",
+                analyst_reason=f"Spread {spec.name} terlalu lebar ({spread_pts} pts) untuk scalping agresif.",
+                risk_reason=f"Spread {spread_pts} pts > batas maks {self.settings.max_spread_points} pts.",
+                ref_price=bid,
+            )
             return None
 
         if len(open_positions) >= self.settings.max_open_positions:
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="MAX_POS",
+                setup_name="Aggressive_MaxPositions",
+                analyst_reason="Batas maksimal posisi terbuka sudah tercapai.",
+                risk_reason=f"Posisi terbuka {len(open_positions)}/{self.settings.max_open_positions}.",
+                ref_price=bid,
+            )
             return None
 
         if (
@@ -879,12 +1030,63 @@ class SMCScalpingEngine:
             and self.settings.allow_second_entry_only_if_be
             and not all(self.risk_agent.is_position_at_breakeven(p) for p in open_positions)
         ):
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="BE_GUARD",
+                setup_name="Aggressive_BEGuard",
+                analyst_reason="Menunggu posisi pertama terkunci BE+ sebelum membuka posisi ke-2.",
+                risk_reason="Posisi aktif belum BE+ (ALLOW_SECOND_ENTRY_ONLY_IF_BE=true).",
+                ref_price=bid,
+            )
             return None
 
         last_close = self.storage.get_last_scalp_close_time() or self.storage.get_last_executed_trade_time()
         if last_close is not None and (now - last_close) < timedelta(
             seconds=self.settings.trade_cooldown_seconds
         ):
+            rem = max(
+                1,
+                int(
+                    (
+                        timedelta(seconds=self.settings.trade_cooldown_seconds) - (now - last_close)
+                    ).total_seconds()
+                ),
+            )
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="COOLDOWN",
+                setup_name="Aggressive_Cooldown",
+                analyst_reason=f"Jeda cooldown antar-trade masih berjalan ({rem} detik tersisa).",
+                risk_reason=f"Cooldown agresif aktif ({rem}s / {self.settings.trade_cooldown_seconds}s).",
+                ref_price=bid,
+            )
+            return None
+
+        if not (self._h1_rates and self._m5_rates and self._m1_rates):
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="NO_RATES",
+                setup_name="Aggressive_NoCandleData",
+                analyst_reason="Data candle H1/M5/M1 dari MT5 belum tersedia atau market tutup.",
+                risk_reason="Candle MT5 kosong/belum cukup untuk evaluasi teknikal.",
+                ref_price=bid,
+            )
+            return None
+
+        active_cats = self._active_entry_categories()
+        if not active_cats:
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="NO_ACTIVE_SKILLS",
+                setup_name="Aggressive_NoActiveSkills",
+                analyst_reason="Tidak ada skill entry dengan mode Agresif yang diaktifkan di tab Skill.",
+                risk_reason="Semua skill entry agresif OFF (aktifkan SMC/SNR/Price Action/Momentum/RBR-DBD).",
+                ref_price=bid,
+            )
             return None
 
         used_ids = self.storage.get_used_poi_ids()
@@ -895,10 +1097,43 @@ class SMCScalpingEngine:
             used_ids=used_ids,
         )
         if trig is None:
+            cat_ids = [str(c["id"]) for c in active_cats]
+            cat_label = ", ".join(cat_ids)
+            strict_only_note = (
+                " Hanya STRICT EXECUTION RULES yang aktif (membutuhkan konfirmasi ketat H4+H1+M15); "
+                "aktifkan skill cepat M1/M5 (SMC/SNR/Price Action/EMA/RBR-DBD) bila ingin entry lebih responsif."
+                if cat_ids == ["strict_execution_rules"]
+                else ""
+            )
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="NO_SETUP",
+                setup_name="Aggressive_ScanWait",
+                analyst_reason=(
+                    f"Memindai {len(active_cats)} skill agresif aktif [{cat_label}] @ Bid={bid:.2f}/Ask={ask:.2f}: "
+                    f"belum ada trigger setup valid (H1={self._h1_struct.bias}, M5={self._m5_struct.bias}, POI={len(self._active_pois)})."
+                    f"{strict_only_note}"
+                ),
+                risk_reason=(
+                    f"WAIT: Belum ada setup entry dari skill [{cat_label}] (spread {spread_pts} pts)."
+                    f"{strict_only_note}"
+                ),
+                ref_price=bid,
+            )
             return None
 
         veto_until = self._master_veto_until.get(trig.zone_id)
         if veto_until is not None and now < veto_until:
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="MASTER_VETO_COOLDOWN",
+                setup_name=f"{trig.category_id.upper()}_VetoCooldown",
+                analyst_reason=f"Setup {trig.side} ({trig.reason}) baru saja di-veto Master Agent.",
+                risk_reason="Menunggu jeda veto Master Agent (45 detik) untuk zona yang sama.",
+                ref_price=bid,
+            )
             return None
 
         point = spec.point
@@ -936,9 +1171,21 @@ class SMCScalpingEngine:
         )
         if lot_err is not None or lot_size <= 0:
             logger.warning("[Scalper] Lot ditolak: %s", lot_err)
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="LOT_REJECTED",
+                setup_name=f"{trig.category_id.upper()}_SubSecond",
+                analyst_reason=f"[{trig.category_name}] {trig.reason}",
+                risk_reason=f"Lot ditolak Risk Guard: {lot_err or 'lot <= 0'}",
+                action=trig.side,
+                ref_price=ref_price,
+                zone_key=f"LOT:{trig.zone_id}",
+            )
             return None
 
         # Master Agent (CEO) final gate: merges news, bias, spread, loss streak and all skill votes
+        master_note = ""
         if self._master.is_active("AGGRESSIVE"):
             votes = self._collect_skill_votes(bid=bid, ask=ask, point=point, used_ids=used_ids)
             verdict = self._master.review_entry(
@@ -958,6 +1205,17 @@ class SMCScalpingEngine:
                 if verdict.action == "VETO":
                     self._master_veto_until[trig.zone_id] = now + timedelta(seconds=45)
                     logger.info("[Master] VETO %s %s | %s", trig.side, trig.category_id, verdict.summary)
+                    self._record_aggressive_wait(
+                        now=now,
+                        symbol=spec.name,
+                        category_key="MASTER_VETO",
+                        setup_name=f"{trig.category_id.upper()}_SubSecond",
+                        analyst_reason=f"[{trig.category_name}] {trig.reason}",
+                        risk_reason=f"Master Agent VETO: {'; '.join(verdict.reasons[:3])}",
+                        action=trig.side,
+                        ref_price=ref_price,
+                        zone_key=f"VETO:{trig.zone_id}",
+                    )
                     return None
                 if verdict.action == "REDUCE":
                     old_lot = lot_size
@@ -967,6 +1225,7 @@ class SMCScalpingEngine:
                     if old_lot > 0:
                         risk_usd = risk_usd * (lot_size / old_lot)
                         risk_pct = risk_pct * (lot_size / old_lot)
+                    master_note = f" | Master REDUCE {old_lot:.2f}->{lot_size:.2f}"
                     logger.info("[Master] REDUCE lot %.2f -> %.2f | %s", old_lot, lot_size, verdict.summary)
 
         with self.lock:
@@ -980,6 +1239,7 @@ class SMCScalpingEngine:
 
         if execution.executed or execution.dry_run:
             self.storage.mark_poi_used(trig.zone_id, trig.side)
+            self._clear_aggressive_wait()
 
         if execution.executed and execution.ticket:
             self.storage.record_scalp_open(
@@ -1004,11 +1264,23 @@ class SMCScalpingEngine:
             h1_bias=self._h1_struct.bias,
             m5_structure=f"M5={self._m5_struct.bias} ({self._m5_struct.last_event})",
             m1_trigger=trig.reason,
-            reasoning=f"[{trig.category_name}] {trig.reason} | spread={spread_pts} pts",
+            reasoning=f"[{trig.category_name}] {trig.reason} | Entry={ref_price:.2f} SL={sl_price:.2f} TP={tp_price:.2f} | spread={spread_pts} pts",
+        )
+        exec_status_note = (
+            f" | Ticket #{execution.ticket} @ {execution.price}"
+            if execution.executed
+            else (
+                " | DRY_RUN simulasi"
+                if execution.dry_run
+                else f" | MT5 Gagal: {execution.comment or 'unknown error'}"
+            )
         )
         risk_dec = RiskDecision(
             approved=True,
-            reason=f"Approved ({trig.category_id.upper()}): lot={lot_size}, risk=${risk_usd:.2f} ({risk_pct:.2f}%)",
+            reason=(
+                f"Approved ({trig.category_id.upper()}): lot={lot_size}, risk=${risk_usd:.2f} ({risk_pct:.2f}%)"
+                f"{master_note}{exec_status_note}"
+            ),
             lot_size=lot_size,
             risk_amount_usd=risk_usd,
             risk_percent=risk_pct,

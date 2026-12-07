@@ -318,6 +318,14 @@ class TradingOrchestrator:
                 take_profit=signal.take_profit,
                 comment=f"AI_{signal.setup_name[:20]}",
             )
+            if not execution.executed and not execution.dry_run and execution.comment:
+                risk = risk.model_copy(
+                    update={"reason": f"{risk.reason} | MT5 Gagal: {execution.comment}"}
+                )
+            elif execution.executed and execution.ticket:
+                risk = risk.model_copy(
+                    update={"reason": f"{risk.reason} | Ticket #{execution.ticket} @ {execution.price}"}
+                )
             logger.info(
                 "[Execution] executed=%s | dry_run=%s | %s lot=%.2f @ %s | %s",
                 execution.executed,
@@ -326,6 +334,16 @@ class TradingOrchestrator:
                 execution.lot_size,
                 execution.price,
                 execution.comment,
+            )
+
+        if not (signal.reasoning or "").strip():
+            signal = signal.model_copy(
+                update={
+                    "reasoning": (
+                        f"Sinyal {signal.action} pada {signal.setup_name or '-'} "
+                        f"(H1={signal.h1_bias}, M5={signal.m5_structure})."
+                    )
+                }
             )
 
         self.storage.log_cycle(snapshot.symbol, signal, risk, execution)

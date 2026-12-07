@@ -40,7 +40,7 @@ from gemini_client import GeminiStructuredClient, resolve_provider_and_base_url
 from indicators import compute_ema_series
 from mt5_bridge import MT5Bridge
 from orchestrator import TradingOrchestrator
-from skill_manager import SkillManager
+from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
 from smc import (
     detect_fvgs,
     detect_order_blocks,
@@ -516,7 +516,14 @@ def create_app(
         latest_pnl = storage.get_latest_pnl()
         latest_news = storage.get_latest_news()
         pnl_history = storage.get_pnl_history(limit=100)
-        cycles = storage.get_recent_cycles(limit=35)
+        daily_trade_log_stats = storage.get_daily_cycle_stats(
+            tz_offset_hours=rcfg.account_tz_offset_hours
+        )
+        cycles = storage.get_cycles_for_overview(
+            tz_offset_hours=rcfg.account_tz_offset_hours, max_limit=200
+        )
+        skill_categories = skill_mgr.list_categories()
+        smc_state = storage.get_smc_state()
         proposals = storage.list_skill_proposals(limit=20)
         active_skill = (
             rcfg.active_skill_path.read_text(encoding="utf-8")
@@ -567,6 +574,26 @@ def create_app(
             blockers.append(f"MT5 belum terhubung: {mt5_live['error']}")
         elif mt5_live["account"] and mt5_live["account"].get("algo_trading_enabled") is False:
             blockers.append("Tombol 'Algo Trading' di terminal MT5 belum aktif (klik sampai hijau)!")
+        if trading_mode == "AGGRESSIVE":
+            excluded = MANAGEMENT_CATEGORY_IDS | {"aggressive_velocity_fsm"}
+            agg_entry_ids = [
+                c["id"]
+                for c in skill_categories
+                if c.get("enabled")
+                and c.get("use_in_aggressive")
+                and c.get("id") not in excluded
+            ]
+            if not agg_entry_ids:
+                blockers.append(
+                    "Mode AGRESIF tidak memiliki skill entry yang aktif (semua skill entry OFF di tab Skill)."
+                )
+            elif agg_entry_ids == ["strict_execution_rules"]:
+                blockers.append(
+                    "Mode AGRESIF hanya mengaktifkan STRICT EXECUTION RULES (butuh setup ketat H4+H1+M15); "
+                    "aktifkan skill cepat M1/M5 (SMC/SNR/Price Action/Momentum EMA/RBR-DBD) agar lebih responsif."
+                )
+            elif smc_state and smc_state.get("aggressive_wait_reason") and sched["online"]:
+                blockers.append(f"Status Agresif: {smc_state['aggressive_wait_reason']}")
 
         accounts = storage.list_mt5_accounts()
         active_account = next((a for a in accounts if a.get("is_active")), None)
@@ -695,15 +722,16 @@ def create_app(
             "scheduler": sched,
             "readiness_notes": blockers,
             "mt5_live": mt5_live,
-            "smc_state": storage.get_smc_state(),
+            "smc_state": smc_state,
             "fsm_state": storage.get_fsm_state(),
             "effectiveness": storage.get_effectiveness_metrics(),
             "pnl": effective_pnl,
             "news": latest_news.model_dump() if latest_news else None,
             "pnl_history": pnl_history,
             "cycles": cycles,
+            "daily_trade_log_stats": daily_trade_log_stats,
             "proposals": proposals,
-            "skill_categories": skill_mgr.list_categories(),
+            "skill_categories": skill_categories,
             "skill_performance": storage.get_skill_performance(rcfg.account_tz_offset_hours),
             "agents": get_agents_roster(rcfg, storage, mt5_live, bool(sched["online"])),
             "lessons": storage.list_agent_lessons(limit=25),
@@ -1431,6 +1459,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' tidak ditemukan.")
         rcfg = _runtime_cfg()
         mt5_live = _read_mt5_live(rcfg, mk_bridge, storage=storage)
+        sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
         try:
             res = chat_with_agent(
                 agent_id=agent_id,
@@ -1439,6 +1468,7 @@ def create_app(
                 storage=storage,
                 mt5_live=mt5_live,
                 gemini=_optional_gemini(rcfg),
+                scheduler_online=bool(sched["online"]),
             )
             return {"ok": True, **res}
         except ValueError as exc:
