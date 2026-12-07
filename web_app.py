@@ -41,6 +41,7 @@ from gemini_client import GeminiStructuredClient, llm_agent, resolve_provider_an
 from indicators import compute_ema_series
 from mt5_bridge import MT5Bridge
 from orchestrator import TradingOrchestrator
+from pattern_detectors import collect_chart_overlays
 from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
 from smc import (
     detect_fvgs,
@@ -958,6 +959,15 @@ def create_app(
 
         snr = extract_snr_levels(raw_rates, min_gap_price=0.60 if timeframe == "M1" else 1.20)
         pa_markers = detect_price_action_markers(visible)
+        overlays = collect_chart_overlays(
+            raw_rates=raw_rates,
+            visible_bars=visible,
+            timeframe=timeframe,
+            bid=float(tick["bid"]),
+            ask=float(tick["ask"]),
+            point=spec.point,
+            digits=spec.digits,
+        )
         vis_times = {int(c["time"]) for c in visible}
 
         return {
@@ -969,6 +979,8 @@ def create_app(
             "candles": visible,
             "ema_fast": ema_fast_full[-len(visible):],
             "ema_slow": ema_slow_full[-len(visible):],
+            "ema_fast_period": ema_fast_p,
+            "ema_slow_period": ema_slow_p,
             "structure": {
                 "bias": struct.bias,
                 "last_event": struct.last_event,
@@ -993,6 +1005,9 @@ def create_app(
             ],
             "snr": snr,
             "price_action": pa_markers,
+            "candlestick_patterns": overlays["candlestick_patterns"],
+            "chart_patterns": overlays["chart_patterns"],
+            "rbr_dbd": overlays["rbr_dbd_zones"],
             "open_positions": open_positions,
         }
 

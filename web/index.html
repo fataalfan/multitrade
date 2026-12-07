@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>XAUUSD Autonomous Multi-Agent Control Panel</title>
+  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     :root {
       --bg: #080c14;
@@ -222,13 +223,15 @@
     .tf-btn.active { background: rgba(245,185,66,0.18); border-color: rgba(245,185,66,0.65); color: var(--gold); }
     .layer-group { display: flex; flex-wrap: wrap; gap: 9px; font-size: 11px; color: var(--muted); align-items: center; }
     .layer-group label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
-    .canvas-wrap { position: relative; width: 100%; height: 360px; background: #070b13; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-    canvas#market-canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+    .canvas-wrap { position: relative; width: 100%; height: 420px; background: #070b13; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    #tv-chart-box { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; }
+    canvas#market-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; pointer-events: none; z-index: 4; }
     .chart-hud {
-      position: absolute; top: 8px; left: 10px; pointer-events: none;
-      font-family: var(--mono); font-size: 11px; background: rgba(8,12,20,0.82);
+      position: absolute; top: 8px; left: 10px; pointer-events: none; z-index: 6;
+      font-family: var(--mono); font-size: 11px; background: rgba(8,12,20,0.86);
       border: 1px solid var(--border); border-radius: 7px; padding: 4px 8px; color: var(--text);
     }
+    .chart-legend-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; font-size: 11px; color: var(--muted); }
 
     /* SKILL WINRATE STRIP & CARDS */
     .skill-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 9px; }
@@ -539,8 +542,11 @@
           <!-- LIVE MARKET & SKETSA -->
           <section class="card">
             <h2>
-              <span>Live Market &amp; Sketsa Analisa (OB · FVG · SNR · Price Action · EMA)</span>
-              <span class="pill blue" id="chart-struct-badge">-</span>
+              <span>TradingView Chart &amp; Analisa Skill (SMC · Chart Pattern · Candlestick · RBR/DBD · SNR · EMA)</span>
+              <span style="display:flex;gap:6px;align-items:center;">
+                <span class="pill blue" id="chart-engine-badge">TradingView</span>
+                <span class="pill blue" id="chart-struct-badge">-</span>
+              </span>
             </h2>
             <div class="chart-toolbar">
               <div class="tf-group">
@@ -553,16 +559,22 @@
               <div class="layer-group">
                 <label><input type="checkbox" id="lyr-ob" checked onchange="drawMarketChart()" /> <span style="color:#4ade80;">■</span> OB</label>
                 <label><input type="checkbox" id="lyr-fvg" checked onchange="drawMarketChart()" /> <span style="color:#38bdf8;">■</span> FVG</label>
+                <label><input type="checkbox" id="lyr-rbr" checked onchange="drawMarketChart()" /> <span style="color:#a78bfa;">⚡</span> RBR/DBD</label>
+                <label><input type="checkbox" id="lyr-cp" checked onchange="drawMarketChart()" /> <span style="color:#f5b942;">📐</span> Chart Pattern</label>
+                <label><input type="checkbox" id="lyr-cs" checked onchange="drawMarketChart()" /> <span>🕯️</span> Candlestick</label>
                 <label><input type="checkbox" id="lyr-snr" checked onchange="drawMarketChart()" /> <span style="color:#f5b942;">┈</span> SNR</label>
-                <label><input type="checkbox" id="lyr-pa" checked onchange="drawMarketChart()" /> PA</label>
+                <label><input type="checkbox" id="lyr-pa" onchange="drawMarketChart()" /> PA</label>
                 <label><input type="checkbox" id="lyr-ema" checked onchange="drawMarketChart()" /> EMA</label>
                 <label><input type="checkbox" id="lyr-pos" checked onchange="drawMarketChart()" /> Posisi/SL/TP</label>
+                <button type="button" style="padding:3px 8px;font-size:11px;" onclick="fitTvChart()">⌖ Fit</button>
               </div>
             </div>
             <div class="canvas-wrap">
+              <div id="tv-chart-box"></div>
               <canvas id="market-canvas"></canvas>
-              <div class="chart-hud" id="chart-hud">Memuat sketsa market...</div>
+              <div class="chart-hud" id="chart-hud">Memuat TradingView chart MT5...</div>
             </div>
+            <div class="chart-legend-strip" id="chart-skill-summary"></div>
           </section>
 
           <!-- TRADE AKTIF -->
@@ -3317,37 +3329,397 @@
       }).join("");
     }
 
-    /* ================= LIVE MARKET CANVAS ================= */
+    /* ================= TRADINGVIEW LIGHTWEIGHT CHARTS + SKILL OVERLAYS ================= */
+    let tvChart = null;
+    let tvCandleSeries = null;
+    let tvEmaFastSeries = null;
+    let tvEmaSlowSeries = null;
+    let tvPriceLines = [];
+    let tvShouldFitNext = true;
+
     function setChartTf(tf, btn) {
       activeChartTf = tf;
+      tvShouldFitNext = true;
       localStorage.setItem("mt5_chart_tf", tf);
       document.querySelectorAll(".tf-btn").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       loadMarketChart();
     }
 
+    function fitTvChart() {
+      if (tvChart) tvChart.timeScale().fitContent();
+    }
+
+    function ensureTvChart() {
+      if (typeof window.LightweightCharts === "undefined") return false;
+      const box = document.getElementById("tv-chart-box");
+      if (!box) return false;
+      if (tvChart) return true;
+
+      tvChart = window.LightweightCharts.createChart(box, {
+        layout: {
+          background: { color: "#070b13" },
+          textColor: "#8b9bb8",
+          fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+          fontSize: 11,
+        },
+        grid: {
+          vertLines: { color: "rgba(32, 45, 68, 0.45)" },
+          horzLines: { color: "rgba(32, 45, 68, 0.45)" },
+        },
+        crosshair: { mode: window.LightweightCharts.CrosshairMode.Normal },
+        rightPriceScale: { borderColor: "#202d44", autoScale: true },
+        timeScale: {
+          borderColor: "#202d44",
+          timeVisible: true,
+          secondsVisible: false,
+          rightOffset: 8,
+        },
+        handleScroll: true,
+        handleScale: true,
+      });
+
+      tvCandleSeries = tvChart.addCandlestickSeries({
+        upColor: "#22c55e",
+        downColor: "#ef4444",
+        borderUpColor: "#22c55e",
+        borderDownColor: "#ef4444",
+        wickUpColor: "#22c55e",
+        wickDownColor: "#ef4444",
+      });
+      tvEmaFastSeries = tvChart.addLineSeries({ color: "#38bdf8", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+      tvEmaSlowSeries = tvChart.addLineSeries({ color: "#f59e0b", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+
+      tvChart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+        requestAnimationFrame(_drawTvZoneBoxes);
+      });
+      tvChart.subscribeCrosshairMove(param => {
+        const d = latestChartData;
+        const hud = document.getElementById("chart-hud");
+        if (!d || !d.candles || !d.candles.length || !hud) return;
+        const c = (param && param.time && param.seriesData && param.seriesData.get(tvCandleSeries)) || d.candles[d.candles.length - 1];
+        const tSec = Number((param && param.time) || d.candles[d.candles.length - 1].time);
+        const tm = new Date(tSec * 1000).toISOString().slice(11, 16);
+        hud.textContent = `${d.symbol} ${d.timeframe} ${tm} UTC | O ${Number(c.open).toFixed(d.digits || 2)} H ${Number(c.high).toFixed(d.digits || 2)} L ${Number(c.low).toFixed(d.digits || 2)} C ${Number(c.close).toFixed(d.digits || 2)}`;
+      });
+      if (window.ResizeObserver) {
+        new ResizeObserver(() => {
+          const w = box.clientWidth, h = box.clientHeight;
+          if (tvChart && w > 0 && h > 0) {
+            tvChart.applyOptions({ width: w, height: h });
+            requestAnimationFrame(_drawTvZoneBoxes);
+          }
+        }).observe(box);
+      }
+      return true;
+    }
+
     (function initChartControls() {
       document.querySelectorAll(".tf-btn").forEach(b => b.classList.toggle("active", b.getAttribute("data-tf") === activeChartTf));
       const canvas = document.getElementById("market-canvas");
       canvas.addEventListener("mousemove", e => {
+        if (tvChart) return;
         const rect = canvas.getBoundingClientRect();
         chartHover = { x: e.clientX - rect.left, y: e.clientY - rect.top };
         drawMarketChart();
       });
-      canvas.addEventListener("mouseleave", () => { chartHover = null; drawMarketChart(); });
-      if (window.ResizeObserver) new ResizeObserver(() => drawMarketChart()).observe(canvas.parentElement);
+      canvas.addEventListener("mouseleave", () => {
+        if (tvChart) return;
+        chartHover = null;
+        drawMarketChart();
+      });
     })();
 
     async function loadMarketChart() {
       try {
-        latestChartData = await apiFetch(`/api/chart?tf=${encodeURIComponent(activeChartTf)}&bars=70`);
+        latestChartData = await apiFetch(`/api/chart?tf=${encodeURIComponent(activeChartTf)}&bars=90`);
         drawMarketChart();
       } catch (err) {
         document.getElementById("chart-hud").textContent = `Chart error: ${err.message}`;
       }
     }
 
+    function _clearTvPriceLines() {
+      if (!tvCandleSeries || !tvPriceLines.length) { tvPriceLines = []; return; }
+      tvPriceLines.forEach(pl => { try { tvCandleSeries.removePriceLine(pl); } catch (_) {} });
+      tvPriceLines = [];
+    }
+
+    function _renderChartSummaryStrip(d) {
+      const strip = document.getElementById("chart-skill-summary");
+      if (!strip || !d) return;
+      const pills = [];
+      (d.chart_patterns || []).slice(-3).forEach(p => {
+        const cls = p.side === "BUY" ? "green" : "red";
+        pills.push(`<span class="pill ${cls}">📐 ${escapeHtml(p.name)}</span>`);
+      });
+      (d.candlestick_patterns || []).slice(-3).forEach(p => {
+        const cls = p.side === "BUY" ? "green" : "red";
+        pills.push(`<span class="pill ${cls}">🕯️ ${escapeHtml(p.name)}</span>`);
+      });
+      (d.rbr_dbd || []).slice(-3).forEach(z => {
+        const cls = z.side === "BUY" ? "green" : "red";
+        pills.push(`<span class="pill ${cls}">⚡ ${escapeHtml(z.kind)} ${z.low}–${z.high}</span>`);
+      });
+      if ((d.obs || []).length) pills.push(`<span class="pill blue">OB: ${d.obs.length}</span>`);
+      if ((d.fvgs || []).length) pills.push(`<span class="pill blue">FVG: ${d.fvgs.length}</span>`);
+      strip.innerHTML = pills.length
+        ? pills.join("")
+        : `<span>Belum ada pola Candlestick/Chart Pattern/RBR-DBD terdeteksi pada window ${escapeHtml(d.timeframe)} ini.</span>`;
+    }
+
+    function _drawTvZoneBoxes() {
+      const canvas = document.getElementById("market-canvas");
+      const d = latestChartData;
+      if (!canvas || !tvChart || !tvCandleSeries || !d || !d.candles || !d.candles.length) return;
+      const box = document.getElementById("tv-chart-box");
+      const W = box.clientWidth, H = box.clientHeight;
+      if (W <= 0 || H <= 0) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.floor(W * dpr) || canvas.height !== Math.floor(H * dpr)) {
+        canvas.width = Math.floor(W * dpr); canvas.height = Math.floor(H * dpr);
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+
+      const ts = tvChart.timeScale();
+      const firstT = Number(d.candles[0].time);
+      const lastT = Number(d.candles[d.candles.length - 1].time);
+      const rightEdgeX = Math.max(0, W - 56);
+      const xEndFallback = (() => {
+        const x = ts.timeToCoordinate(lastT);
+        return x === null ? rightEdgeX : Math.min(rightEdgeX, x + 40);
+      })();
+
+      const drawZone = (tStart, lowP, highP, fillCol, strokeCol, textCol, label, dashed = false) => {
+        const y1 = tvCandleSeries.priceToCoordinate(highP);
+        const y2 = tvCandleSeries.priceToCoordinate(lowP);
+        if (y1 === null || y2 === null) return;
+        let x1 = ts.timeToCoordinate(Math.max(firstT, Number(tStart || firstT)));
+        if (x1 === null) x1 = 4;
+        const w = Math.max(18, xEndFallback - x1);
+        const h = Math.max(3, y2 - y1);
+        ctx.fillStyle = fillCol;
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = 1;
+        if (dashed) ctx.setLineDash([4, 3]); else ctx.setLineDash([]);
+        ctx.fillRect(x1, y1, w, h);
+        ctx.strokeRect(x1, y1, w, h);
+        ctx.setLineDash([]);
+        if (label) {
+          ctx.font = "10.5px ui-monospace, monospace";
+          ctx.fillStyle = textCol;
+          ctx.fillText(label, x1 + 4, Math.max(12, y1 + 11));
+        }
+      };
+
+      if (document.getElementById("lyr-ob").checked && d.obs) {
+        d.obs.forEach(ob => {
+          const bull = ob.bias === "BULLISH";
+          drawZone(
+            ob.time, ob.low, ob.high,
+            bull ? "rgba(34,197,94,0.13)" : "rgba(239,68,68,0.13)",
+            bull ? "rgba(34,197,94,0.55)" : "rgba(239,68,68,0.55)",
+            bull ? "#86efac" : "#fca5a5",
+            bull ? "Bull OB" : "Bear OB", true
+          );
+        });
+      }
+      if (document.getElementById("lyr-fvg").checked && d.fvgs) {
+        d.fvgs.forEach(f => {
+          const bull = f.bias === "BULLISH";
+          drawZone(
+            f.time, f.low, f.high,
+            bull ? "rgba(56,189,248,0.14)" : "rgba(245,158,11,0.14)",
+            bull ? "rgba(56,189,248,0.60)" : "rgba(245,158,11,0.60)",
+            bull ? "#7dd3fc" : "#fcd34d",
+            bull ? "Bull FVG" : "Bear FVG", false
+          );
+        });
+      }
+      if (document.getElementById("lyr-rbr").checked && d.rbr_dbd) {
+        d.rbr_dbd.forEach(z => {
+          const bull = z.side === "BUY";
+          drawZone(
+            z.time, z.low, z.high,
+            bull ? "rgba(167,139,250,0.16)" : "rgba(244,114,182,0.16)",
+            bull ? "rgba(167,139,250,0.72)" : "rgba(244,114,182,0.72)",
+            bull ? "#ddd6fe" : "#fbcfe8",
+            `⚡ ${z.kind}`, false
+          );
+        });
+      }
+      if (document.getElementById("lyr-cp").checked && d.chart_patterns) {
+        d.chart_patterns.forEach(cp => {
+          const bull = cp.side === "BUY";
+          drawZone(
+            cp.time, cp.low, cp.high,
+            "rgba(245,185,66,0.10)",
+            bull ? "rgba(34,197,94,0.70)" : "rgba(245,185,66,0.75)",
+            "#fde68a",
+            `📐 ${cp.name}`, true
+          );
+        });
+      }
+    }
+
     function drawMarketChart() {
+      const hud = document.getElementById("chart-hud");
+      const canvas = document.getElementById("market-canvas");
+      const d = latestChartData;
+      if (!d || !d.connected || !d.candles || !d.candles.length) {
+        if (hud) hud.textContent = d && d.error ? `MT5 Offline: ${d.error}` : "Menunggu data candle MT5...";
+        return;
+      }
+
+      const st = d.structure || {};
+      const stBadge = document.getElementById("chart-struct-badge");
+      if (stBadge) {
+        stBadge.textContent = `${d.timeframe}: ${st.bias || "NEUTRAL"} (${st.last_event || "NONE"})`;
+        stBadge.className = `pill ${st.bias === "BULLISH" ? "green" : st.bias === "BEARISH" ? "red" : "blue"}`;
+      }
+      _renderChartSummaryStrip(d);
+
+      const hasTv = ensureTvChart();
+      const engBadge = document.getElementById("chart-engine-badge");
+      if (!hasTv) {
+        if (engBadge) { engBadge.textContent = "Canvas Fallback"; engBadge.className = "pill amber"; }
+        if (canvas) canvas.style.pointerEvents = "auto";
+        _drawFallbackCanvas(d);
+        return;
+      }
+      if (engBadge) { engBadge.textContent = "TradingView"; engBadge.className = "pill green"; }
+      if (canvas) canvas.style.pointerEvents = "none";
+
+      const digits = Number(d.digits || 2);
+      const minMove = Number((Math.pow(10, -digits)).toFixed(digits));
+      tvCandleSeries.applyOptions({
+        priceFormat: { type: "price", precision: digits, minMove },
+      });
+
+      // Dedupe & sort candles ascending for LightweightCharts
+      const cleanCandles = [];
+      const seenT = new Set();
+      [...d.candles].sort((a, b) => Number(a.time) - Number(b.time)).forEach(c => {
+        const t = Number(c.time);
+        if (seenT.has(t)) return;
+        seenT.add(t);
+        cleanCandles.push({ time: t, open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) });
+      });
+      tvCandleSeries.setData(cleanCandles);
+
+      const showEma = document.getElementById("lyr-ema").checked;
+      if (showEma && d.ema_fast && d.ema_slow && d.ema_fast.length === d.candles.length) {
+        const ef = [], es = [], seenE = new Set();
+        d.candles.forEach((c, i) => {
+          const t = Number(c.time);
+          if (seenE.has(t)) return;
+          seenE.add(t);
+          if (d.ema_fast[i] !== undefined) ef.push({ time: t, value: Number(d.ema_fast[i]) });
+          if (d.ema_slow[i] !== undefined) es.push({ time: t, value: Number(d.ema_slow[i]) });
+        });
+        ef.sort((a, b) => a.time - b.time);
+        es.sort((a, b) => a.time - b.time);
+        tvEmaFastSeries.setData(ef);
+        tvEmaSlowSeries.setData(es);
+      } else {
+        tvEmaFastSeries.setData([]);
+        tvEmaSlowSeries.setData([]);
+      }
+
+      // Price lines: SNR + Live Positions
+      _clearTvPriceLines();
+      if (document.getElementById("lyr-snr").checked && d.snr) {
+        (d.snr.supports || []).forEach(px => {
+          tvPriceLines.push(tvCandleSeries.createPriceLine({
+            price: Number(px), color: "rgba(34,197,94,0.65)", lineWidth: 1,
+            lineStyle: window.LightweightCharts.LineStyle.Dashed, title: "SUP",
+          }));
+        });
+        (d.snr.resistances || []).forEach(px => {
+          tvPriceLines.push(tvCandleSeries.createPriceLine({
+            price: Number(px), color: "rgba(239,68,68,0.65)", lineWidth: 1,
+            lineStyle: window.LightweightCharts.LineStyle.Dashed, title: "RES",
+          }));
+        });
+      }
+      if (document.getElementById("lyr-pos").checked && d.open_positions) {
+        d.open_positions.forEach(p => {
+          if (p.price_open > 0) tvPriceLines.push(tvCandleSeries.createPriceLine({
+            price: Number(p.price_open), color: "#38bdf8", lineWidth: 1.5, title: `${p.type}#${p.ticket}`,
+          }));
+          if (p.sl > 0) tvPriceLines.push(tvCandleSeries.createPriceLine({
+            price: Number(p.sl), color: "#ef4444", lineWidth: 1.5, title: "SL",
+          }));
+          if (p.tp > 0) tvPriceLines.push(tvCandleSeries.createPriceLine({
+            price: Number(p.tp), color: "#22c55e", lineWidth: 1.5, title: "TP",
+          }));
+        });
+      }
+
+      // Candlestick Markers: Candlestick Models + Chart Pattern Breakouts + Price Action + Swings
+      const markers = [];
+      if (document.getElementById("lyr-cs").checked && d.candlestick_patterns) {
+        d.candlestick_patterns.forEach(m => {
+          const t = Number(m.time);
+          if (!seenT.has(t)) return;
+          const bull = m.side === "BUY";
+          markers.push({
+            time: t,
+            position: bull ? "belowBar" : "aboveBar",
+            color: bull ? "#22c55e" : "#ef4444",
+            shape: bull ? "arrowUp" : "arrowDown",
+            text: m.name.length > 16 ? m.name.slice(0, 15) + "…" : m.name,
+          });
+        });
+      }
+      if (document.getElementById("lyr-cp").checked && d.chart_patterns) {
+        d.chart_patterns.forEach(m => {
+          const t = Number(m.time);
+          if (!seenT.has(t)) return;
+          const bull = m.side === "BUY";
+          markers.push({
+            time: t,
+            position: bull ? "belowBar" : "aboveBar",
+            color: "#f5b942",
+            shape: "circle",
+            text: `📐 ${m.name.slice(0, 16)}`,
+          });
+        });
+      }
+      if (document.getElementById("lyr-pa").checked && d.price_action) {
+        d.price_action.forEach(m => {
+          const t = Number(m.time);
+          if (!seenT.has(t)) return;
+          const bull = m.side === "BUY";
+          markers.push({
+            time: t,
+            position: bull ? "belowBar" : "aboveBar",
+            color: bull ? "#4ade80" : "#fb7185",
+            shape: bull ? "arrowUp" : "arrowDown",
+            text: m.label,
+          });
+        });
+      }
+      markers.sort((a, b) => a.time - b.time);
+      tvCandleSeries.setMarkers(markers);
+
+      if (tvShouldFitNext) {
+        tvChart.timeScale().fitContent();
+        tvShouldFitNext = false;
+      }
+
+      const lastC = cleanCandles[cleanCandles.length - 1];
+      const tm = new Date(lastC.time * 1000).toISOString().slice(11, 16);
+      if (hud) {
+        hud.textContent = `${d.symbol} ${d.timeframe} ${tm} UTC | O ${lastC.open.toFixed(digits)} H ${lastC.high.toFixed(digits)} L ${lastC.low.toFixed(digits)} C ${lastC.close.toFixed(digits)}`;
+      }
+      requestAnimationFrame(_drawTvZoneBoxes);
+    }
+
+    function _drawFallbackCanvas(d) {
       const canvas = document.getElementById("market-canvas");
       const hud = document.getElementById("chart-hud");
       if (!canvas) return;
@@ -3362,12 +3734,6 @@
       const ctx = canvas.getContext("2d");
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, W, H);
-
-      const d = latestChartData;
-      if (!d || !d.connected || !d.candles || !d.candles.length) {
-        hud.textContent = d && d.error ? `MT5 Offline: ${d.error}` : "Menunggu data candle MT5...";
-        return;
-      }
 
       const candles = d.candles;
       const padL = 10, padR = 68, padT = 22, padB = 24;

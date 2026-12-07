@@ -412,8 +412,40 @@ class TestAgentEcosystem(unittest.TestCase):
             client = TestClient(create_app(settings, bridge_factory=_ConfirmBridge))
             home = client.get("/")
             self.assertEqual(home.status_code, 200)
-            for marker in ("cost-modal", "agent-job-feed", "topbar-cost-btn", "tab-skill", "tab-agent"):
+            for marker in (
+                "cost-modal",
+                "agent-job-feed",
+                "topbar-cost-btn",
+                "tab-skill",
+                "tab-agent",
+                "lightweight-charts",
+                "tv-chart-box",
+                "lyr-cp",
+                "lyr-cs",
+                "lyr-rbr",
+                "chart-skill-summary",
+            ):
                 self.assertIn(marker, home.text)
+
+            # Test /api/chart skill overlays endpoint
+            class _ChartBridge:
+                def __init__(self, _cfg) -> None: pass
+                def connect(self) -> None: pass
+                def shutdown(self) -> None: pass
+                def get_symbol_spec(self): return _spec()
+                def get_tick(self, spec=None): return {"bid": 2665.0, "ask": 2665.2, "spread_points": 20}
+                def get_rates(self, tf: str, bars: int = 90): return _make_rates(bars, start=2640.0, step=0.25)
+                def get_open_positions(self, magic_only: bool = False): return []
+
+            chart_client = TestClient(create_app(settings, bridge_factory=_ChartBridge))
+            ch = chart_client.get("/api/chart?tf=M5&bars=60")
+            self.assertEqual(ch.status_code, 200)
+            ch_json = ch.json()
+            self.assertTrue(ch_json["connected"])
+            self.assertIn("candlestick_patterns", ch_json)
+            self.assertIn("chart_patterns", ch_json)
+            self.assertIn("rbr_dbd", ch_json)
+            self.assertIn("ema_fast_period", ch_json)
 
             c_get = client.get("/api/cost")
             self.assertEqual(c_get.status_code, 200)

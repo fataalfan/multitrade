@@ -1047,3 +1047,171 @@ def detect_rbr_dbd_signal(
                     )
 
     return None
+
+
+def collect_chart_overlays(
+    *,
+    raw_rates: Sequence[dict[str, Any]],
+    visible_bars: Sequence[dict[str, Any]],
+    timeframe: str,
+    bid: float,
+    ask: float,
+    point: float,
+    digits: int,
+) -> dict[str, Any]:
+    """Collect visual overlay annotations for Candlestick, Chart Pattern, and RBR/DBD skills."""
+    if len(raw_rates) < 12 or not visible_bars:
+        return {"candlestick_patterns": [], "chart_patterns": [], "rbr_dbd_zones": []}
+
+    vis_start = int(visible_bars[0]["time"])
+    vis_end = int(visible_bars[-1]["time"])
+    vis_by_time = {int(b["time"]): b for b in visible_bars}
+    total_len = len(raw_rates)
+    start_offset = max(10, total_len - len(visible_bars))
+
+    # 1. Candlestick patterns across visible bars
+    cs_out: list[dict[str, Any]] = []
+    seen_cs: set[tuple[int, str]] = set()
+    cs_params = {
+        "enable_single": True,
+        "enable_double": True,
+        "enable_triple_multi": True,
+        "require_trend_context": True,
+    }
+    for end_i in range(start_offset, total_len + 1):
+        sub = raw_rates[:end_i]
+        closed_bar = sub[-2]
+        bt = int(closed_bar["time"])
+        if bt < vis_start:
+            continue
+        m = detect_candlestick_pattern_signal(
+            rates=sub,
+            tf_label=timeframe,
+            bid=float(closed_bar["close"]),
+            ask=float(closed_bar["close"]),
+            prev_bid=None,
+            prev_ask=None,
+            point=point,
+            used_zone_ids=set(),
+            params=cs_params,
+        )
+        if m is not None and (bt, m.pattern_name) not in seen_cs:
+            seen_cs.add((bt, m.pattern_name))
+            cs_out.append(
+                {
+                    "time": bt,
+                    "side": m.side,
+                    "name": m.pattern_name,
+                    "family": m.family,
+                    "low": round(m.sl_anchor_low, digits),
+                    "high": round(m.sl_anchor_high, digits),
+                }
+            )
+
+    # 2. Chart patterns across trailing windows in visible range
+    cp_out: list[dict[str, Any]] = []
+    seen_cp: set[str] = set()
+    cp_params = {
+        "lookback_bars": 60,
+        "enable_reversal": True,
+        "enable_continuation": True,
+        "enable_bilateral": True,
+        "level_tolerance_points": 35,
+        "min_breakout_points": 8,
+    }
+    cp_step = max(1, (total_len - max(27, start_offset)) // 18) if total_len > 27 else 1
+    win_indices = list(range(max(27, start_offset), total_len + 1, cp_step))
+    if win_indices and win_indices[-1] != total_len:
+        win_indices.append(total_len)
+    for end_i in win_indices:
+        sub = raw_rates[:end_i]
+        closed_bar = sub[-2]
+        bt = int(closed_bar["time"])
+        is_live = end_i == total_len
+        m = detect_chart_pattern_signal(
+            rates=sub,
+            tf_label=timeframe,
+            bid=bid if is_live else float(closed_bar["close"]),
+            ask=ask if is_live else float(closed_bar["close"]),
+            point=point,
+            used_zone_ids=set(),
+            params=cp_params,
+        )
+        if m is not None and m.zone_id not in seen_cp and bt >= vis_start:
+            seen_cp.add(m.zone_id)
+            cp_out.append(
+                {
+                    "time": bt,
+                    "side": m.side,
+                    "name": m.pattern_name,
+                    "family": m.family,
+                    "low": round(m.sl_anchor_low, digits),
+                    "high": round(m.sl_anchor_high, digits),
+                    "reason": m.reason,
+                }
+            )
+
+    # 3. Fresh RBR / DBD Supply-Demand Base Zones
+    rbr_out: list[dict[str, Any]] = []
+    closed = list(raw_rates[-min(70, total_len):-1])
+    if len(closed) >= 12 and point > 0:
+        atr = compute_atr(
+            [float(b["high"]) for b in closed],
+            [float(b["low"]) for b in closed],
+            [float(b["close"]) for b in closed],
+            min(10, len(closed) - 1),
+        )
+        if atr > 0:
+            min_imp = atr * 1.25
+            max_base = atr * 0.95
+            seen_rbr: set[int] = set()
+            for leg_out_idx in range(len(closed) - 1, 3, -1):
+                out_s = _stats(closed[leg_out_idx])
+                out_move = out_s["close"] - out_s["open"]
+                if abs(out_move) < min_imp or out_s["body"] < out_s["range"] * 0.50:
+                    continue
+                side: Literal["BUY", "SELL"] = "BUY" if out_move > 0 else "SELL"
+                for base_len in range(1, 4):
+                    base_start = leg_out_idx - base_len
+                    leg_in_idx = base_start - 1
+                    if leg_in_idx < 0:
+                        continue
+                    in_s = _stats(closed[leg_in_idx])
+                    in_move = in_s["close"] - in_s["open"]
+                    if (side == "BUY" and in_move < min_imp * 0.85) or (side == "SELL" and -in_move < min_imp * 0.85):
+                        continue
+                    base_bars = [_stats(closed[k]) for k in range(base_start, leg_out_idx)]
+                    b_low = min(b["low"] for b in base_bars)
+                    b_high = max(b["high"] for b in base_bars)
+                    if (b_high - b_low) > max_base or max(b["body"] for b in base_bars) > out_s["body"] * 0.70:
+                        continue
+                    if (side == "BUY" and out_s["close"] <= b_high) or (side == "SELL" and out_s["close"] >= b_low):
+                        continue
+                    base_t = int(base_bars[0]["time"])
+                    if base_t in seen_rbr or base_t < vis_start or base_t not in vis_by_time:
+                        continue
+                    subsequent = closed[leg_out_idx + 1 :]
+                    invalidated = any(
+                        (float(b["close"]) < b_low - 18 * point) if side == "BUY" else (float(b["close"]) > b_high + 18 * point)
+                        for b in subsequent
+                    )
+                    if invalidated:
+                        continue
+                    seen_rbr.add(base_t)
+                    rbr_out.append(
+                        {
+                            "kind": "RBR" if side == "BUY" else "DBD",
+                            "side": side,
+                            "time": base_t,
+                            "end_time": vis_end,
+                            "low": round(b_low, digits),
+                            "high": round(b_high, digits),
+                        }
+                    )
+                    break
+
+    return {
+        "candlestick_patterns": cs_out[-16:],
+        "chart_patterns": cp_out[-6:],
+        "rbr_dbd_zones": list(reversed(rbr_out[:6])),
+    }
