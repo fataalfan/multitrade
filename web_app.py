@@ -1421,6 +1421,10 @@ def create_app(
             "defaults": DEFAULT_MASTER_SETTINGS,
             "decisions": storage.get_master_decisions(limit=20),
             "trading_mode": storage.get_trading_mode(rcfg.default_trading_mode),
+            "skills": [
+                {"id": c["id"], "name": c["name"], "enabled": bool(c.get("enabled"))}
+                for c in skill_mgr.list_categories()
+            ],
         }
 
     @app.put("/api/master/settings", dependencies=[Depends(verify_token)])

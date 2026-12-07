@@ -57,6 +57,9 @@ def _infer_category_from_comment(comment: str, valid_ids: set[str], default_id: 
         cid = raw.split("]", 1)[0].replace("[BACKTEST:", "").strip()
         return cid if cid in valid_ids else default_id
 
+    if up.startswith("AI_") and len(up) > 3:
+        up = up[3:]
+
     prefix_map = (
         ("STRICT_EXECUTION_RULES", "strict_execution_rules"),
         ("STRICT_", "strict_execution_rules"),
@@ -78,7 +81,6 @@ def _infer_category_from_comment(comment: str, valid_ids: set[str], default_id: 
         ("SMC", "smc"),
         ("SNR", "snr"),
         ("PA_", "price_action"),
-        ("AI_", "strict_execution_rules"),
     )
     for prefix, target in prefix_map:
         if up.startswith(prefix) and target in valid_ids:

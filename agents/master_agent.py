@@ -55,6 +55,14 @@ DEFAULT_MASTER_SETTINGS: dict[str, Any] = {
             "lock_profit_on_news_risk": True,
             "confirm_reviews": 3,
             "min_hold_seconds": 20,
+            "min_tp_points": 1000,
+            "be_trigger_points": 150,
+            "be_lock_points": 10,
+            "trailing_distance_points": 120,
+            "trailing_step_points": 30,
+            "time_stop_no_progress_seconds": 900,
+            "time_stop_total_seconds": 3600,
+            "skill_overrides": {},
         },
         "AGGRESSIVE": {
             "enabled": False,
@@ -73,6 +81,14 @@ DEFAULT_MASTER_SETTINGS: dict[str, Any] = {
             "lock_profit_on_news_risk": True,
             "confirm_reviews": 4,
             "min_hold_seconds": 15,
+            "min_tp_points": 100,
+            "be_trigger_points": 55,
+            "be_lock_points": 5,
+            "trailing_distance_points": 40,
+            "trailing_step_points": 15,
+            "time_stop_no_progress_seconds": 60,
+            "time_stop_total_seconds": 240,
+            "skill_overrides": {},
         },
     },
 }
@@ -95,11 +111,28 @@ _FIELD_SPECS: dict[str, tuple[Any, ...]] = {
     "lock_profit_on_news_risk": ("bool",),
     "confirm_reviews": ("int", 1, 20),
     "min_hold_seconds": ("int", 0, 600),
+    "min_tp_points": ("int", 50, 10000),
+    "be_trigger_points": ("int", 10, 2000),
+    "be_lock_points": ("int", 0, 500),
+    "trailing_distance_points": ("int", 10, 2000),
+    "trailing_step_points": ("int", 5, 500),
+    "time_stop_no_progress_seconds": ("int", 15, 14400),
+    "time_stop_total_seconds": ("int", 30, 86400),
+}
+
+_SKILL_OVERRIDE_SPECS: dict[str, tuple[Any, ...]] = {
+    "enabled": ("bool",),
+    "min_tp_points": ("int", 50, 10000),
+    "be_trigger_points": ("int", 10, 2000),
+    "be_lock_points": ("int", 0, 500),
+    "trailing_distance_points": ("int", 10, 2000),
+    "trailing_step_points": ("int", 5, 500),
+    "time_stop_no_progress_seconds": ("int", 15, 14400),
+    "time_stop_total_seconds": ("int", 30, 86400),
 }
 
 
-def _coerce(name: str, value: Any, fallback: Any) -> Any:
-    spec = _FIELD_SPECS[name]
+def _coerce_spec(spec: tuple[Any, ...], value: Any, fallback: Any) -> Any:
     kind = spec[0]
     try:
         if kind == "bool":
@@ -118,6 +151,30 @@ def _coerce(name: str, value: Any, fallback: Any) -> Any:
     return fallback
 
 
+def _coerce(name: str, value: Any, fallback: Any) -> Any:
+    return _coerce_spec(_FIELD_SPECS[name], value, fallback)
+
+
+def _sanitize_skill_overrides(raw: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for raw_sid, fields in raw.items():
+        sid = "".join(ch for ch in str(raw_sid).strip().lower() if ch.isalnum() or ch == "_")
+        if not sid or not isinstance(fields, dict):
+            continue
+        cleaned: dict[str, Any] = {}
+        for key, spec in _SKILL_OVERRIDE_SPECS.items():
+            if key not in fields or fields[key] is None or fields[key] == "":
+                continue
+            val = _coerce_spec(spec, fields[key], None)
+            if val is not None:
+                cleaned[key] = val
+        if cleaned:
+            out[sid] = cleaned
+    return out
+
+
 def merge_master_settings(raw: Optional[dict[str, Any]]) -> dict[str, Any]:
     """Merge stored settings over defaults, clamping every value to its valid range."""
     merged = copy.deepcopy(DEFAULT_MASTER_SETTINGS)
@@ -132,7 +189,10 @@ def merge_master_settings(raw: Optional[dict[str, Any]]) -> dict[str, Any]:
             if not isinstance(incoming, dict):
                 continue
             for name in defaults:
-                if name in incoming:
+                if name == "skill_overrides":
+                    if "skill_overrides" in incoming:
+                        defaults["skill_overrides"] = _sanitize_skill_overrides(incoming["skill_overrides"])
+                elif name in incoming:
                     defaults[name] = _coerce(name, incoming[name], defaults[name])
     return merged
 
@@ -149,7 +209,25 @@ def apply_master_update(current: dict[str, Any], update: dict[str, Any]) -> dict
             if key not in new_raw["modes"] or not isinstance(fields, dict):
                 continue
             for name, value in fields.items():
-                if name in new_raw["modes"][key]:
+                if name == "skill_overrides" and isinstance(value, dict):
+                    cur_ov = dict(new_raw["modes"][key].get("skill_overrides") or {})
+                    for raw_sid, sfields in value.items():
+                        sid = str(raw_sid).strip().lower()
+                        if sfields is None:
+                            cur_ov.pop(sid, None)
+                        elif isinstance(sfields, dict):
+                            merged_s = dict(cur_ov.get(sid) or {})
+                            for sk, sv in sfields.items():
+                                if sv is None or sv == "":
+                                    merged_s.pop(sk, None)
+                                elif sk in _SKILL_OVERRIDE_SPECS:
+                                    merged_s[sk] = sv
+                            if merged_s:
+                                cur_ov[sid] = merged_s
+                            else:
+                                cur_ov.pop(sid, None)
+                    new_raw["modes"][key]["skill_overrides"] = cur_ov
+                elif name in new_raw["modes"][key]:
                     new_raw["modes"][key][name] = value
     return merge_master_settings(new_raw)
 
@@ -221,6 +299,54 @@ class MasterAgent:
     def is_active(self, mode: str) -> bool:
         return self.mode_profile(mode) is not None
 
+    def execution_profile(self, mode: str, skill_id: Optional[str] = None) -> dict[str, Any]:
+        """Resolve hold-time, min-TP target, Auto-BE+ & Trailing SL profile for `(mode, skill_id)`."""
+        base: dict[str, Any] = {
+            "master_controlled": False,
+            "skill_enabled": True,
+            "min_tp_points": int(self.settings.hard_tp_points),
+            "be_trigger_points": int(self.settings.be_trigger_points),
+            "be_lock_points": int(self.settings.be_lock_points),
+            "trailing_distance_points": int(self.settings.trailing_distance_points),
+            "trailing_step_points": int(self.settings.trailing_step_points),
+            "time_stop_no_progress_seconds": int(self.settings.time_stop_no_progress_seconds),
+            "time_stop_total_seconds": int(self.settings.time_stop_total_seconds),
+        }
+        prof = self.mode_profile(mode)
+        if prof is None:
+            return base
+        base["master_controlled"] = True
+        for k in (
+            "min_tp_points",
+            "be_trigger_points",
+            "be_lock_points",
+            "trailing_distance_points",
+            "trailing_step_points",
+            "time_stop_no_progress_seconds",
+            "time_stop_total_seconds",
+        ):
+            if k in prof and prof[k] is not None:
+                base[k] = int(prof[k])
+
+        if skill_id:
+            sid = str(skill_id).strip().lower()
+            ov = (prof.get("skill_overrides") or {}).get(sid)
+            if isinstance(ov, dict):
+                if "enabled" in ov:
+                    base["skill_enabled"] = bool(ov["enabled"])
+                for k in (
+                    "min_tp_points",
+                    "be_trigger_points",
+                    "be_lock_points",
+                    "trailing_distance_points",
+                    "trailing_step_points",
+                    "time_stop_no_progress_seconds",
+                    "time_stop_total_seconds",
+                ):
+                    if k in ov and ov[k] is not None:
+                        base[k] = int(ov[k])
+        return base
+
     # ------------------------------------------------------------------ helpers
     @staticmethod
     def _opposes(bias: str, side: str) -> bool:
@@ -284,6 +410,7 @@ class MasterAgent:
         max_spread_points: int,
         news: Optional[NewsAssessment],
         skill_votes: Optional[dict[str, dict[str, Any]]] = None,
+        skill_id: Optional[str] = None,
         setup: str = "",
         allow_llm: bool = True,
     ) -> Optional[MasterVerdict]:
@@ -297,6 +424,13 @@ class MasterAgent:
         reasons: list[str] = []
         veto = False
         multiplier = 1.0
+
+        if skill_id:
+            sid = str(skill_id).strip().lower()
+            ov = (prof.get("skill_overrides") or {}).get(sid)
+            if isinstance(ov, dict) and ov.get("enabled") is False:
+                veto = True
+                reasons.append(f"Skill '{sid}' dinonaktifkan pada profil Master {mode_u}")
 
         if float(confidence) < float(prof["min_confidence"]):
             veto = True

@@ -240,9 +240,18 @@ class SMCScalpingEngine:
         tp_params = resolve_tp_trailing_params(
             self.skill_manager.get_registry_entry(TP_TRAILING_ID), mode
         )
+        try:
+            cat_by_ticket = {
+                int(r["ticket"]): str(r.get("strategy_category") or "")
+                for r in self.storage.get_open_scalp_trades()
+            }
+        except Exception:
+            cat_by_ticket = {}
 
         for pos in open_positions:
             ticket = int(pos["ticket"])
+            pos_cat = cat_by_ticket.get(ticket) or None
+            exec_prof = self._master.execution_profile(mode, pos_cat)
             side = str(pos["type"]).upper()
             entry = float(pos["price_open"])
             cur_sl = float(pos["sl"] or 0.0)
@@ -288,8 +297,9 @@ class SMCScalpingEngine:
                 except Exception:
                     logger.exception("[Scalper] Master Agent review gagal untuk #%s", ticket)
 
-            # 1. Time-Stop Stagnan
-            if not be_locked and hold_secs >= self.settings.time_stop_no_progress_seconds:
+            # 1. Time-Stop Stagnan (adjusted per mode & skill via Master Agent)
+            no_prog_limit = int(exec_prof["time_stop_no_progress_seconds"])
+            if not be_locked and hold_secs >= no_prog_limit:
                 with self.lock:
                     res = self.mt5.close_position(ticket)
                 if res.executed:
@@ -301,11 +311,12 @@ class SMCScalpingEngine:
                         hold_seconds=hold_secs,
                         exit_reason="TIME_STOP_STAGNANT",
                     )
-                    logger.info("[Scalper] Time-Stop Stagnan #%s (%.1fs)", ticket, hold_secs)
+                    logger.info("[Scalper] Time-Stop Stagnan #%s (%.1fs >= %ds)", ticket, hold_secs, no_prog_limit)
                 continue
 
             # 2. Time-Stop Total (only if not profit-locked)
-            if not be_locked and hold_secs >= self.settings.time_stop_total_seconds:
+            total_hold_limit = int(exec_prof["time_stop_total_seconds"])
+            if not be_locked and hold_secs >= total_hold_limit:
                 with self.lock:
                     res = self.mt5.close_position(ticket)
                 if res.executed:
@@ -317,16 +328,17 @@ class SMCScalpingEngine:
                         hold_seconds=hold_secs,
                         exit_reason="TIME_STOP_MAX",
                     )
-                    logger.info("[Scalper] Time-Stop Total #%s (%.1fs)", ticket, hold_secs)
+                    logger.info("[Scalper] Time-Stop Total #%s (%.1fs >= %ds)", ticket, hold_secs, total_hold_limit)
                 continue
 
             # 3. Auto Break-Even (BE+)
-            be_trigger = max(self.settings.be_trigger_points, spread_pts + 20)
+            be_trigger = max(int(exec_prof["be_trigger_points"]), spread_pts + 20)
+            be_lock_pts = int(exec_prof["be_lock_points"])
             if not be_locked and profit_pts >= be_trigger:
                 be_sl = (
-                    entry + self.settings.be_lock_points * point
+                    entry + be_lock_pts * point
                     if side == "BUY"
-                    else entry - self.settings.be_lock_points * point
+                    else entry - be_lock_pts * point
                 )
                 be_sl = round(be_sl, spec.digits)
                 valid_dist = (
@@ -344,8 +356,8 @@ class SMCScalpingEngine:
 
             # 4. Stepped Tick Trailing (SL) + TP Trailing skill (TP follows SL / keeps a lead ahead of price)
             if be_locked:
-                trail_dist = self.settings.trailing_distance_points * point
-                step_dist = self.settings.trailing_step_points * point
+                trail_dist = int(exec_prof["trailing_distance_points"]) * point
+                step_dist = int(exec_prof["trailing_step_points"]) * point
                 if side == "BUY":
                     candidate_sl = round(bid - trail_dist, spec.digits)
                     improved = cur_sl == 0.0 or (candidate_sl - cur_sl) >= step_dist
@@ -463,6 +475,7 @@ class SMCScalpingEngine:
             if c.get("enabled")
             and c.get("use_in_aggressive")
             and c.get("id") not in excluded
+            and self._master.execution_profile("AGGRESSIVE", str(c.get("id")))["skill_enabled"]
         ]
         cats.sort(key=lambda c: int(c.get("weight", 5)), reverse=True)
         return cats
@@ -1137,6 +1150,8 @@ class SMCScalpingEngine:
             return None
 
         point = spec.point
+        exec_prof = self._master.execution_profile("AGGRESSIVE", trig.category_id)
+        min_tp_floor_px = int(exec_prof["min_tp_points"]) * point
         buffer_px = (spread_pts + self.settings.sl_buffer_points) * point
         min_sl_px = self.settings.min_sl_points * point
         max_sl_px = self.settings.max_sl_points * point
@@ -1144,7 +1159,7 @@ class SMCScalpingEngine:
 
         if trig.sl_distance_override is not None and trig.tp_distance_override is not None:
             sl_dist = max(trig.sl_distance_override, min_sl_px)
-            tp_dist = max(trig.tp_distance_override, sl_dist * self.settings.min_rr_ratio)
+            tp_dist = max(trig.tp_distance_override, sl_dist * self.settings.min_rr_ratio, min_tp_floor_px)
             if trig.side == "BUY":
                 sl_price = round(ref_price - sl_dist, spec.digits)
                 tp_price = round(ref_price + tp_dist, spec.digits)
@@ -1155,13 +1170,13 @@ class SMCScalpingEngine:
             raw_sl_dist = max(ref_price - (trig.sl_anchor_low - buffer_px), min_sl_px)
             sl_dist = min(raw_sl_dist, max_sl_px)
             sl_price = round(ref_price - sl_dist, spec.digits)
-            tp_dist = max(self.settings.hard_tp_points * point, sl_dist * self.settings.min_rr_ratio)
+            tp_dist = max(self.settings.hard_tp_points * point, sl_dist * self.settings.min_rr_ratio, min_tp_floor_px)
             tp_price = round(ref_price + tp_dist, spec.digits)
         else:
             raw_sl_dist = max((trig.sl_anchor_high + buffer_px) - ref_price, min_sl_px)
             sl_dist = min(raw_sl_dist, max_sl_px)
             sl_price = round(ref_price + sl_dist, spec.digits)
-            tp_dist = max(self.settings.hard_tp_points * point, sl_dist * self.settings.min_rr_ratio)
+            tp_dist = max(self.settings.hard_tp_points * point, sl_dist * self.settings.min_rr_ratio, min_tp_floor_px)
             tp_price = round(ref_price - tp_dist, spec.digits)
 
         lot_size, risk_usd, risk_pct, lot_err = self.risk_agent.calculate_dynamic_lot(
@@ -1198,6 +1213,7 @@ class SMCScalpingEngine:
                 max_spread_points=self.settings.max_spread_points,
                 news=self.storage.get_latest_news(),
                 skill_votes=votes,
+                skill_id=trig.category_id,
                 setup=trig.category_id.upper(),
                 allow_llm=False,
             )

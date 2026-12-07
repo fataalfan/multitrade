@@ -1048,6 +1048,15 @@
 
       <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:12px;" id="master-profile-grid"></div>
 
+      <div class="sec-title" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>Pengaturan Master per Skill (Opsional — kosongkan kolom angka untuk ikut default mode)</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="pill purple" id="ms-tab-cons" style="cursor:pointer;" onclick="switchMasterSkillMode('CONSERVATIVE')">🛡️ Mode Konservatif</button>
+          <button type="button" class="pill amber" id="ms-tab-agg" style="cursor:pointer;" onclick="switchMasterSkillMode('AGGRESSIVE')">⚡ Mode Agresif</button>
+        </div>
+      </div>
+      <div class="scroll-box" style="max-height:220px;" id="master-skill-matrix"></div>
+
       <div class="sec-title" style="margin-top:12px;">Keputusan Terakhir Master Agent</div>
       <div class="scroll-box" style="max-height:170px;" id="master-decisions-box">
         <div class="empty">Belum ada keputusan.</div>
@@ -1638,6 +1647,13 @@
     const MASTER_FIELDS = [
       { k: "enabled", label: "Aktifkan Master Agent di mode ini", t: "bool" },
       { k: "use_llm", label: "Minta opini LLM (CEO-AI) sebelum entry", t: "bool" },
+      { k: "min_tp_points", label: "Target TP Minimal (points; 1000 pts ≈ 100 pips / $10)", t: "num", step: 50 },
+      { k: "be_trigger_points", label: "Trigger Auto-BE+ (points)", t: "num", step: 10 },
+      { k: "be_lock_points", label: "Kunci Profit BE+ (points)", t: "num", step: 5 },
+      { k: "trailing_distance_points", label: "Jarak Trailing SL (points)", t: "num", step: 10 },
+      { k: "trailing_step_points", label: "Step Geser Trailing SL (points)", t: "num", step: 5 },
+      { k: "time_stop_no_progress_seconds", label: "Batas Hold Stagnan tanpa BE+ (detik)", t: "num", step: 30 },
+      { k: "time_stop_total_seconds", label: "Batas Hold Maksimal tanpa BE+ (detik)", t: "num", step: 60 },
       { k: "min_confidence", label: "Min. confidence sinyal (0-1)", t: "num", step: 0.05 },
       { k: "max_news_risk", label: "Risiko berita maksimum yang diizinkan", t: "sel", opts: ["LOW", "MEDIUM", "HIGH", "BLACKOUT"] },
       { k: "require_macro_alignment", label: "Veto jika macro bias berlawanan", t: "bool" },
@@ -1651,9 +1667,19 @@
       { k: "close_on_news_blackout_loss", label: "Cut loss saat BLACKOUT & macro melawan", t: "bool" },
       { k: "lock_profit_on_news_risk", label: "Kunci profit (BE+) saat berita berisiko", t: "bool" },
       { k: "confirm_reviews", label: "Konfirmasi berturut-turut sebelum bertindak", t: "num", step: 1 },
-      { k: "min_hold_seconds", label: "Tahan minimal (detik) sebelum dievaluasi", t: "num", step: 1 },
+      { k: "min_hold_seconds", label: "Tahan minimal (detik) sebelum dievaluasi CEO", t: "num", step: 1 },
     ];
     const MASTER_MODE_LABEL = { CONSERVATIVE: "🛡️ Profil Konservatif", AGGRESSIVE: "⚡ Profil Agresif" };
+    const MASTER_SKILL_COLS = [
+      { k: "min_tp_points", label: "Min TP (pts)" },
+      { k: "be_trigger_points", label: "BE+ (pts)" },
+      { k: "trailing_distance_points", label: "Trail SL (pts)" },
+      { k: "time_stop_no_progress_seconds", label: "Stagnan (dtk)" },
+      { k: "time_stop_total_seconds", label: "Hold Maks (dtk)" },
+    ];
+    let _masterCachedSettings = null;
+    let _masterCachedSkills = [];
+    let _masterSkillTab = "CONSERVATIVE";
 
     function masterControlsHtml(m) {
       const modeBtn = (key, label) => {
@@ -1705,12 +1731,79 @@
       }).join("");
     }
 
+    function _collectSkillMatrixIntoCache() {
+      if (!_masterCachedSettings) return;
+      const mode = _masterSkillTab;
+      const ov = (_masterCachedSettings.modes[mode].skill_overrides = _masterCachedSettings.modes[mode].skill_overrides || {});
+      document.querySelectorAll("#master-skill-matrix [data-msid]").forEach(el => {
+        const sid = el.getAttribute("data-msid");
+        const k = el.getAttribute("data-mskey");
+        const t = el.getAttribute("data-mstype");
+        ov[sid] = ov[sid] || {};
+        if (t === "bool") {
+          if (el.checked) delete ov[sid][k];
+          else ov[sid][k] = false;
+        } else {
+          const raw = String(el.value || "").trim();
+          if (!raw) delete ov[sid][k];
+          else ov[sid][k] = Number(raw);
+        }
+      });
+    }
+
+    function renderMasterSkillMatrix() {
+      const box = document.getElementById("master-skill-matrix");
+      const btnC = document.getElementById("ms-tab-cons");
+      const btnA = document.getElementById("ms-tab-agg");
+      if (btnC && btnA) {
+        btnC.style.opacity = _masterSkillTab === "CONSERVATIVE" ? "1" : "0.55";
+        btnA.style.opacity = _masterSkillTab === "AGGRESSIVE" ? "1" : "0.55";
+      }
+      if (!_masterCachedSettings || !_masterCachedSkills.length) {
+        box.innerHTML = `<div class="empty">Memuat daftar skill...</div>`;
+        return;
+      }
+      const mode = _masterSkillTab;
+      const prof = (_masterCachedSettings.modes || {})[mode] || {};
+      const ovMap = prof.skill_overrides || {};
+      const rows = _masterCachedSkills.map(s => {
+        const ov = ovMap[s.id] || {};
+        const en = ov.enabled !== false;
+        const cells = MASTER_SKILL_COLS.map(c => {
+          const curVal = ov[c.k] !== undefined && ov[c.k] !== null ? ov[c.k] : "";
+          const defVal = prof[c.k] ?? "";
+          return `<td><input type="number" data-msid="${escapeHtml(s.id)}" data-mskey="${c.k}" data-mstype="num" placeholder="${escapeHtml(defVal)}" value="${escapeHtml(curVal)}" style="width:68px;padding:4px 5px;" /></td>`;
+        }).join("");
+        return `
+          <tr>
+            <td><div style="font-weight:600;font-size:11.5px;">${escapeHtml(s.name)}</div><div class="kpi-sub mono" style="font-size:10px;">${escapeHtml(s.id)}${s.enabled ? "" : " (Skill Global OFF)"}</div></td>
+            <td style="text-align:center;"><input type="checkbox" data-msid="${escapeHtml(s.id)}" data-mskey="enabled" data-mstype="bool" ${en ? "checked" : ""} /></td>
+            ${cells}
+          </tr>`;
+      }).join("");
+      box.innerHTML = `
+        <table>
+          <thead><tr><th>Skill (${mode === "CONSERVATIVE" ? "Konservatif" : "Agresif"})</th><th>Aktif</th>${MASTER_SKILL_COLS.map(c => `<th>${escapeHtml(c.label)}</th>`).join("")}</tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    function switchMasterSkillMode(mode) {
+      _collectSkillMatrixIntoCache();
+      _masterSkillTab = mode;
+      renderMasterSkillMatrix();
+    }
+
     async function openMasterModal() {
       document.getElementById("master-modal").classList.add("open");
       try {
         const res = await apiFetch("/api/master/settings");
+        _masterCachedSettings = res.settings;
+        _masterCachedSkills = res.skills || [];
+        _masterSkillTab = (res.trading_mode || "CONSERVATIVE").toUpperCase();
         document.getElementById("master-global-enabled").checked = !!res.settings.enabled;
         renderMasterProfiles(res.settings);
+        renderMasterSkillMatrix();
         const box = document.getElementById("master-decisions-box");
         const decs = res.decisions || [];
         box.innerHTML = decs.length ? decs.map(d => `
@@ -1729,6 +1822,7 @@
     }
 
     async function saveMasterSettings() {
+      _collectSkillMatrixIntoCache();
       const modes = { CONSERVATIVE: {}, AGGRESSIVE: {} };
       document.querySelectorAll("#master-profile-grid [data-key]").forEach(el => {
         const mode = el.getAttribute("data-mode");
@@ -1736,6 +1830,11 @@
         const type = el.getAttribute("data-type");
         modes[mode][key] = type === "bool" ? el.checked : (type === "num" ? Number(el.value) : el.value);
       });
+      if (_masterCachedSettings && _masterCachedSettings.modes) {
+        ["CONSERVATIVE", "AGGRESSIVE"].forEach(m => {
+          modes[m].skill_overrides = (_masterCachedSettings.modes[m] && _masterCachedSettings.modes[m].skill_overrides) || {};
+        });
+      }
       const btn = document.getElementById("btn-save-master");
       btn.disabled = true;
       try {
@@ -1743,7 +1842,7 @@
           method: "PUT",
           body: JSON.stringify({ enabled: document.getElementById("master-global-enabled").checked, modes }),
         });
-        showToast("Pengaturan Master Agent disimpan & langsung aktif.");
+        showToast("Pengaturan Master Agent (mode & per-skill) disimpan & langsung aktif.");
         closeMasterModal();
         await loadOverview();
       } catch (err) {
@@ -1974,6 +2073,24 @@
       renderAgentsTab(latestAgents, latestLessons, data.proposals || []);
     }
 
+    async function toggleCategoryEnabled(catId, nextEnabled) {
+      try {
+        await apiFetch(`/api/skills/categories/${encodeURIComponent(catId)}`, {
+          method: "PUT",
+          body: JSON.stringify({ enabled: !!nextEnabled }),
+        });
+        showToast(`Skill '${catId}' langsung ${nextEnabled ? "DIAKTIFKAN" : "DIMATIKAN"}.`);
+        if (selectedCategoryId === catId) {
+          document.getElementById("cat-enabled").checked = !!nextEnabled;
+          skillDirty = false;
+          document.getElementById("skill-dirty-badge").textContent = "";
+        }
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal ubah status skill: ${err.message}`, true);
+      }
+    }
+
     function renderDashboardSkillStrip(categories, perfMap) {
       const el = document.getElementById("dash-skill-winrate-strip");
       if (!categories.length) {
@@ -1981,6 +2098,7 @@
         return;
       }
       el.innerHTML = categories.map(c => {
+        const toggleBtn = `<button type="button" class="pill ${c.enabled ? "green" : "red"}" style="padding:1px 6px;font-size:10px;cursor:pointer;" onclick="event.stopPropagation();toggleCategoryEnabled('${escapeHtml(c.id)}', ${!c.enabled})" title="Klik untuk 1-klik ON/OFF skill ini">${c.enabled ? "ON" : "OFF"}</button>`;
         if (c.id === "tp_trailing" || c.id === "layering") {
           const modes = [c.use_in_aggressive ? "Agresif" : "", c.use_in_conservative ? "Konservatif" : ""].filter(Boolean).join(" · ") || "-";
           const roleLabel = c.id === "tp_trailing" ? "Manajemen TP" : "Pyramiding Searah";
@@ -1988,7 +2106,7 @@
           <div class="skill-mini">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:5px;">
               <strong style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</strong>
-              <span class="pill ${c.enabled ? "green" : "red"}" style="padding:1px 6px;font-size:10px;">${c.enabled ? "ON" : "OFF"}</span>
+              ${toggleBtn}
             </div>
             <div class="kv-row"><span>Fungsi</span><span>${escapeHtml(roleLabel)}</span></div>
             <div class="kv-row"><span>Ritme</span><span>${escapeHtml(modes)}</span></div>
@@ -2004,7 +2122,7 @@
           <div class="skill-mini">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:5px;">
               <strong style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</strong>
-              <span class="pill ${c.enabled ? "green" : "red"}" style="padding:1px 6px;font-size:10px;">${c.enabled ? "ON" : "OFF"}</span>
+              ${toggleBtn}
             </div>
             <div class="kv-row"><span>WR Harian</span><span>${escapeHtml(dWr)}</span></div>
             <div class="kv-row"><span>WR Total</span><span>${escapeHtml(tWr)}</span></div>
@@ -2129,7 +2247,7 @@
           <div class="cat-card ${isSel ? "selected" : ""}" onclick="selectCategory('${escapeHtml(c.id)}', false)">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
               <strong style="font-size:13px;">${escapeHtml(c.name)}</strong>
-              <span class="pill ${c.enabled ? "green" : "red"}">${c.enabled ? "AKTIF" : "OFF"}</span>
+              <button type="button" class="pill ${c.enabled ? "green" : "red"}" style="cursor:pointer;" onclick="event.stopPropagation();toggleCategoryEnabled('${escapeHtml(c.id)}', ${!c.enabled})" title="Klik untuk aktif/nonaktifkan skill langsung">${c.enabled ? "AKTIF" : "OFF"}</button>
             </div>
             <div class="kpi-sub" style="margin-bottom:6px;">${escapeHtml(c.description || "")}</div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">

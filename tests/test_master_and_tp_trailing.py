@@ -197,12 +197,12 @@ class TestTPTrailing(unittest.TestCase):
             self.assertEqual(fake.modifies, [(9001, 2650.60, 2654.55)])
 
         with tempfile.TemporaryDirectory() as tmp:
-            # Conservative rhythm: ratio 0.6 + tighter lead; price close to TP
+            # Conservative rhythm: wider SL trailing (120 pts) + ratio 0.6 TP trail for longer holds
             fake = self._run_engine_step(Path(tmp), "CONSERVATIVE", bid=2653.50, cur_sl=2650.05, cur_tp=2654.00)
             self.assertEqual(len(fake.modifies), 1)
             ticket, new_sl, new_tp = fake.modifies[0]
-            self.assertEqual((ticket, new_sl), (9001, 2653.10))
-            self.assertEqual(new_tp, 2655.83)  # 2654.00 + (3.05 SL gain * 0.6)
+            self.assertEqual((ticket, new_sl), (9001, 2652.30))
+            self.assertEqual(new_tp, 2655.35)  # 2654.00 + (2.25 SL gain * 0.6)
 
     def test_engine_keeps_fixed_tp_when_skill_is_off(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

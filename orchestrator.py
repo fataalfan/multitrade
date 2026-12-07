@@ -8,7 +8,7 @@ from typing import Optional
 
 from agents.analyst_agent import MarketAnalystAgent
 from agents.master_agent import MasterAgent, apply_lot_multiplier
-from agents.meta_brain_agent import MetaBrainAgent
+from agents.meta_brain_agent import MetaBrainAgent, _infer_category_from_comment
 from agents.news_agent import NewsResearchAgent
 from agents.pnl_agent import PnLAuditorAgent
 from agents.risk_agent import MoneyManagementAgent
@@ -21,6 +21,7 @@ from config import (
 from gemini_client import GeminiStructuredClient
 from models import ExecutionResult, NewsAssessment, PnLSnapshot, RiskDecision, TradeSignal
 from mt5_bridge import MT5Bridge
+from skill_manager import SkillManager
 from storage import BotStorage
 
 logger = logging.getLogger("xauusd_bot")
@@ -229,6 +230,37 @@ class TradingOrchestrator:
         )
         analyst = MarketAnalystAgent(self.settings, self._get_gemini())
         signal: TradeSignal = analyst.run(snapshot, news, open_positions)
+        skill_mgr = SkillManager(self.settings)
+        valid_ids = {str(c["id"]) for c in skill_mgr.list_categories()}
+        inferred_skill = _infer_category_from_comment(
+            f"AI_{signal.setup_name}",
+            valid_ids,
+            default_id=(
+                "strict_execution_rules"
+                if any(c.get("id") == "strict_execution_rules" and c.get("enabled") for c in skill_mgr.list_categories())
+                else "smc"
+            ),
+        )
+
+        # Enforce Master Agent minimum TP target (e.g. >= 1000 points / 100 pips in CONSERVATIVE) before Risk validation
+        try:
+            master_llm = self._get_gemini()
+        except Exception:
+            master_llm = None
+        master = MasterAgent(self.settings, self.storage, master_llm)
+        exec_prof = master.execution_profile("CONSERVATIVE", inferred_skill)
+        if signal.action in ("BUY", "SELL") and signal.take_profit is not None and exec_prof["master_controlled"]:
+            min_tp_px = int(exec_prof["min_tp_points"]) * spec.point
+            ref_px = snapshot.ask if signal.action == "BUY" else snapshot.bid
+            if signal.action == "BUY" and signal.take_profit < (ref_px + min_tp_px):
+                signal = signal.model_copy(
+                    update={"take_profit": round(ref_px + min_tp_px, spec.digits)}
+                )
+            elif signal.action == "SELL" and signal.take_profit > (ref_px - min_tp_px):
+                signal = signal.model_copy(
+                    update={"take_profit": round(ref_px - min_tp_px, spec.digits)}
+                )
+
         self.storage.update_agent_status(
             "technical_analyst",
             "ACTIVE",
@@ -270,11 +302,6 @@ class TradingOrchestrator:
 
         # Master Agent (CEO): final gate merging news, bias, spread, loss streak and analyst confidence
         if risk.approved and signal.action in ("BUY", "SELL"):
-            try:
-                master_llm = self._get_gemini()
-            except Exception:
-                master_llm = None
-            master = MasterAgent(self.settings, self.storage, master_llm)
             verdict = master.review_entry(
                 mode="CONSERVATIVE",
                 side=signal.action,
@@ -284,6 +311,7 @@ class TradingOrchestrator:
                 spread_points=snapshot.spread_points,
                 max_spread_points=self.settings.max_spread_points,
                 news=news,
+                skill_id=inferred_skill,
                 setup=signal.setup_name,
             )
             if verdict is not None:
@@ -325,6 +353,18 @@ class TradingOrchestrator:
             elif execution.executed and execution.ticket:
                 risk = risk.model_copy(
                     update={"reason": f"{risk.reason} | Ticket #{execution.ticket} @ {execution.price}"}
+                )
+                ref_px_open = snapshot.ask if signal.action == "BUY" else snapshot.bid
+                self.storage.record_scalp_open(
+                    ticket=execution.ticket,
+                    zone_id=f"AI_{inferred_skill}_{int(now_utc.timestamp())}",
+                    strategy_category=inferred_skill,
+                    side=signal.action,
+                    volume=risk.lot_size,
+                    entry_price=float(execution.price or ref_px_open),
+                    initial_sl=float(signal.stop_loss),
+                    tp=float(signal.take_profit),
+                    opened_at_utc=now_utc.isoformat(),
                 )
             logger.info(
                 "[Execution] executed=%s | dry_run=%s | %s lot=%.2f @ %s | %s",
