@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Optional
 
 import requests
 
 from config import Settings
-from gemini_client import GeminiStructuredClient
+from gemini_client import GeminiStructuredClient, llm_agent
 from models import NewsAssessment
 
 logger = logging.getLogger("xauusd_bot.news")
@@ -110,14 +111,83 @@ def parse_rss_headlines(xml_text: str, limit: int = 8) -> list[dict[str, str]]:
     return items
 
 
+def deterministic_news_from_feeds(
+    now_utc: datetime,
+    calendar_events: list[dict[str, str]],
+    headlines: list[dict[str, str]],
+    *,
+    note: str = "",
+) -> NewsAssessment:
+    """Build a zero-token NewsAssessment from free calendar + RSS feeds."""
+    imminent_high: list[str] = []
+    upcoming: list[str] = []
+    for ev in calendar_events:
+        title = str(ev.get("title") or "")
+        impact = str(ev.get("impact") or "")
+        ts_str = str(ev.get("time_utc") or "")
+        upcoming.append(f"{ts_str} [{impact}] {title}".strip())
+        try:
+            ev_dt = datetime.strptime(ts_str, "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc)
+            if impact == "High" and abs((ev_dt - now_utc).total_seconds()) <= 1800:
+                imminent_high.append(title)
+        except ValueError:
+            pass
+    for h in headlines[:4]:
+        if h.get("title"):
+            upcoming.append(str(h["title"]))
+
+    if imminent_high:
+        risk_lvl = "BLACKOUT"
+        block = True
+        summary = f"Tier-1 USD event dekat (±30m): {', '.join(imminent_high)}."
+    elif any(ev.get("impact") == "High" for ev in calendar_events):
+        risk_lvl = "HIGH"
+        block = False
+        summary = "Ada jadwal USD High-impact 24j ini (penilaian deterministik hemat token)."
+    elif calendar_events:
+        risk_lvl = "MEDIUM"
+        block = False
+        summary = "Kalender USD Medium-impact terpantau; tidak ada blackout Tier-1."
+    else:
+        risk_lvl = "LOW"
+        block = False
+        summary = "Kalender USD sepi; kondisi berita relatif tenang."
+    if note:
+        summary = f"{summary} ({note})"
+
+    return NewsAssessment(
+        timestamp_utc=now_utc.isoformat(),
+        risk_level=risk_lvl,  # type: ignore[arg-type]
+        macro_bias="NEUTRAL",
+        block_new_trades=block,
+        upcoming_events=upcoming[:8],
+        sources_summary=summary,
+    )
+
+
+def compute_news_feed_hash(
+    calendar_events: list[dict[str, str]],
+    headlines: list[dict[str, str]],
+) -> str:
+    payload = json.dumps({"cal": calendar_events, "rss": headlines}, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 class NewsResearchAgent:
     """Evaluates live macro catalysts and news blackout windows for XAUUSD."""
 
-    def __init__(self, settings: Settings, gemini: GeminiStructuredClient) -> None:
+    def __init__(self, settings: Settings, gemini: Optional[GeminiStructuredClient]) -> None:
         self.settings = settings
         self.gemini = gemini
 
-    def _run_with_free_feeds(self, now_utc: datetime) -> NewsAssessment:
+    def _run_with_free_feeds(
+        self,
+        now_utc: datetime,
+        *,
+        allow_llm: bool = True,
+        cached_hash: str = "",
+        previous: Optional[NewsAssessment] = None,
+    ) -> tuple[NewsAssessment, str, bool]:
         calendar_events: list[dict[str, str]] = []
         headlines: list[dict[str, str]] = []
 
@@ -131,6 +201,23 @@ class NewsResearchAgent:
         except Exception as exc:
             logger.warning("Gagal mengambil Gold RSS headlines: %s", exc)
 
+        feed_hash = compute_news_feed_hash(calendar_events, headlines)
+        if cached_hash and feed_hash == cached_hash and previous is not None:
+            refreshed = previous.model_copy(update={"timestamp_utc": now_utc.isoformat()})
+            return refreshed, feed_hash, False
+
+        if not allow_llm or self.gemini is None:
+            return (
+                deterministic_news_from_feeds(
+                    now_utc,
+                    calendar_events,
+                    headlines,
+                    note="mode hemat token" if not allow_llm else "offline",
+                ),
+                feed_hash,
+                False,
+            )
+
         feed_payload = {
             "current_time_utc": now_utc.strftime("%Y-%m-%d %H:%M UTC"),
             "usd_calendar_events_24h": calendar_events,
@@ -141,18 +228,28 @@ class NewsResearchAgent:
             f"{json.dumps(feed_payload, indent=2)}\n\n"
             "Return your NewsAssessment JSON."
         )
-        return self.gemini.generate_structured(
-            model=self.settings.gemini_news_model,
-            system_instruction=SYSTEM_INSTRUCTION,
-            prompt=prompt,
-            schema_model=NewsAssessment,
-            tools=None,
-            temperature=0.1,
-        )
+        with llm_agent("news_research", "macro_news"):
+            res = self.gemini.generate_structured(
+                model=self.settings.gemini_news_model,
+                system_instruction=SYSTEM_INSTRUCTION,
+                prompt=prompt,
+                schema_model=NewsAssessment,
+                tools=None,
+                temperature=0.1,
+            )
+        return res, feed_hash, True
 
-    def run(self) -> NewsAssessment:
+    def run(
+        self,
+        *,
+        allow_llm: bool = True,
+        cached_hash: str = "",
+        previous: Optional[NewsAssessment] = None,
+    ) -> NewsAssessment:
         now_utc = datetime.now(timezone.utc)
-        if self.settings.use_google_search_tool:
+        self.last_feed_hash = ""
+        self.last_used_llm = False
+        if allow_llm and self.gemini is not None and self.settings.use_google_search_tool:
             prompt = (
                 f"Current UTC time: {now_utc.strftime('%Y-%m-%d %H:%M UTC')}.\n"
                 "Search for today's US high-impact economic calendar events and latest Gold (XAUUSD) "
@@ -160,18 +257,29 @@ class NewsResearchAgent:
                 "Assess whether XAUUSD is currently in a news blackout window or safe for technical trading."
             )
             try:
-                return self.gemini.generate_structured(
-                    model=self.settings.gemini_news_model,
-                    system_instruction=SYSTEM_INSTRUCTION,
-                    prompt=prompt,
-                    schema_model=NewsAssessment,
-                    tools=[{"type": "google_search"}],
-                    temperature=0.1,
-                )
+                with llm_agent("news_research", "macro_news_search"):
+                    res = self.gemini.generate_structured(
+                        model=self.settings.gemini_news_model,
+                        system_instruction=SYSTEM_INSTRUCTION,
+                        prompt=prompt,
+                        schema_model=NewsAssessment,
+                        tools=[{"type": "google_search"}],
+                        temperature=0.1,
+                    )
+                self.last_used_llm = True
+                return res
             except Exception as exc:
                 logger.warning(
                     "Google Search grounding gagal (%s). Beralih ke kalender ekonomi & RSS gratis.",
                     exc,
                 )
 
-        return self._run_with_free_feeds(now_utc)
+        assessment, fhash, used_llm = self._run_with_free_feeds(
+            now_utc,
+            allow_llm=allow_llm,
+            cached_hash=cached_hash,
+            previous=previous,
+        )
+        self.last_feed_hash = fhash
+        self.last_used_llm = used_llm
+        return assessment

@@ -36,7 +36,8 @@ from config import (
     extract_guardrails_snapshot,
     sanitize_guardrails_payload,
 )
-from gemini_client import GeminiStructuredClient, resolve_provider_and_base_url
+from cost_governor import CostGovernor, install_usage_sink
+from gemini_client import GeminiStructuredClient, llm_agent, resolve_provider_and_base_url
 from indicators import compute_ema_series
 from mt5_bridge import MT5Bridge
 from orchestrator import TradingOrchestrator
@@ -372,6 +373,7 @@ def create_app(
     cfg.ensure_dirs()
     storage = BotStorage(cfg.db_path)
     storage.ensure_default_mt5_account(cfg)
+    install_usage_sink(storage)
     skill_mgr = SkillManager(cfg)
     mk_bridge = bridge_factory or MT5Bridge
 
@@ -734,6 +736,9 @@ def create_app(
             "skill_categories": skill_categories,
             "skill_performance": storage.get_skill_performance(rcfg.account_tz_offset_hours),
             "agents": get_agents_roster(rcfg, storage, mt5_live, bool(sched["online"])),
+            "cost": CostGovernor(storage, rcfg.account_tz_offset_hours).status(),
+            "master_decisions": storage.get_master_decisions(limit=15),
+            "pending_gm_order": storage.get_json_state("pending_gm_order"),
             "lessons": storage.list_agent_lessons(limit=25),
             "active_skill": active_skill,
             "logs": logs,
@@ -1350,12 +1355,13 @@ def create_app(
                     provider=body.provider,
                     base_url=body.base_url,
                 )
-                test_reply = client.generate_text(
-                    model=body.news_model.strip(),
-                    system_instruction="Respond briefly.",
-                    prompt="Reply with OK",
-                    temperature=0.0,
-                )
+                with llm_agent("system", "connection_test"):
+                    test_reply = client.generate_text(
+                        model=body.news_model.strip(),
+                        system_instruction="Respond briefly.",
+                        prompt="Reply with OK",
+                        temperature=0.0,
+                    )
             except Exception as exc:
                 raise HTTPException(
                     status_code=400,
@@ -1443,6 +1449,9 @@ def create_app(
         sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
         return {
             "agents": get_agents_roster(rcfg, storage, mt5_live, bool(sched["online"])),
+            "cost": CostGovernor(storage, rcfg.account_tz_offset_hours).status(),
+            "master_decisions": storage.get_master_decisions(limit=15),
+            "pending_gm_order": storage.get_json_state("pending_gm_order"),
             "lessons": storage.list_agent_lessons(limit=25),
         }
 
@@ -1490,6 +1499,77 @@ def create_app(
     @app.get("/api/lessons", dependencies=[Depends(verify_token)])
     def get_lessons(skill_id: Optional[str] = Query(default=None)) -> dict[str, object]:
         return {"lessons": storage.list_agent_lessons(skill_id=skill_id, limit=40)}
+
+    @app.get("/api/cost", dependencies=[Depends(verify_token)])
+    def get_cost_status_api() -> dict[str, object]:
+        rcfg = _runtime_cfg()
+        return CostGovernor(storage, rcfg.account_tz_offset_hours).status()
+
+    @app.put("/api/cost", dependencies=[Depends(verify_token)])
+    def update_cost_settings_api(body: dict[str, Any]) -> dict[str, object]:
+        rcfg = _runtime_cfg()
+        gov = CostGovernor(storage, rcfg.account_tz_offset_hours)
+        gov.save_settings(body or {})
+        return {"ok": True, **gov.status()}
+
+    @app.get("/api/agents/{agent_id}/reports", dependencies=[Depends(verify_token)])
+    def get_agent_reports_api(
+        agent_id: str, limit: int = Query(default=40, ge=5, le=150)
+    ) -> dict[str, object]:
+        if agent_id not in AGENT_PROFILES:
+            raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' tidak ditemukan.")
+        rcfg = _runtime_cfg()
+        gov = CostGovernor(storage, rcfg.account_tz_offset_hours).status()
+        per_agent = (gov.get("usage") or {}).get("per_agent") or {}
+        reports = storage.get_agent_reports(agent_id=agent_id, limit=limit)
+        out: dict[str, object] = {
+            "agent_id": agent_id,
+            "profile": AGENT_PROFILES[agent_id],
+            "usage_today": per_agent.get(agent_id) or {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0},
+            "reports": reports,
+            "cost_overview": gov,
+        }
+        if agent_id == "master_agent":
+            out["meetings"] = storage.get_master_decisions(limit=limit)
+            out["pending_order"] = storage.get_json_state("pending_gm_order")
+        return out
+
+    @app.post("/api/master/confirm-order", dependencies=[Depends(verify_token)])
+    def confirm_pending_gm_order(body: dict[str, Any]) -> dict[str, object]:
+        pending = storage.get_json_state("pending_gm_order")
+        if not isinstance(pending, dict):
+            raise HTTPException(status_code=404, detail="Tidak ada order GM yang menunggu konfirmasi.")
+        approve = bool((body or {}).get("approve", False))
+        storage.set_json_state("pending_gm_order", None)
+        if not approve:
+            storage.save_agent_report(
+                agent_id="master_agent",
+                kind="DECISION",
+                stance="NEUTRAL",
+                headline=f"Order pending dibatalkan user: {pending.get('action')} {pending.get('setup_name')}",
+                meeting_id=str(pending.get("meeting_id") or ""),
+            )
+            return {"ok": True, "executed": False, "cancelled": True}
+
+        rcfg = _runtime_cfg()
+        bridge = mk_bridge(rcfg)
+        try:
+            bridge.connect()
+            res = bridge.send_market_order(
+                action=str(pending["action"]),
+                lot_size=float(pending["lot_size"]),
+                stop_loss=float(pending["stop_loss"]),
+                take_profit=float(pending["take_profit"]),
+                comment=f"AI_{str(pending.get('setup_name') or 'GM')[:20]}",
+            )
+            return {"ok": True, "executed": bool(res.executed), "execution": res.model_dump()}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Eksekusi MT5 gagal: {exc}") from exc
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
 
     @app.post("/api/actions/self-learn", dependencies=[Depends(verify_token)])
     def trigger_self_learning(body: SelfLearnRequest) -> dict[str, object]:

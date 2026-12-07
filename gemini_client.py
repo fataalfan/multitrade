@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import logging
 import re
-from typing import Any, Optional, Type, TypeVar
+from typing import Any, Callable, Iterator, Optional, Type, TypeVar
 
 import requests
 from google import genai
@@ -14,6 +16,55 @@ from pydantic import BaseModel
 logger = logging.getLogger("xauusd_bot.gemini")
 
 T = TypeVar("T", bound=BaseModel)
+
+# ----------------------------------------------------------------------------
+# Token usage accounting hooks (wired by cost_governor.install_usage_sink)
+# ----------------------------------------------------------------------------
+UsageSink = Callable[[dict[str, Any]], None]
+_usage_sink: Optional[UsageSink] = None
+_current_agent: contextvars.ContextVar[tuple[str, str]] = contextvars.ContextVar(
+    "llm_current_agent", default=("unknown", "")
+)
+
+
+def set_usage_sink(sink: Optional[UsageSink]) -> None:
+    """Register a process-wide callback receiving every LLM call's token usage."""
+    global _usage_sink
+    _usage_sink = sink
+
+
+@contextlib.contextmanager
+def llm_agent(agent_id: str, purpose: str = "") -> Iterator[None]:
+    """Tag all LLM calls inside this block with the calling agent for cost attribution."""
+    token = _current_agent.set((agent_id, purpose))
+    try:
+        yield
+    finally:
+        _current_agent.reset(token)
+
+
+def _estimate_tokens(text: str) -> int:
+    return max(1, len(text or "") // 4)
+
+
+def _report_usage(model: str, input_tokens: int, output_tokens: int, estimated: bool) -> None:
+    sink = _usage_sink
+    if sink is None:
+        return
+    agent_id, purpose = _current_agent.get()
+    try:
+        sink(
+            {
+                "agent_id": agent_id,
+                "purpose": purpose,
+                "model": model,
+                "input_tokens": int(input_tokens or 0),
+                "output_tokens": int(output_tokens or 0),
+                "estimated": bool(estimated),
+            }
+        )
+    except Exception as exc:  # accounting must never break trading
+        logger.debug("Usage sink error: %s", exc)
 
 SUMOPOD_BASE_URL = "https://ai.sumopod.com/v1"
 GOOGLE_DEFAULT_MODELS = [
@@ -167,6 +218,31 @@ class GeminiStructuredClient:
                 http_options={"timeout": 25000},
             )
             self._configure_fast_retry()
+
+    def _interactions_create(self, **kwargs: Any) -> Any:
+        """Call the Interactions API and forward token usage to the cost ledger."""
+        interaction = self._client.interactions.create(**kwargs)
+        model = str(kwargs.get("model") or "")
+        usage = getattr(interaction, "usage", None)
+        tin = getattr(usage, "total_input_tokens", None) if usage is not None else None
+        tout = getattr(usage, "total_output_tokens", None) if usage is not None else None
+        tthought = getattr(usage, "total_thought_tokens", None) if usage is not None else None
+        if isinstance(tin, (int, float)) or isinstance(tout, (int, float)):
+            _report_usage(
+                model,
+                int(tin or 0),
+                int(tout or 0) + int(tthought or 0) if isinstance(tthought, (int, float)) else int(tout or 0),
+                estimated=False,
+            )
+        else:
+            raw_in = str(kwargs.get("input") or "") + str(kwargs.get("system_instruction") or "")
+            _report_usage(
+                model,
+                _estimate_tokens(raw_in),
+                _estimate_tokens(str(getattr(interaction, "output_text", "") or "")),
+                estimated=True,
+            )
+        return interaction
 
     def _configure_fast_retry(self) -> None:
         """Keep Interactions SDK backoff short so M1/M5 cycles fail over quickly."""
@@ -323,6 +399,21 @@ class GeminiStructuredClient:
             content = "".join(
                 str(part.get("text") or "") for part in content if isinstance(part, dict)
             )
+        usage = data.get("usage") if isinstance(data, dict) else None
+        if isinstance(usage, dict) and (usage.get("prompt_tokens") or usage.get("completion_tokens")):
+            _report_usage(
+                model,
+                int(usage.get("prompt_tokens") or 0),
+                int(usage.get("completion_tokens") or 0),
+                estimated=False,
+            )
+        else:
+            _report_usage(
+                model,
+                _estimate_tokens(json.dumps(chat_msgs)),
+                _estimate_tokens(str(content or "")),
+                estimated=True,
+            )
         if not content:
             raise RuntimeError(f"Model '{model}' ({self.provider}) mengembalikan content kosong.")
         return str(content).strip()
@@ -381,7 +472,7 @@ class GeminiStructuredClient:
         if tools:
             kwargs["tools"] = tools
 
-        interaction = self._client.interactions.create(**kwargs)
+        interaction = self._interactions_create(**kwargs)
         if not interaction.output_text:
             raise RuntimeError(
                 f"Gemini model '{model}' mengembalikan output_text kosong (status={interaction.status})."
@@ -449,7 +540,7 @@ class GeminiStructuredClient:
                     temperature=temperature,
                     json_mode=False,
                 )
-            interaction = self._client.interactions.create(
+            interaction = self._interactions_create(
                 model=target_model,
                 system_instruction=system_instruction,
                 input=prompt,
@@ -532,7 +623,7 @@ class GeminiStructuredClient:
                     for m in clean_msgs
                 ]
                 try:
-                    interaction = self._client.interactions.create(
+                    interaction = self._interactions_create(
                         model=target_model,
                         system_instruction=system_instruction,
                         input=steps,
@@ -544,7 +635,7 @@ class GeminiStructuredClient:
                 except Exception as step_exc:
                     if self._is_retryable_capacity_or_quota_error(step_exc):
                         raise
-            interaction = self._client.interactions.create(
+            interaction = self._interactions_create(
                 model=target_model,
                 system_instruction=system_instruction,
                 input=_transcript(),

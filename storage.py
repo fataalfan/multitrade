@@ -198,6 +198,34 @@ class BotStorage:
                     created_at_utc TEXT NOT NULL,
                     updated_at_utc TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS llm_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at_utc TEXT NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    purpose TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    cost_usd REAL NOT NULL DEFAULT 0,
+                    estimated INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_llm_usage_time ON llm_usage(created_at_utc);
+
+                CREATE TABLE IF NOT EXISTS agent_reports (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at_utc TEXT NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'REPORT',
+                    stance TEXT NOT NULL DEFAULT 'NEUTRAL',
+                    conviction REAL NOT NULL DEFAULT 0,
+                    veto INTEGER NOT NULL DEFAULT 0,
+                    headline TEXT NOT NULL DEFAULT '',
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    cost_usd REAL NOT NULL DEFAULT 0,
+                    meeting_id TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_reports_agent ON agent_reports(agent_id, created_at_utc);
                 """
             )
             cols = {
@@ -1736,3 +1764,168 @@ class BotStorage:
                 """,
                 (next_epoch,),
             )
+
+
+    # ------------------------------------------------------------------
+    # Generic JSON state helpers
+    # ------------------------------------------------------------------
+    def get_json_state(self, key: str) -> Any:
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM bot_state WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return None
+        try:
+            return json.loads(str(row["value"]))
+        except Exception:
+            return None
+
+    def set_json_state(self, key: str, value: Any) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, json.dumps(value)),
+            )
+
+    # ------------------------------------------------------------------
+    # LLM token usage & cost ledger
+    # ------------------------------------------------------------------
+    def record_llm_usage(
+        self,
+        *,
+        agent_id: str,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        cost_usd: float,
+        purpose: str = "",
+        estimated: bool = False,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO llm_usage (created_at_utc, agent_id, purpose, model, input_tokens,
+                                       output_tokens, cost_usd, estimated)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    datetime.now(timezone.utc).isoformat(),
+                    agent_id or "unknown",
+                    purpose or "",
+                    model or "",
+                    int(max(0, input_tokens)),
+                    int(max(0, output_tokens)),
+                    float(max(0.0, cost_usd)),
+                    1 if estimated else 0,
+                ),
+            )
+
+    def get_llm_usage_summary(self, since_utc_iso: str) -> dict[str, Any]:
+        """Aggregate token usage & cost since a UTC timestamp, total and per agent."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT agent_id, COUNT(*) AS calls, SUM(input_tokens) AS tin,
+                       SUM(output_tokens) AS tout, SUM(cost_usd) AS cost
+                FROM llm_usage WHERE created_at_utc >= ?
+                GROUP BY agent_id
+                """,
+                (since_utc_iso,),
+            ).fetchall()
+        per_agent: dict[str, dict[str, Any]] = {}
+        total = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+        for r in rows:
+            item = {
+                "calls": int(r["calls"] or 0),
+                "input_tokens": int(r["tin"] or 0),
+                "output_tokens": int(r["tout"] or 0),
+                "cost_usd": round(float(r["cost"] or 0.0), 6),
+            }
+            per_agent[str(r["agent_id"])] = item
+            for k in ("calls", "input_tokens", "output_tokens"):
+                total[k] += item[k]
+            total["cost_usd"] += item["cost_usd"]
+        total["cost_usd"] = round(total["cost_usd"], 6)
+        return {"since_utc": since_utc_iso, "total": total, "per_agent": per_agent}
+
+    # ------------------------------------------------------------------
+    # Agent reports (job feed per agent + Master Agent meeting minutes)
+    # ------------------------------------------------------------------
+    def save_agent_report(
+        self,
+        *,
+        agent_id: str,
+        kind: str = "REPORT",
+        stance: str = "NEUTRAL",
+        conviction: float = 0.0,
+        veto: bool = False,
+        headline: str = "",
+        payload: Optional[dict[str, Any]] = None,
+        cost_usd: float = 0.0,
+        meeting_id: str = "",
+        keep_per_agent: int = 400,
+    ) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO agent_reports (created_at_utc, agent_id, kind, stance, conviction, veto,
+                                           headline, payload_json, cost_usd, meeting_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    datetime.now(timezone.utc).isoformat(),
+                    agent_id,
+                    kind,
+                    stance,
+                    float(conviction),
+                    1 if veto else 0,
+                    headline[:500],
+                    json.dumps(payload or {}, default=str),
+                    float(cost_usd),
+                    meeting_id,
+                ),
+            )
+            new_id = int(cur.lastrowid or 0)
+            conn.execute(
+                """
+                DELETE FROM agent_reports WHERE agent_id = ? AND id NOT IN (
+                    SELECT id FROM agent_reports WHERE agent_id = ? ORDER BY id DESC LIMIT ?
+                )
+                """,
+                (agent_id, agent_id, max(20, keep_per_agent)),
+            )
+        return new_id
+
+    def get_agent_reports(
+        self,
+        agent_id: Optional[str] = None,
+        limit: int = 50,
+        meeting_id: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM agent_reports"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if agent_id:
+            clauses.append("agent_id = ?")
+            params.append(agent_id)
+        if meeting_id:
+            clauses.append("meeting_id = ?")
+            params.append(meeting_id)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(max(1, min(500, limit)))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["payload"] = json.loads(d.pop("payload_json") or "{}")
+            except Exception:
+                d["payload"] = {}
+            d["veto"] = bool(d.get("veto"))
+            out.append(d)
+        return out

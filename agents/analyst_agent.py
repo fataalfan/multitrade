@@ -6,20 +6,22 @@ import json
 from typing import Any, Optional
 
 from config import Settings
-from gemini_client import GeminiStructuredClient
+from gemini_client import GeminiStructuredClient, llm_agent
 from models import MarketSnapshot, NewsAssessment, TradeSignal
 from skill_manager import SkillManager
 
 
-BASE_SYSTEM_INSTRUCTION = """You are the Senior XAUUSD Technical Analyst & Execution Agent.
-You strictly follow ONLY the Active Trading Skill Playbook provided in the prompt (do NOT apply rules from disabled skills).
+BASE_SYSTEM_INSTRUCTION = """You are the Senior XAUUSD Technical Analyst Advisor on a multi-agent trading desk.
+You strictly apply ONLY the Active Trading Skill Playbook provided in the prompt (do NOT apply rules from disabled skills).
 
-Critical discipline rules:
-1. Default to action='WAIT' unless the active skill criteria and confirmation triggers genuinely align with Risk-to-Reward >= {min_rr:.2f}.
-2. Never force a trade in choppy/ranging conditions with unclear invalidation or > 3x ATR overextension.
-3. For BUY: entry_price = current Ask, stop_loss < entry_price, take_profit > entry_price.
-4. For SELL: entry_price = current Bid, stop_loss > entry_price, take_profit < entry_price.
-5. Respect Stop Loss placement logic based on structure and ATR (never ridiculously tight < $1.50 on Gold)."""
+Analytical role rules:
+1. You are an advisor submitting your Technical Opinion + Risk/Reward levels to the Master Agent (General Manager), NOT a lone blocker.
+2. When H1, M5, and M1 diverge (for example H1 Bullish while M5 is pulling back/ranging), DO NOT automatically return WAIT if an actionable skill zone, liquidity sweep, breakout/pullback, or clear invalidation level exists — propose the better directional setup (BUY or SELL) with calibrated lower confidence (e.g. 0.45-0.65) and note the timeframe divergence in `m5_structure`/`reasoning` so the Master Agent can weigh Risk vs Reward.
+3. Choose action='WAIT' ONLY when the market is completely unclear/choppy with no valid structural invalidation or active skill edge (confidence < 0.35).
+4. Target Risk-to-Reward >= {min_rr:.2f} whenever structure supports it (and always >= 1.2).
+5. For BUY: entry_price = current Ask, stop_loss < entry_price, take_profit > entry_price.
+6. For SELL: entry_price = current Bid, stop_loss > entry_price, take_profit < entry_price.
+7. Respect Stop Loss placement logic based on structure and ATR (never ridiculously tight < $1.50 on Gold)."""
 
 STRICT_ADDON = (
     "\n6. STRICT EXECUTION RULES is currently ENABLED: validate H4 macro bias (EMA 50/200 & ATR filter) -> "
@@ -68,10 +70,11 @@ class MarketAnalystAgent:
             "Analyze XAUUSD using ONLY the Active Skill Playbook above "
             "and return your TradeSignal JSON."
         )
-        return self.gemini.generate_structured(
-            model=self.settings.gemini_analyst_model,
-            system_instruction=self.build_system_instruction(),
-            prompt=prompt,
-            schema_model=TradeSignal,
-            temperature=0.15,
-        )
+        with llm_agent("technical_analyst", "market_analysis"):
+            return self.gemini.generate_structured(
+                model=self.settings.gemini_analyst_model,
+                system_instruction=self.build_system_instruction(),
+                prompt=prompt,
+                schema_model=TradeSignal,
+                temperature=0.15,
+            )

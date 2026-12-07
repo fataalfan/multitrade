@@ -247,11 +247,32 @@ class SMCScalpingEngine:
             }
         except Exception:
             cat_by_ticket = {}
+        try:
+            sit_profiles = self.storage.get_json_state("scalp_situational_profiles") or {}
+        except Exception:
+            sit_profiles = {}
 
         for pos in open_positions:
             ticket = int(pos["ticket"])
             pos_cat = cat_by_ticket.get(ticket) or None
             exec_prof = self._master.execution_profile(mode, pos_cat)
+            t_sit = sit_profiles.get(str(ticket))
+            if isinstance(t_sit, dict):
+                exec_prof = {
+                    **exec_prof,
+                    **{
+                        k: int(t_sit[k])
+                        for k in (
+                            "be_trigger_points",
+                            "be_lock_points",
+                            "trailing_distance_points",
+                            "trailing_step_points",
+                            "time_stop_no_progress_seconds",
+                            "time_stop_total_seconds",
+                        )
+                        if k in t_sit and isinstance(t_sit[k], (int, float))
+                    },
+                }
             side = str(pos["type"]).upper()
             entry = float(pos["price_open"])
             cur_sl = float(pos["sl"] or 0.0)
