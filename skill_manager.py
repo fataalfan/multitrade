@@ -304,10 +304,87 @@ Validasi sinyal psikologi harga OHLC pada candle **tertutup** (`M5` & `M1`) plus
 - **Penerusan Multi-Candle:** `Rising Three Methods`, `Falling Three Methods`, `Mat Hold`, `Upside / Downside Tasuki Gap`.
 """,
     },
+    {
+        "id": "rbr_dbd",
+        "name": "Rally-Base-Rally / Drop-Base-Drop (Fast Momentum)",
+        "description": "Menangkap pergerakan cepat institusional: Rally-Base-Rally (BUY) & Drop-Base-Drop (SELL). Disesuaikan otomatis untuk ritme Agresif (breakout) & Konservatif (retest + HTF).",
+        "enabled": True,
+        "use_in_aggressive": True,
+        "use_in_conservative": True,
+        "weight": 9,
+        "params": {
+            "scan_m5": True,
+            "scan_m1": True,
+            "lookback_bars": 32,
+            "max_base_bars": 3,
+            "base_max_atr_mult": 0.95,
+            "zone_tolerance_points": 18,
+            "agg_min_impulse_atr_mult": 1.3,
+            "agg_allow_momentum_breakout": True,
+            "agg_require_retest": False,
+            "agg_require_htf_alignment": False,
+            "cons_min_impulse_atr_mult": 1.8,
+            "cons_allow_momentum_breakout": False,
+            "cons_require_retest": True,
+            "cons_require_htf_alignment": True,
+        },
+        "default_markdown": """# Teori Analisa: Rally-Base-Rally (RBR) & Drop-Base-Drop (DBD)
+
+Menangkap fase pergerakan harga cepat berbasis Supply & Demand lanjutan (*Continuation Impulsive Zone*).
+
+## Struktur Pola
+- **Rally-Base-Rally (RBR — BUY):** Dorongan naik cepat (`Leg-In >= min_impulse_atr_mult * ATR`), jeda konsolidasi sempit 1–3 candle (`Base <= base_max_atr_mult * ATR`), lalu ledakan naik menembus puncak Base (`Leg-Out`).
+- **Drop-Base-Drop (DBD — SELL):** Kebalikannya: jatuh tajam -> konsolidasi sempit (`Base`) -> jatuh lanjutan menembus dasar Base.
+
+## Penyesuaian Mode Agresif vs Konservatif
+- **Mode Agresif (`agg_*`):** Mengizinkan entry langsung saat **breakout Leg-Out** terjadi (`agg_allow_momentum_breakout=True`) maupun retest cepat ke zona Base (`min_impulse_atr_mult=1.3`).
+- **Mode Konservatif (`cons_*`):** Wajib dorongan lebih kuat (`1.8x ATR`), searah struktur `H1` (`cons_require_htf_alignment=True`), dan menunggu harga **retest kembali ke Base Demand/Supply** (`cons_require_retest=True`) dengan R:R ketat.
+""",
+    },
+    {
+        "id": "layering",
+        "name": "Smart Layering (Pyramiding Searah)",
+        "description": "Menambah layer posisi searah ketika tren berjalan lancar dan posisi sebelumnya sudah aman (Auto-BE+). Disesuaikan untuk mode Agresif & Konservatif.",
+        "enabled": True,
+        "use_in_aggressive": True,
+        "use_in_conservative": True,
+        "weight": 7,
+        "params": {
+            "agg_max_layers": 3,
+            "agg_step_points": 75,
+            "agg_min_profit_points": 75,
+            "agg_lot_scale": 0.75,
+            "agg_require_be_locked": True,
+            "agg_require_htf_alignment": False,
+            "agg_cooldown_seconds": 15,
+            "cons_max_layers": 2,
+            "cons_step_points": 120,
+            "cons_min_profit_points": 120,
+            "cons_lot_scale": 0.50,
+            "cons_require_be_locked": True,
+            "cons_require_htf_alignment": True,
+            "cons_cooldown_seconds": 25,
+        },
+        "default_markdown": """# Skill Manajemen Posisi: Smart Layering (Pyramiding Aman)
+
+Skill ini **bukan martingale**: layering **DILARANG** menambah posisi saat floating minus atau melawan arah. Layer baru hanya dibuka searah ketika posisi berjalan sudah terbukti profit & aman.
+
+## Syarat Ketat Layering
+1. Seluruh posisi terbuka berada di arah yang sama (`BUY` semua atau `SELL` semua).
+2. Jika `require_be_locked = true`, seluruh posisi sebelumnya **wajib sudah terkunci BE+** sebelum layer tambahan dibuka.
+3. Jarak harga telah melaju minimal `step_points` dan profit minimal `min_profit_points` dari layer terakhir.
+4. Tidak ada blackout berita, spread aman (`<= max_spread_points`), drawdown aman, dan Master Agent (jika aktif) menyetujui.
+5. Ukuran lot layer berikutnya mengecil sesuai `lot_scale` agar rata-rata harga tetap sehat.
+
+## Mode Agresif vs Konservatif
+- **Agresif (`agg_*`):** Maks 3 layer, jarak step 75 pts, lot scale `0.75x`, cooldown 15 detik.
+- **Konservatif (`cons_*`):** Maks 2 layer, jarak step lebar 120 pts, lot scale `0.50x`, wajib selaras trend `H1/M5` (`cons_require_htf_alignment=True`).
+""",
+    },
 ]
 
 # Kategori yang hanya mengelola posisi terbuka (bukan sumber sinyal entry).
-MANAGEMENT_CATEGORY_IDS: frozenset[str] = frozenset({"tp_trailing"})
+MANAGEMENT_CATEGORY_IDS: frozenset[str] = frozenset({"tp_trailing", "layering"})
 
 
 class SkillManager:

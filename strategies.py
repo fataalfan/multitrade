@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from typing import Any, Literal, Optional, Sequence
 
 from indicators import compute_atr, compute_ema, compute_ema_series, compute_rsi
-from pattern_detectors import detect_candlestick_pattern_signal, detect_chart_pattern_signal
+from pattern_detectors import (
+    detect_candlestick_pattern_signal,
+    detect_chart_pattern_signal,
+    detect_rbr_dbd_signal,
+)
 from smc import (
     detect_fvgs,
     detect_order_blocks,
@@ -761,4 +765,64 @@ def evaluate_candlestick_patterns_category(
                 reason=match.reason,
                 weight=int(cat.get("weight", 8)),
             )
+    return None
+
+
+def evaluate_rbr_dbd_category(
+    *,
+    cat: dict[str, Any],
+    h1_rates: Sequence[dict],
+    m5_rates: Sequence[dict],
+    m1_rates: Sequence[dict],
+    trading_mode: str,
+    bid: float,
+    ask: float,
+    prev_bid: Optional[float],
+    prev_ask: Optional[float],
+    point: float,
+    used_zone_ids: set[str],
+) -> Optional[StrategyTrigger]:
+    """Evaluate fast-momentum Rally-Base-Rally / Drop-Base-Drop adjusted to trading mode."""
+    params = cat.get("params") or {}
+    is_agg = str(trading_mode).upper() == "AGGRESSIVE"
+    prefix = "agg_" if is_agg else "cons_"
+    req_htf = bool(params.get(f"{prefix}require_htf_alignment", not is_agg))
+    h1_bias = detect_structure_bias(h1_rates, left=2, right=2).bias if h1_rates else "NEUTRAL"
+
+    scan_targets: list[tuple[str, Sequence[dict]]] = []
+    if bool(params.get("scan_m5", True)):
+        scan_targets.append(("M5", m5_rates))
+    if bool(params.get("scan_m1", True)):
+        scan_targets.append(("M1", m1_rates))
+
+    for tf_label, rates in scan_targets:
+        match = detect_rbr_dbd_signal(
+            rates=rates,
+            tf_label=tf_label,
+            trading_mode=trading_mode,
+            bid=bid,
+            ask=ask,
+            prev_bid=prev_bid,
+            prev_ask=prev_ask,
+            point=point,
+            used_zone_ids=used_zone_ids,
+            params=params,
+        )
+        if match is None:
+            continue
+        if req_htf and (
+            (match.side == "BUY" and h1_bias != "BULLISH")
+            or (match.side == "SELL" and h1_bias != "BEARISH")
+        ):
+            continue
+        return StrategyTrigger(
+            category_id=cat["id"],
+            category_name=cat["name"],
+            side=match.side,
+            zone_id=match.zone_id,
+            sl_anchor_low=match.sl_anchor_low,
+            sl_anchor_high=match.sl_anchor_high,
+            reason=f"{match.reason} ({'Agresif' if is_agg else 'Konservatif'} | H1={h1_bias})",
+            weight=int(cat.get("weight", 9)),
+        )
     return None

@@ -21,11 +21,19 @@ from strategies import (
     evaluate_chart_patterns_category,
     evaluate_momentum_ema_category,
     evaluate_price_action_category,
+    evaluate_rbr_dbd_category,
     evaluate_smc_category,
     evaluate_snr_category,
     evaluate_strict_execution_rules,
 )
-from trade_management import TP_TRAILING_ID, compute_tp_trail, resolve_tp_trailing_params
+from trade_management import (
+    LAYERING_ID,
+    TP_TRAILING_ID,
+    compute_tp_trail,
+    evaluate_layering_opportunity,
+    resolve_layering_params,
+    resolve_tp_trailing_params,
+)
 
 logger = logging.getLogger("xauusd_bot.scalper")
 
@@ -68,6 +76,7 @@ class SMCScalpingEngine:
         self._prev_ask: Optional[float] = None
         self._master = MasterAgent(settings, storage, gemini=None)
         self._master_veto_until: dict[str, datetime] = {}
+        self._last_layer_time: Optional[datetime] = None
     def refresh_smc_context(self, now_utc: datetime, force: bool = False) -> None:
         """Refresh H1/M5/M1 bars, SMC structure, and category readiness safely."""
         if (
@@ -539,6 +548,21 @@ class SMCScalpingEngine:
                 point=point,
                 used_zone_ids=used_ids,
             )
+        if cid == "rbr_dbd":
+            mode = self.storage.get_trading_mode(self.settings.default_trading_mode)
+            return evaluate_rbr_dbd_category(
+                cat=cat,
+                h1_rates=self._h1_rates,
+                m5_rates=self._m5_rates,
+                m1_rates=self._m1_rates,
+                trading_mode=mode,
+                bid=bid,
+                ask=ask,
+                prev_bid=self._prev_bid,
+                prev_ask=self._prev_ask,
+                point=point,
+                used_zone_ids=used_ids,
+            )
         return None
 
     def _evaluate_categories(
@@ -627,6 +651,19 @@ class SMCScalpingEngine:
 
         try:
             mode = self.storage.get_trading_mode(self.settings.default_trading_mode)
+            if open_positions:
+                layer_res = self._try_layer_position(
+                    mode=mode,
+                    now=now,
+                    bid=bid,
+                    ask=ask,
+                    spread_pts=spread_pts,
+                    spec=spec,
+                    open_positions=open_positions,
+                    account_equity=float(acc["equity"]),
+                )
+                if layer_res is not None:
+                    return layer_res
             if mode != "AGGRESSIVE":
                 return None
             return self._try_entry(
@@ -641,6 +678,168 @@ class SMCScalpingEngine:
         finally:
             self._prev_bid = bid
             self._prev_ask = ask
+
+    def _try_layer_position(
+        self,
+        *,
+        mode: str,
+        now: datetime,
+        bid: float,
+        ask: float,
+        spread_pts: int,
+        spec: SymbolSpec,
+        open_positions: list[dict[str, Any]],
+        account_equity: float,
+    ) -> Optional[dict[str, Any]]:
+        layer_params = resolve_layering_params(
+            self.skill_manager.get_registry_entry(LAYERING_ID), mode
+        )
+        if layer_params is None:
+            return None
+        if self.storage.is_bot_paused():
+            return None
+        latest_pnl = self.storage.get_latest_pnl()
+        if latest_pnl and latest_pnl.daily_drawdown_pct >= self.settings.max_daily_loss_pct:
+            return None
+        latest_news = self.storage.get_latest_news()
+        if latest_news and latest_news.block_new_trades:
+            return None
+        if not self.risk_agent.is_within_session(
+            now, self.settings.session_start_utc, self.settings.session_end_utc
+        ):
+            return None
+        if spread_pts > self.settings.max_spread_points:
+            return None
+        cooldown = float(layer_params["cooldown_seconds"])
+        if self._last_layer_time is not None and (now - self._last_layer_time).total_seconds() < cooldown:
+            return None
+        try:
+            newest_open = max(
+                datetime.fromisoformat(str(p["time_utc"]).replace("Z", "+00:00"))
+                for p in open_positions
+                if p.get("time_utc")
+            )
+            if (now - newest_open).total_seconds() < cooldown:
+                return None
+        except Exception:
+            pass
+
+        plan = evaluate_layering_opportunity(
+            open_positions=open_positions,
+            bid=bid,
+            ask=ask,
+            prev_bid=self._prev_bid,
+            prev_ask=self._prev_ask,
+            point=spec.point,
+            digits=spec.digits,
+            volume_min=max(spec.volume_min, self.settings.min_lot),
+            volume_max=min(spec.volume_max, self.settings.max_lot),
+            volume_step=spec.volume_step,
+            be_checker=self.risk_agent.is_position_at_breakeven,
+            params=layer_params,
+        )
+        if plan is None:
+            return None
+
+        side = str(plan["side"])
+        if bool(layer_params["require_htf_alignment"]):
+            needed_bias = "BULLISH" if side == "BUY" else "BEARISH"
+            if self._h1_struct.bias != needed_bias or self._m5_struct.bias != needed_bias:
+                return None
+
+        lot_size = float(plan["lot_size"])
+        if self._master.is_active(mode):
+            verdict = self._master.review_entry(
+                mode=mode,
+                side=side,
+                confidence=0.80,
+                h1_bias=self._h1_struct.bias,
+                m5_bias=self._m5_struct.bias,
+                spread_points=spread_pts,
+                max_spread_points=self.settings.max_spread_points,
+                news=latest_news,
+                setup=f"LAYERING_{mode}",
+                allow_llm=False,
+            )
+            if verdict is not None:
+                if verdict.action == "VETO":
+                    self._last_layer_time = now
+                    logger.info("[Master] VETO Layering %s | %s", side, verdict.summary)
+                    return None
+                if verdict.action == "REDUCE":
+                    lot_size = apply_lot_multiplier(
+                        lot_size, verdict.lot_multiplier, spec.volume_min, spec.volume_step
+                    )
+
+        point = spec.point
+        min_sl_px = self.settings.min_sl_points * point
+        ref_price = ask if side == "BUY" else bid
+        step_px = float(layer_params["step_points"]) * point
+        sl_dist = max(min_sl_px, step_px * 0.75)
+        tp_dist = max(self.settings.hard_tp_points * point, sl_dist * self.settings.min_rr_ratio)
+        if side == "BUY":
+            sl_price = round(ref_price - sl_dist, spec.digits)
+            tp_price = round(ref_price + tp_dist, spec.digits)
+        else:
+            sl_price = round(ref_price + sl_dist, spec.digits)
+            tp_price = round(ref_price - tp_dist, spec.digits)
+
+        with self.lock:
+            execution: ExecutionResult = self.mt5.send_market_order(
+                action=side,
+                lot_size=lot_size,
+                stop_loss=sl_price,
+                take_profit=tp_price,
+                comment=f"LAYER{plan['layer_num']}_{mode[:4]}",
+            )
+
+        self._last_layer_time = now
+        zone_id = f"LAYER_{plan['layer_num']}_{int(now.timestamp())}"
+        if execution.executed and execution.ticket:
+            self.storage.record_scalp_open(
+                ticket=execution.ticket,
+                zone_id=zone_id,
+                strategy_category=LAYERING_ID,
+                side=side,
+                volume=lot_size,
+                entry_price=float(execution.price or ref_price),
+                initial_sl=sl_price,
+                tp=tp_price,
+                opened_at_utc=now.isoformat(),
+            )
+
+        tick_sz = spec.trade_tick_size if spec.trade_tick_size > 0 else spec.point
+        est_risk = round((sl_dist / tick_sz) * spec.trade_tick_value * lot_size, 2)
+        risk_pct = round((est_risk / account_equity) * 100.0, 2) if account_equity > 0 else 0.0
+        signal = TradeSignal(
+            action=side,
+            confidence=0.82,
+            setup_name=f"SmartLayering_{mode}",
+            entry_price=ref_price,
+            stop_loss=sl_price,
+            take_profit=tp_price,
+            h1_bias=self._h1_struct.bias,
+            m5_structure=f"M5={self._m5_struct.bias}",
+            m1_trigger=plan["reason"],
+            reasoning=f"[Smart Layering - {mode}] {plan['reason']}",
+        )
+        risk_dec = RiskDecision(
+            approved=True,
+            reason=f"Layering Approved ({mode}): lot={lot_size}, risk=${est_risk:.2f}",
+            lot_size=lot_size,
+            risk_amount_usd=est_risk,
+            risk_percent=risk_pct,
+            sl_distance_price=round(sl_dist, spec.digits),
+            rr_ratio=round(tp_dist / sl_dist, 2),
+        )
+        self.storage.log_cycle(spec.name, signal, risk_dec, execution)
+        logger.info("[Layering:%s] %s | executed=%s dry=%s", mode, plan["reason"], execution.executed, execution.dry_run)
+        return {
+            "category": LAYERING_ID,
+            "signal": signal.model_dump(),
+            "risk": risk_dec.model_dump(),
+            "execution": execution.model_dump(),
+        }
 
     def _try_entry(
         self,

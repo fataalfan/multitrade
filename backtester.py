@@ -29,6 +29,7 @@ from strategies import (
     evaluate_chart_patterns_category,
     evaluate_momentum_ema_category,
     evaluate_price_action_category,
+    evaluate_rbr_dbd_category,
     evaluate_smc_category,
     evaluate_snr_category,
     evaluate_strict_execution_rules,
@@ -61,6 +62,7 @@ class HistoricalBacktester:
             "strict_execution_rules",
             "chart_patterns",
             "candlestick_patterns",
+            "rbr_dbd",
         }
     )
     FSM_CATEGORY_ID = "aggressive_velocity_fsm"
@@ -192,6 +194,20 @@ class HistoricalBacktester:
                     cat=cat,
                     m5_rates=m5_rates,
                     m1_rates=m1_rates,
+                    bid=bid,
+                    ask=ask,
+                    prev_bid=prev_bid,
+                    prev_ask=prev_ask,
+                    point=point,
+                    used_zone_ids=used_ids,
+                )
+            elif cid == "rbr_dbd":
+                trig = evaluate_rbr_dbd_category(
+                    cat=cat,
+                    h1_rates=h1_rates,
+                    m5_rates=m5_rates,
+                    m1_rates=m1_rates,
+                    trading_mode=self.storage.get_trading_mode(self.settings.default_trading_mode),
                     bid=bid,
                     ask=ask,
                     prev_bid=prev_bid,

@@ -100,3 +100,140 @@ def compute_tp_trail(
     if abs(new_tp - ref) < min_stop_dist:
         return None
     return new_tp
+
+
+LAYERING_ID = "layering"
+
+
+def resolve_layering_params(
+    entry: Optional[dict[str, Any]], mode: str
+) -> Optional[dict[str, float | bool]]:
+    """Return Smart Layering (pyramiding) parameters for the active mode, or None when OFF."""
+    if not entry or not entry.get("enabled"):
+        return None
+    is_agg = str(mode).upper() == "AGGRESSIVE"
+    if not entry.get("use_in_aggressive" if is_agg else "use_in_conservative"):
+        return None
+
+    params = entry.get("params") or {}
+    prefix = "agg_" if is_agg else "cons_"
+    defaults: dict[str, Any] = (
+        {
+            "max_layers": 3,
+            "step_points": 75.0,
+            "min_profit_points": 75.0,
+            "lot_scale": 0.75,
+            "require_be_locked": True,
+            "require_htf_alignment": False,
+            "cooldown_seconds": 15.0,
+        }
+        if is_agg
+        else {
+            "max_layers": 2,
+            "step_points": 120.0,
+            "min_profit_points": 120.0,
+            "lot_scale": 0.50,
+            "require_be_locked": True,
+            "require_htf_alignment": True,
+            "cooldown_seconds": 25.0,
+        }
+    )
+
+    def _num(name: str, lo: float, hi: float) -> float:
+        try:
+            v = float(params.get(f"{prefix}{name}", defaults[name]))
+        except (TypeError, ValueError):
+            v = float(defaults[name])
+        return max(lo, min(hi, v))
+
+    def _flag(name: str) -> bool:
+        val = params.get(f"{prefix}{name}", defaults[name])
+        if isinstance(val, str):
+            return val.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(val)
+
+    return {
+        "max_layers": float(int(_num("max_layers", 1, 5))),
+        "step_points": _num("step_points", 20.0, 2000.0),
+        "min_profit_points": _num("min_profit_points", 10.0, 2000.0),
+        "lot_scale": _num("lot_scale", 0.20, 1.0),
+        "require_be_locked": _flag("require_be_locked"),
+        "require_htf_alignment": _flag("require_htf_alignment"),
+        "cooldown_seconds": _num("cooldown_seconds", 3.0, 300.0),
+    }
+
+
+def evaluate_layering_opportunity(
+    *,
+    open_positions: list[dict[str, Any]],
+    bid: float,
+    ask: float,
+    prev_bid: Optional[float],
+    prev_ask: Optional[float],
+    point: float,
+    digits: int,
+    volume_min: float,
+    volume_max: float,
+    volume_step: float,
+    be_checker: Any,
+    params: dict[str, float | bool],
+) -> Optional[dict[str, Any]]:
+    """Check whether adding a same-direction pyramid layer is safe and warranted.
+
+    Returns dict(side, lot_size, anchor_low, anchor_high, reason, layer_num) or None.
+    """
+    if not open_positions or point <= 0.0:
+        return None
+
+    sides = {str(p.get("type", "")).upper() for p in open_positions}
+    if len(sides) != 1:
+        return None
+    side = next(iter(sides))
+    if side not in {"BUY", "SELL"}:
+        return None
+
+    max_layers = int(params["max_layers"])
+    if len(open_positions) >= max_layers:
+        return None
+
+    if bool(params["require_be_locked"]) and not all(be_checker(p) for p in open_positions):
+        return None
+
+    step_px = float(params["step_points"]) * point
+    min_prof_pts = float(params["min_profit_points"])
+    ref = ask if side == "BUY" else bid
+
+    if side == "BUY":
+        if prev_ask is not None and ask < prev_ask:
+            return None
+        anchor_entry = max(float(p["price_open"]) for p in open_positions)
+        moved_px = bid - anchor_entry
+    else:
+        if prev_bid is not None and bid > prev_bid:
+            return None
+        anchor_entry = min(float(p["price_open"]) for p in open_positions)
+        moved_px = anchor_entry - ask
+
+    if moved_px < step_px or (moved_px / point) < min_prof_pts:
+        return None
+
+    # Scale lot relative to the most recent / initial base volume (pyramiding smaller -> safer average)
+    base_vol = min(float(p["volume"]) for p in open_positions)
+    raw_lot = base_vol * float(params["lot_scale"])
+    step = volume_step if volume_step > 0 else 0.01
+    scaled = int((raw_lot / step) + 1e-9) * step
+    lot_size = round(max(volume_min, min(volume_max, scaled)), 4)
+
+    # SL sits strictly behind running price at half step (never widens total net risk)
+    sl_anchor_dist = max(step_px * 0.75, 40.0 * point)
+    return {
+        "side": side,
+        "lot_size": lot_size,
+        "layer_num": len(open_positions) + 1,
+        "anchor_low": round(ref - sl_anchor_dist, digits),
+        "anchor_high": round(ref + sl_anchor_dist, digits),
+        "reason": (
+            f"Layer #{len(open_positions) + 1}/{max_layers} {side} @ {ref:.2f} "
+            f"(+{moved_px / point:.0f} pts dari layer terakhir, lot={lot_size})"
+        ),
+    }

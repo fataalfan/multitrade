@@ -893,3 +893,157 @@ def detect_chart_pattern_signal(
                         return m
 
     return None
+
+
+def detect_rbr_dbd_signal(
+    *,
+    rates: Sequence[dict[str, Any]],
+    tf_label: str,
+    trading_mode: str,
+    bid: float,
+    ask: float,
+    prev_bid: Optional[float],
+    prev_ask: Optional[float],
+    point: float,
+    used_zone_ids: set[str],
+    params: dict[str, Any],
+) -> Optional[PatternMatch]:
+    """Detect fast Rally-Base-Rally (RBR -> BUY) and Drop-Base-Drop (DBD -> SELL) structures.
+
+    Tuned per trading mode:
+    - AGGRESSIVE: enters on immediate leg-out breakout OR quick shallow retest of the Base zone.
+    - CONSERVATIVE: requires higher impulse ratio and a clean pullback retest into the Base zone.
+    """
+    if len(rates) < 18 or point <= 0.0:
+        return None
+
+    is_agg = str(trading_mode).upper() == "AGGRESSIVE"
+    prefix = "agg_" if is_agg else "cons_"
+
+    impulse_mult = float(params.get(f"{prefix}min_impulse_atr_mult", 1.3 if is_agg else 1.8))
+    base_max_atr = float(params.get("base_max_atr_mult", 0.95))
+    max_base_bars = max(1, min(5, int(params.get("max_base_bars", 3))))
+    allow_breakout = bool(params.get(f"{prefix}allow_momentum_breakout", is_agg))
+    require_retest = bool(params.get(f"{prefix}require_retest", not is_agg))
+    zone_tol = float(params.get("zone_tolerance_points", 18)) * point
+    lookback = max(16, min(60, int(params.get("lookback_bars", 32))))
+
+    closed = list(rates[-lookback:-1])
+    if len(closed) < 12:
+        return None
+
+    atr = compute_atr(
+        [float(b["high"]) for b in closed],
+        [float(b["low"]) for b in closed],
+        [float(b["close"]) for b in closed],
+        min(10, len(closed) - 1),
+    )
+    if atr <= 0.0:
+        return None
+
+    min_impulse_px = atr * impulse_mult
+    max_base_rng = atr * base_max_atr
+
+    # Scan newest completed RBR / DBD structures first
+    for leg_out_idx in range(len(closed) - 1, max_base_bars + 2, -1):
+        out_s = _stats(closed[leg_out_idx])
+        out_move = out_s["close"] - out_s["open"]
+        if abs(out_move) < min_impulse_px or out_s["body"] < out_s["range"] * 0.50:
+            continue
+
+        side: Literal["BUY", "SELL"] = "BUY" if out_move > 0 else "SELL"
+
+        for base_len in range(1, max_base_bars + 1):
+            base_start = leg_out_idx - base_len
+            leg_in_idx = base_start - 1
+            if leg_in_idx < 0:
+                continue
+
+            in_s = _stats(closed[leg_in_idx])
+            in_move = in_s["close"] - in_s["open"]
+            # Leg-In must share the same fast impulse direction
+            if side == "BUY" and in_move < min_impulse_px * 0.85:
+                continue
+            if side == "SELL" and -in_move < min_impulse_px * 0.85:
+                continue
+
+            base_bars = [_stats(closed[k]) for k in range(base_start, leg_out_idx)]
+            base_low = min(b["low"] for b in base_bars)
+            base_high = max(b["high"] for b in base_bars)
+            if (base_high - base_low) > max_base_rng:
+                continue
+            # Ensure base bodies stayed relatively compact compared to leg-out
+            if max(b["body"] for b in base_bars) > out_s["body"] * 0.70:
+                continue
+
+            # Leg-Out must decisively clear the Base boundary
+            if side == "BUY" and out_s["close"] <= base_high:
+                continue
+            if side == "SELL" and out_s["close"] >= base_low:
+                continue
+
+            base_t = int(base_bars[0]["time"])
+            zid = f"{'RBR' if side == 'BUY' else 'DBD'}_{tf_label}_{base_t}"
+            if zid in used_zone_ids:
+                continue
+
+            # 1. Immediate momentum breakout right after Leg-Out closes
+            is_fresh_breakout = leg_out_idx >= len(closed) - 2
+            if allow_breakout and not require_retest and is_fresh_breakout:
+                if side == "BUY" and ask >= base_high and (prev_ask is None or ask >= prev_ask):
+                    return PatternMatch(
+                        side="BUY",
+                        pattern_name="Rally-Base-Rally (Breakout)",
+                        family="Fast Momentum",
+                        zone_id=zid,
+                        sl_anchor_low=base_low,
+                        sl_anchor_high=base_high,
+                        reason=f"{tf_label} RBR Breakout (base {base_low:.2f}-{base_high:.2f}, legOut +{out_move:.2f})",
+                    )
+                if side == "SELL" and bid <= base_low and (prev_bid is None or bid <= prev_bid):
+                    return PatternMatch(
+                        side="SELL",
+                        pattern_name="Drop-Base-Drop (Breakout)",
+                        family="Fast Momentum",
+                        zone_id=zid,
+                        sl_anchor_low=base_low,
+                        sl_anchor_high=base_high,
+                        reason=f"{tf_label} DBD Breakout (base {base_low:.2f}-{base_high:.2f}, legOut {out_move:.2f})",
+                    )
+
+            # 2. Fresh Base Zone Retest (worked for both Agg fallback & strict Conservative)
+            # Check zone has not already been deeply invalidated after leg-out
+            subsequent = closed[leg_out_idx + 1 :]
+            invalidated = any(
+                (float(b["close"]) < base_low - zone_tol)
+                if side == "BUY"
+                else (float(b["close"]) > base_high + zone_tol)
+                for b in subsequent
+            )
+            if invalidated:
+                continue
+
+            ref = ask if side == "BUY" else bid
+            if (base_low - zone_tol) <= ref <= (base_high + zone_tol):
+                if side == "BUY" and (prev_ask is None or ask >= prev_ask):
+                    return PatternMatch(
+                        side="BUY",
+                        pattern_name="Rally-Base-Rally (Retest)",
+                        family="Fast Momentum",
+                        zone_id=zid,
+                        sl_anchor_low=base_low,
+                        sl_anchor_high=base_high,
+                        reason=f"{tf_label} RBR Base Retest [{base_low:.2f}-{base_high:.2f}]",
+                    )
+                if side == "SELL" and (prev_bid is None or bid <= prev_bid):
+                    return PatternMatch(
+                        side="SELL",
+                        pattern_name="Drop-Base-Drop (Retest)",
+                        family="Fast Momentum",
+                        zone_id=zid,
+                        sl_anchor_low=base_low,
+                        sl_anchor_high=base_high,
+                        reason=f"{tf_label} DBD Base Retest [{base_low:.2f}-{base_high:.2f}]",
+                    )
+
+    return None
