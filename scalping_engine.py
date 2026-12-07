@@ -220,6 +220,79 @@ class SMCScalpingEngine:
                 except Exception:
                     pass
 
+    def _save_ticket_profile(self, ticket: int, profile: dict[str, Any]) -> None:
+        try:
+            profiles = self.storage.get_json_state("scalp_situational_profiles") or {}
+            profiles[str(ticket)] = profile
+            if len(profiles) > 100:
+                for old_k in list(profiles.keys())[:-100]:
+                    profiles.pop(old_k, None)
+            self.storage.set_json_state("scalp_situational_profiles", profiles)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _build_runner_ticket_profile(r_prof: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "horizon": "RUNNER",
+            "be_trigger_points": int(r_prof["be_trigger_points"]),
+            "be_lock_points": int(r_prof["be_lock_points"]),
+            "trailing_distance_points": int(r_prof["trailing_distance_points"]),
+            "trailing_step_points": int(r_prof["trailing_step_points"]),
+            "time_stop_no_progress_seconds": int(r_prof["time_stop_no_progress_seconds"]),
+            "time_stop_total_seconds": int(r_prof["time_stop_total_seconds"]),
+            "tp_follow_ratio": float(r_prof["tp_follow_ratio"]),
+            "tp_lead_points": float(r_prof["tp_lead_points"]),
+            "tp_extend_step_points": float(r_prof["tp_extend_step_points"]),
+            "tp_max_distance_points": float(r_prof["tp_max_distance_points"]),
+        }
+
+    def _has_open_runner(self, open_positions: list[dict[str, Any]]) -> bool:
+        if not open_positions:
+            return False
+        profiles = self.storage.get_json_state("scalp_situational_profiles") or {}
+        for p in open_positions:
+            tp = profiles.get(str(p.get("ticket")))
+            if isinstance(tp, dict) and tp.get("horizon") == "RUNNER":
+                return True
+            if str(p.get("comment") or "").upper().startswith("RUNNER_"):
+                return True
+        return False
+
+    def _htf_allows_runner(self, side: str, require_htf: bool) -> bool:
+        if not require_htf:
+            return True
+        needed = "BULLISH" if side == "BUY" else "BEARISH"
+        opposing = "BEARISH" if side == "BUY" else "BULLISH"
+        h1 = self._h1_struct.bias
+        m5 = self._m5_struct.bias
+        if h1 == needed:
+            return m5 != opposing
+        return m5 == needed and h1 != opposing
+
+    def _runner_sl_tp(
+        self,
+        *,
+        side: str,
+        ref_price: float,
+        base_sl_dist: float,
+        base_tp_dist: float,
+        point: float,
+        digits: int,
+        r_prof: dict[str, Any],
+    ) -> tuple[float, float, float, float]:
+        min_sl_px = self.settings.min_sl_points * point
+        max_sl_px = float(self.settings.max_sl_price_distance)
+        sl_dist = min(max_sl_px, max(base_sl_dist * float(r_prof["sl_multiplier"]), min_sl_px))
+        tp_dist = max(
+            base_tp_dist,
+            sl_dist * float(r_prof["min_rr"]),
+            int(r_prof["min_tp_points"]) * point,
+        )
+        if side == "BUY":
+            return sl_dist, tp_dist, round(ref_price - sl_dist, digits), round(ref_price + tp_dist, digits)
+        return sl_dist, tp_dist, round(ref_price + sl_dist, digits), round(ref_price - tp_dist, digits)
+
     def _manage_open_positions(
         self,
         *,
@@ -257,6 +330,7 @@ class SMCScalpingEngine:
             pos_cat = cat_by_ticket.get(ticket) or None
             exec_prof = self._master.execution_profile(mode, pos_cat)
             t_sit = sit_profiles.get(str(ticket))
+            ticket_tp_params = tp_params
             if isinstance(t_sit, dict):
                 exec_prof = {
                     **exec_prof,
@@ -273,6 +347,16 @@ class SMCScalpingEngine:
                         if k in t_sit and isinstance(t_sit[k], (int, float))
                     },
                 }
+                if tp_params is not None and any(
+                    k in t_sit for k in ("tp_follow_ratio", "tp_lead_points", "tp_max_distance_points")
+                ):
+                    ticket_tp_params = {
+                        **tp_params,
+                        "follow_ratio": float(t_sit.get("tp_follow_ratio", tp_params["follow_ratio"])),
+                        "lead_points": float(t_sit.get("tp_lead_points", tp_params["lead_points"])),
+                        "extend_step_points": float(t_sit.get("tp_extend_step_points", tp_params["extend_step_points"])),
+                        "max_distance_points": float(t_sit.get("tp_max_distance_points", tp_params["max_distance_points"])),
+                    }
             side = str(pos["type"]).upper()
             entry = float(pos["price_open"])
             cur_sl = float(pos["sl"] or 0.0)
@@ -394,7 +478,7 @@ class SMCScalpingEngine:
                     sl_gain = (candidate_sl - cur_sl) if side == "BUY" else (cur_sl - candidate_sl)
 
                 new_tp: Optional[float] = None
-                if tp_params is not None:
+                if ticket_tp_params is not None:
                     new_tp = compute_tp_trail(
                         side=side,
                         bid=bid,
@@ -404,7 +488,7 @@ class SMCScalpingEngine:
                         point=point,
                         digits=spec.digits,
                         min_stop_dist=min_stop_dist,
-                        params=tp_params,
+                        params=ticket_tp_params,
                     )
 
                 if sl_move or new_tp is not None:
@@ -821,7 +905,26 @@ class SMCScalpingEngine:
         step_px = float(layer_params["step_points"]) * point
         sl_dist = max(min_sl_px, step_px * 0.75)
         tp_dist = max(self.settings.hard_tp_points * point, sl_dist * self.settings.min_rr_ratio)
-        if side == "BUY":
+        is_runner_layer = False
+        r_prof = self._master.runner_profile(LAYERING_ID)
+        if (
+            str(mode).upper() == "AGGRESSIVE"
+            and r_prof["enabled"]
+            and r_prof["promote_layer"]
+            and not self._has_open_runner(open_positions)
+            and self._htf_allows_runner(side, r_prof["require_htf_alignment"])
+        ):
+            is_runner_layer = True
+            sl_dist, tp_dist, sl_price, tp_price = self._runner_sl_tp(
+                side=side,
+                ref_price=ref_price,
+                base_sl_dist=sl_dist,
+                base_tp_dist=tp_dist,
+                point=point,
+                digits=spec.digits,
+                r_prof=r_prof,
+            )
+        elif side == "BUY":
             sl_price = round(ref_price - sl_dist, spec.digits)
             tp_price = round(ref_price + tp_dist, spec.digits)
         else:
@@ -834,7 +937,7 @@ class SMCScalpingEngine:
                 lot_size=lot_size,
                 stop_loss=sl_price,
                 take_profit=tp_price,
-                comment=f"LAYER{plan['layer_num']}_{mode[:4]}",
+                comment=(f"RUNNER_L{plan['layer_num']}_{mode[:4]}" if is_runner_layer else f"LAYER{plan['layer_num']}_{mode[:4]}"),
             )
 
         self._last_layer_time = now
@@ -851,6 +954,8 @@ class SMCScalpingEngine:
                 tp=tp_price,
                 opened_at_utc=now.isoformat(),
             )
+            if is_runner_layer:
+                self._save_ticket_profile(execution.ticket, self._build_runner_ticket_profile(r_prof))
 
         tick_sz = spec.trade_tick_size if spec.trade_tick_size > 0 else spec.point
         est_risk = round((sl_dist / tick_sz) * spec.trade_tick_value * lot_size, 2)
@@ -1172,6 +1277,20 @@ class SMCScalpingEngine:
 
         point = spec.point
         exec_prof = self._master.execution_profile("AGGRESSIVE", trig.category_id)
+        r_prof = self._master.runner_profile(trig.category_id)
+        horizon = self._master.resolve_skill_horizon("AGGRESSIVE", trig.category_id)
+        if (
+            horizon == "FAST"
+            and len(open_positions) > 0
+            and r_prof["enabled"]
+            and r_prof["promote_layer"]
+            and not self._has_open_runner(open_positions)
+            and self._htf_allows_runner(trig.side, r_prof["require_htf_alignment"])
+        ):
+            horizon = "RUNNER"
+        elif horizon == "RUNNER" and not self._htf_allows_runner(trig.side, r_prof["require_htf_alignment"]):
+            horizon = "FAST"
+
         min_tp_floor_px = int(exec_prof["min_tp_points"]) * point
         buffer_px = (spread_pts + self.settings.sl_buffer_points) * point
         min_sl_px = self.settings.min_sl_points * point
@@ -1199,6 +1318,18 @@ class SMCScalpingEngine:
             sl_price = round(ref_price + sl_dist, spec.digits)
             tp_dist = max(self.settings.hard_tp_points * point, sl_dist * self.settings.min_rr_ratio, min_tp_floor_px)
             tp_price = round(ref_price - tp_dist, spec.digits)
+
+        base_sl_dist, base_tp_dist = sl_dist, tp_dist
+        if horizon == "RUNNER":
+            sl_dist, tp_dist, sl_price, tp_price = self._runner_sl_tp(
+                side=trig.side,
+                ref_price=ref_price,
+                base_sl_dist=base_sl_dist,
+                base_tp_dist=base_tp_dist,
+                point=point,
+                digits=spec.digits,
+                r_prof=r_prof,
+            )
 
         lot_size, risk_usd, risk_pct, lot_err = self.risk_agent.calculate_dynamic_lot(
             account_equity=account_equity,
@@ -1265,13 +1396,29 @@ class SMCScalpingEngine:
                     master_note = f" | Master REDUCE {old_lot:.2f}->{lot_size:.2f}"
                     logger.info("[Master] REDUCE lot %.2f -> %.2f | %s", old_lot, lot_size, verdict.summary)
 
+        can_dual_runner = (
+            horizon == "FAST"
+            and r_prof["enabled"]
+            and r_prof["dual_entry"]
+            and (len(open_positions) + 2) <= self.settings.max_open_positions
+            and not self._has_open_runner(open_positions)
+            and self._htf_allows_runner(trig.side, r_prof["require_htf_alignment"])
+        )
+        primary_lot = lot_size
+        if can_dual_runner:
+            step = spec.volume_step if spec.volume_step > 0 else 0.01
+            min_v = max(spec.volume_min, self.settings.min_lot)
+            half = int((lot_size * 0.5) / step + 1e-9) * step
+            primary_lot = round(max(min_v, half), 4)
+
+        order_prefix = "RUNNER_" if horizon == "RUNNER" else f"{trig.category_id.upper()}_"
         with self.lock:
             execution: ExecutionResult = self.mt5.send_market_order(
                 action=trig.side,
-                lot_size=lot_size,
+                lot_size=primary_lot,
                 stop_loss=sl_price,
                 take_profit=tp_price,
-                comment=f"{trig.category_id.upper()}_{trig.zone_id[-14:]}",
+                comment=f"{order_prefix}{trig.zone_id[-14:]}",
             )
 
         if execution.executed or execution.dry_run:
@@ -1284,12 +1431,56 @@ class SMCScalpingEngine:
                 zone_id=trig.zone_id,
                 strategy_category=trig.category_id,
                 side=trig.side,
-                volume=lot_size,
+                volume=primary_lot,
                 entry_price=float(execution.price or ref_price),
                 initial_sl=sl_price,
                 tp=tp_price,
                 opened_at_utc=now.isoformat(),
             )
+            if horizon == "RUNNER":
+                self._save_ticket_profile(execution.ticket, self._build_runner_ticket_profile(r_prof))
+
+        if can_dual_runner and (execution.executed or execution.dry_run):
+            r_sl_dist, _, r_sl_px, r_tp_px = self._runner_sl_tp(
+                side=trig.side,
+                ref_price=ref_price,
+                base_sl_dist=base_sl_dist,
+                base_tp_dist=base_tp_dist,
+                point=point,
+                digits=spec.digits,
+                r_prof=r_prof,
+            )
+            r_lot, _, _, r_lot_err = self.risk_agent.calculate_dynamic_lot(
+                account_equity=account_equity,
+                sl_distance_price=r_sl_dist,
+                spec=spec,
+            )
+            if r_lot_err is None and r_lot > 0:
+                step = spec.volume_step if spec.volume_step > 0 else 0.01
+                min_v = max(spec.volume_min, self.settings.min_lot)
+                r_lot = round(max(min_v, int((r_lot * 0.5) / step + 1e-9) * step), 4)
+                with self.lock:
+                    r_exec: ExecutionResult = self.mt5.send_market_order(
+                        action=trig.side,
+                        lot_size=r_lot,
+                        stop_loss=r_sl_px,
+                        take_profit=r_tp_px,
+                        comment=f"RUNNER_{trig.category_id[:12].upper()}",
+                    )
+                if r_exec.executed and r_exec.ticket:
+                    self.storage.record_scalp_open(
+                        ticket=r_exec.ticket,
+                        zone_id=f"{trig.zone_id}_RUNNER",
+                        strategy_category=trig.category_id,
+                        side=trig.side,
+                        volume=r_lot,
+                        entry_price=float(r_exec.price or ref_price),
+                        initial_sl=r_sl_px,
+                        tp=r_tp_px,
+                        opened_at_utc=now.isoformat(),
+                    )
+                    self._save_ticket_profile(r_exec.ticket, self._build_runner_ticket_profile(r_prof))
+                    master_note += f" + Runner#{r_exec.ticket} ({r_lot:.2f} lot, TP {r_tp_px:.2f})"
 
         signal = TradeSignal(
             action=trig.side,
@@ -1315,10 +1506,10 @@ class SMCScalpingEngine:
         risk_dec = RiskDecision(
             approved=True,
             reason=(
-                f"Approved ({trig.category_id.upper()}): lot={lot_size}, risk=${risk_usd:.2f} ({risk_pct:.2f}%)"
+                f"Approved ({trig.category_id.upper()}): lot={primary_lot}, risk=${risk_usd:.2f} ({risk_pct:.2f}%)"
                 f"{master_note}{exec_status_note}"
             ),
-            lot_size=lot_size,
+            lot_size=primary_lot,
             risk_amount_usd=risk_usd,
             risk_percent=risk_pct,
             sl_distance_price=round(sl_dist, spec.digits),

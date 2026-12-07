@@ -74,6 +74,23 @@ DEFAULT_MASTER_SETTINGS: dict[str, Any] = {
             "grey_zone_margin": 0.12,
             "min_rr_for_execute": 1.35,
             "require_manual_confirm_real": False,
+            "runner_enabled": False,
+            "runner_dual_entry": False,
+            "runner_promote_layer": False,
+            "runner_require_htf_alignment": True,
+            "runner_sl_multiplier": 1.3,
+            "runner_min_rr": 2.0,
+            "runner_min_tp_points": 1000,
+            "runner_be_trigger_points": 180,
+            "runner_be_lock_points": 15,
+            "runner_trailing_distance_points": 140,
+            "runner_trailing_step_points": 30,
+            "runner_time_stop_no_progress_seconds": 1200,
+            "runner_time_stop_total_seconds": 14400,
+            "runner_tp_follow_ratio": 1.0,
+            "runner_tp_lead_points": 200,
+            "runner_tp_extend_step_points": 30,
+            "runner_tp_max_distance_points": 1800,
             "skill_overrides": {},
         },
         "AGGRESSIVE": {
@@ -108,6 +125,23 @@ DEFAULT_MASTER_SETTINGS: dict[str, Any] = {
             "grey_zone_margin": 0.10,
             "min_rr_for_execute": 1.15,
             "require_manual_confirm_real": False,
+            "runner_enabled": True,
+            "runner_dual_entry": False,
+            "runner_promote_layer": True,
+            "runner_require_htf_alignment": True,
+            "runner_sl_multiplier": 1.4,
+            "runner_min_rr": 2.0,
+            "runner_min_tp_points": 800,
+            "runner_be_trigger_points": 140,
+            "runner_be_lock_points": 15,
+            "runner_trailing_distance_points": 110,
+            "runner_trailing_step_points": 25,
+            "runner_time_stop_no_progress_seconds": 900,
+            "runner_time_stop_total_seconds": 14400,
+            "runner_tp_follow_ratio": 1.2,
+            "runner_tp_lead_points": 250,
+            "runner_tp_extend_step_points": 30,
+            "runner_tp_max_distance_points": 1800,
             "skill_overrides": {},
         },
     },
@@ -146,10 +180,28 @@ _FIELD_SPECS: dict[str, tuple[Any, ...]] = {
     "grey_zone_margin": ("float", 0.02, 0.35),
     "min_rr_for_execute": ("float", 0.9, 5.0),
     "require_manual_confirm_real": ("bool",),
+    "runner_enabled": ("bool",),
+    "runner_dual_entry": ("bool",),
+    "runner_promote_layer": ("bool",),
+    "runner_require_htf_alignment": ("bool",),
+    "runner_sl_multiplier": ("float", 1.0, 3.0),
+    "runner_min_rr": ("float", 1.2, 6.0),
+    "runner_min_tp_points": ("int", 200, 15000),
+    "runner_be_trigger_points": ("int", 30, 3000),
+    "runner_be_lock_points": ("int", 0, 500),
+    "runner_trailing_distance_points": ("int", 30, 3000),
+    "runner_trailing_step_points": ("int", 5, 500),
+    "runner_time_stop_no_progress_seconds": ("int", 120, 28800),
+    "runner_time_stop_total_seconds": ("int", 300, 86400),
+    "runner_tp_follow_ratio": ("float", 0.0, 3.0),
+    "runner_tp_lead_points": ("int", 20, 3000),
+    "runner_tp_extend_step_points": ("int", 5, 500),
+    "runner_tp_max_distance_points": ("int", 100, 10000),
 }
 
 _SKILL_OVERRIDE_SPECS: dict[str, tuple[Any, ...]] = {
     "enabled": ("bool",),
+    "horizon": ("choice", ("AUTO", "FAST", "RUNNER")),
     "min_tp_points": ("int", 50, 10000),
     "be_trigger_points": ("int", 10, 2000),
     "be_lock_points": ("int", 0, 500),
@@ -374,6 +426,65 @@ class MasterAgent:
                     if k in ov and ov[k] is not None:
                         base[k] = int(ov[k])
         return base
+
+    DEFAULT_RUNNER_SKILLS = {"chart_patterns", "snr", "strict_execution_rules"}
+
+    def resolve_skill_horizon(self, mode: str, skill_id: Optional[str] = None) -> str:
+        """Return 'FAST' or 'RUNNER' for a skill in `mode` (respecting skill_overrides['horizon'])."""
+        mode_u = str(mode).upper()
+        if mode_u != "AGGRESSIVE":
+            return "RUNNER"
+        cfg = self.get_settings()
+        raw_prof = (cfg.get("modes") or {}).get("AGGRESSIVE") or {}
+        if not raw_prof.get("runner_enabled", True):
+            return "FAST"
+        sid = str(skill_id or "").strip().lower()
+        ov = (raw_prof.get("skill_overrides") or {}).get(sid)
+        if isinstance(ov, dict) and ov.get("horizon") in ("FAST", "RUNNER"):
+            return str(ov["horizon"])
+        return "RUNNER" if sid in self.DEFAULT_RUNNER_SKILLS else "FAST"
+
+    def runner_profile(self, skill_id: Optional[str] = None) -> dict[str, Any]:
+        """Resolve Aggressive Runner (long-hold floating) SL/TP/Hold/Trailing settings."""
+        cfg = self.get_settings()
+        raw_prof = (cfg.get("modes") or {}).get("AGGRESSIVE") or copy.deepcopy(
+            DEFAULT_MASTER_SETTINGS["modes"]["AGGRESSIVE"]
+        )
+        out: dict[str, Any] = {
+            "enabled": bool(raw_prof.get("runner_enabled", True)),
+            "dual_entry": bool(raw_prof.get("runner_dual_entry", False)),
+            "promote_layer": bool(raw_prof.get("runner_promote_layer", True)),
+            "require_htf_alignment": bool(raw_prof.get("runner_require_htf_alignment", True)),
+            "sl_multiplier": float(raw_prof.get("runner_sl_multiplier", 1.4)),
+            "min_rr": float(raw_prof.get("runner_min_rr", 2.0)),
+            "min_tp_points": int(raw_prof.get("runner_min_tp_points", 800)),
+            "be_trigger_points": int(raw_prof.get("runner_be_trigger_points", 140)),
+            "be_lock_points": int(raw_prof.get("runner_be_lock_points", 15)),
+            "trailing_distance_points": int(raw_prof.get("runner_trailing_distance_points", 110)),
+            "trailing_step_points": int(raw_prof.get("runner_trailing_step_points", 25)),
+            "time_stop_no_progress_seconds": int(raw_prof.get("runner_time_stop_no_progress_seconds", 900)),
+            "time_stop_total_seconds": int(raw_prof.get("runner_time_stop_total_seconds", 14400)),
+            "tp_follow_ratio": float(raw_prof.get("runner_tp_follow_ratio", 1.2)),
+            "tp_lead_points": float(raw_prof.get("runner_tp_lead_points", 250)),
+            "tp_extend_step_points": float(raw_prof.get("runner_tp_extend_step_points", 30)),
+            "tp_max_distance_points": float(raw_prof.get("runner_tp_max_distance_points", 1800)),
+        }
+        if skill_id:
+            sid = str(skill_id).strip().lower()
+            ov = (raw_prof.get("skill_overrides") or {}).get(sid)
+            if isinstance(ov, dict):
+                for k in (
+                    "min_tp_points",
+                    "be_trigger_points",
+                    "be_lock_points",
+                    "trailing_distance_points",
+                    "trailing_step_points",
+                    "time_stop_no_progress_seconds",
+                    "time_stop_total_seconds",
+                ):
+                    if k in ov and ov[k] is not None:
+                        out[k] = int(ov[k])
+        return out
 
     # ------------------------------------------------------------------ helpers
     @staticmethod

@@ -1759,6 +1759,22 @@
       { k: "grey_zone_margin", label: "Lebar Zona Abu-abu untuk GM-LLM", t: "num", step: 0.02 },
       { k: "min_rr_for_execute", label: "Minimal Risk:Reward Eksekusi", t: "num", step: 0.05 },
       { k: "require_manual_confirm_real", label: "Konfirmasi Manual Web untuk Akun Real", t: "bool" },
+      { k: "runner_enabled", label: "Aktifkan Posisi Runner (Hold 10m–Jam, Floating)", t: "bool" },
+      { k: "runner_dual_entry", label: "Buka Scalp + Runner sekaligus saat entry (split lot)", t: "bool" },
+      { k: "runner_promote_layer", label: "Jadikan Layer #2 / Slot #2 (setelah BE+) sebagai Runner", t: "bool" },
+      { k: "runner_require_htf_alignment", label: "Runner hanya dibuka searah bias H1/M5", t: "bool" },
+      { k: "runner_sl_multiplier", label: "Pengali SL Runner (× SL Scalp)", t: "num", step: 0.1 },
+      { k: "runner_min_rr", label: "Min. Risk:Reward Posisi Runner", t: "num", step: 0.1 },
+      { k: "runner_min_tp_points", label: "Target TP Minimal Runner (points; 800 = $8)", t: "num", step: 50 },
+      { k: "runner_be_trigger_points", label: "Trigger Auto-BE+ Runner (points)", t: "num", step: 10 },
+      { k: "runner_be_lock_points", label: "Kunci Profit BE+ Runner (points)", t: "num", step: 5 },
+      { k: "runner_trailing_distance_points", label: "Jarak Trailing SL Runner (points)", t: "num", step: 10 },
+      { k: "runner_trailing_step_points", label: "Step Geser Trailing SL Runner (points)", t: "num", step: 5 },
+      { k: "runner_time_stop_no_progress_seconds", label: "Batas Hold Stagnan Runner (detik; 900 = 15m)", t: "num", step: 60 },
+      { k: "runner_time_stop_total_seconds", label: "Batas Hold Maks Runner (detik; 14400 = 4j)", t: "num", step: 300 },
+      { k: "runner_tp_follow_ratio", label: "Rasio Trailing TP Runner (× geser SL)", t: "num", step: 0.1 },
+      { k: "runner_tp_lead_points", label: "Lead Jarak TP Runner di depan harga (points)", t: "num", step: 25 },
+      { k: "runner_tp_max_distance_points", label: "Jarak TP Runner Maksimal (points)", t: "num", step: 100 },
     ];
     const MASTER_MODE_LABEL = { CONSERVATIVE: "🛡️ Profil Konservatif", AGGRESSIVE: "⚡ Profil Agresif" };
     const MASTER_SKILL_COLS = [
@@ -1834,6 +1850,10 @@
         if (t === "bool") {
           if (el.checked) delete ov[sid][k];
           else ov[sid][k] = false;
+        } else if (t === "sel") {
+          const val = String(el.value || "AUTO").toUpperCase();
+          if (val === "AUTO") delete ov[sid][k];
+          else ov[sid][k] = val;
         } else {
           const raw = String(el.value || "").trim();
           if (!raw) delete ov[sid][k];
@@ -1857,9 +1877,12 @@
       const mode = _masterSkillTab;
       const prof = (_masterCachedSettings.modes || {})[mode] || {};
       const ovMap = prof.skill_overrides || {};
+      const defaultRunnerIds = new Set(["chart_patterns", "snr", "strict_execution_rules"]);
       const rows = _masterCachedSkills.map(s => {
         const ov = ovMap[s.id] || {};
         const en = ov.enabled !== false;
+        const hz = ov.horizon || "AUTO";
+        const autoTag = mode === "AGGRESSIVE" ? (defaultRunnerIds.has(s.id) ? "Auto (Runner)" : "Auto (Fast)") : "Auto (Long)";
         const cells = MASTER_SKILL_COLS.map(c => {
           const curVal = ov[c.k] !== undefined && ov[c.k] !== null ? ov[c.k] : "";
           const defVal = prof[c.k] ?? "";
@@ -1869,12 +1892,19 @@
           <tr>
             <td><div style="font-weight:600;font-size:11.5px;">${escapeHtml(s.name)}</div><div class="kpi-sub mono" style="font-size:10px;">${escapeHtml(s.id)}${s.enabled ? "" : " (Skill Global OFF)"}</div></td>
             <td style="text-align:center;"><input type="checkbox" data-msid="${escapeHtml(s.id)}" data-mskey="enabled" data-mstype="bool" ${en ? "checked" : ""} /></td>
+            <td>
+              <select data-msid="${escapeHtml(s.id)}" data-mskey="horizon" data-mstype="sel" style="width:102px;padding:3px 4px;font-size:11px;">
+                <option value="AUTO" ${hz === "AUTO" ? "selected" : ""}>${escapeHtml(autoTag)}</option>
+                <option value="FAST" ${hz === "FAST" ? "selected" : ""}>⚡ Fast (240s)</option>
+                <option value="RUNNER" ${hz === "RUNNER" ? "selected" : ""}>🚀 Runner (Jam)</option>
+              </select>
+            </td>
             ${cells}
           </tr>`;
       }).join("");
       box.innerHTML = `
         <table>
-          <thead><tr><th>Skill (${mode === "CONSERVATIVE" ? "Konservatif" : "Agresif"})</th><th>Aktif</th>${MASTER_SKILL_COLS.map(c => `<th>${escapeHtml(c.label)}</th>`).join("")}</tr></thead>
+          <thead><tr><th>Skill (${mode === "CONSERVATIVE" ? "Konservatif" : "Agresif"})</th><th>Aktif</th><th>Horison</th>${MASTER_SKILL_COLS.map(c => `<th>${escapeHtml(c.label)}</th>`).join("")}</tr></thead>
           <tbody>${rows}</tbody>
         </table>`;
     }
