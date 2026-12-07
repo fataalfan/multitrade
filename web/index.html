@@ -422,7 +422,7 @@
             <span class="nav-badge" id="badge-open-pos">0</span>
           </button>
           <button class="nav-btn" data-tab="skill" onclick="switchTab('skill', this)">
-            <span>🧠 Skill</span>
+            <span>🧠 Skill (Analyst)</span>
             <span class="nav-badge" id="badge-skills-count">0</span>
           </button>
           <button class="nav-btn" data-tab="tradelog" onclick="switchTab('tradelog', this)">
@@ -430,7 +430,7 @@
             <span class="nav-badge" id="badge-tradelog-count">0</span>
           </button>
           <button class="nav-btn" data-tab="agent" onclick="switchTab('agent', this)">
-            <span>🤖 Agent &amp; Belajar</span>
+            <span>👥 Tim Agent</span>
             <span class="nav-badge" id="badge-agents-count">5</span>
           </button>
         </nav>
@@ -446,6 +446,8 @@
         <div class="mode-hint mono" id="sidebar-llm-info">AI: memuat...</div>
         <button class="btn-block" onclick="openMasterModal()">👑 Atur Master Agent</button>
         <div class="mode-hint mono" id="sidebar-master-info">Master: memuat...</div>
+        <button class="btn-block" onclick="openCostModal()">💰 Anggaran Token AI</button>
+        <div class="mode-hint mono" id="sidebar-cost-info">Cost AI: memuat...</div>
       </div>
 
       <div class="side-box">
@@ -477,6 +479,7 @@
         </div>
         <div class="topbar-right">
           <button class="pill green" id="topbar-master-btn" onclick="openMasterModal()" title="Switch &amp; Pengaturan Master Agent (CEO)" style="cursor:pointer;">👑 CEO: ...</button>
+          <button class="pill green" id="topbar-cost-btn" onclick="openCostModal()" title="Cost Governor: Biaya Token AI vs Profit Harian" style="cursor:pointer;">💰 AI: $0.00</button>
           <button class="pill blue" id="topbar-llm-btn" onclick="openLlmModal()" title="Ganti Model &amp; API Key AI (Sumopod / Gemini)" style="cursor:pointer;">🤖 AI Model</button>
           <span class="mono kpi-sub" id="mt5-tick-info">Quote: -</span>
           <span class="mono kpi-sub" id="last-refresh">-</span>
@@ -704,6 +707,10 @@
 
       <!-- ================= TAB 2: SKILL ================= -->
       <div class="tab-pane" id="tab-skill">
+        <div class="banner ok" style="margin-bottom:12px;justify-content:space-between;">
+          <div><b>📈 Kendali Technical Analyst Agent:</b> Seluruh skill di bawah ini adalah metode teknikal milik Technical Analyst yang bobot &amp; sinyalnya dilaporkan ke Master Agent (GM).</div>
+          <button type="button" style="white-space:nowrap;" onclick="selectAgent('technical_analyst');switchTab('agent', document.querySelector('[data-tab=agent]'))">👥 Buka Laman Analyst</button>
+        </div>
         <section class="grid-2" style="grid-template-columns: 0.95fr 1.45fr;">
           <div class="card">
             <h2>
@@ -845,6 +852,31 @@
         <div class="grid-4" id="agents-roster-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
           <div class="agent-card"><div class="empty">Memuat status agent...</div></div>
         </div>
+
+        <!-- DEDICATED PER-AGENT WORKSPACE & JOB FEED -->
+        <section class="grid-2" style="grid-template-columns: 1.15fr 1fr; margin-bottom:14px;">
+          <div class="card" style="margin-bottom:0;">
+            <h2>
+              <span id="ws-agent-title">📋 Laman Kerja Agent</span>
+              <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;" id="ws-agent-actions"></span>
+            </h2>
+            <div id="agent-workspace-summary" style="margin-bottom:10px;"></div>
+            <div class="sec-title" style="margin-top:8px;">Riwayat Pekerjaan &amp; Laporan Agent</div>
+            <div class="scroll-box" style="max-height:280px;" id="agent-job-feed">
+              <div class="empty">Memuat aktivitas agent...</div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:0;" id="ws-side-card">
+            <h2>
+              <span id="ws-side-title">👑 Notulen Rapat GM &amp; Biaya AI</span>
+              <button type="button" style="padding:3px 9px;font-size:11px;" onclick="openCostModal()">💰 Atur Budget</button>
+            </h2>
+            <div id="ws-side-body" class="scroll-box" style="max-height:345px;">
+              <div class="empty">Memuat ringkasan...</div>
+            </div>
+          </div>
+        </section>
 
         <section class="grid-2" style="grid-template-columns: 1.25fr 1fr;">
           <!-- INTERACTIVE CHAT WITH SELECTED AGENT -->
@@ -1091,6 +1123,44 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="cost-modal">
+    <div class="modal-card" style="max-width:860px;">
+      <div class="modal-head">
+        <div>
+          <strong style="font-size:15px;">💰 Cost Governor &amp; Anggaran Token AI</strong>
+          <div class="kpi-sub">Kendalikan biaya token terhadap profit harian. Jika budget habis, bot tetap jalan deterministik tanpa menghabiskan saldo API.</div>
+        </div>
+        <button onclick="closeCostModal()">✕ Tutup</button>
+      </div>
+
+      <div id="cost-live-summary" class="banner ok" style="margin-bottom:12px;">Memuat biaya hari ini...</div>
+
+      <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:12px;">
+        <div class="card" style="margin:0;">
+          <h2><span>Aturan Budget &amp; Trigger</span></h2>
+          <label class="cat-param-item"><span>Aktifkan Cost Governor</span><input type="checkbox" id="cg-enabled" /></label>
+          <label class="cat-param-item"><span>Anggaran Harian Maks (USD)</span><input type="number" step="0.1" id="cg-budget" style="width:90px;" /></label>
+          <label class="cat-param-item"><span>Maks Biaya % dari Profit Hari Ini</span><input type="number" step="1" id="cg-pct" style="width:90px;" /></label>
+          <label class="cat-param-item"><span>Jatah Awal Harian Bebas Profit (USD)</span><input type="number" step="0.05" id="cg-free" style="width:90px;" /></label>
+          <label class="cat-param-item"><span>Analyst LLM hanya saat ada trigger skill</span><input type="checkbox" id="cg-trig" /></label>
+          <label class="cat-param-item"><span>Jeda Minimal Analyst LLM (detik)</span><input type="number" step="30" id="cg-ta-sec" style="width:90px;" /></label>
+          <label class="cat-param-item"><span>Jeda Minimal News LLM (menit)</span><input type="number" step="5" id="cg-news-min" style="width:90px;" /></label>
+          <label class="cat-param-item"><span>GM-LLM hanya di zona abu-abu skor</span><input type="checkbox" id="cg-grey" /></label>
+        </div>
+
+        <div class="card" style="margin:0;">
+          <h2><span>Estimasi Harga Model ($ per 1M token)</span></h2>
+          <div id="cg-prices-list" class="scroll-box" style="max-height:260px;"></div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button type="button" onclick="closeCostModal()">Batal</button>
+        <button type="button" class="primary" id="btn-save-cost" onclick="saveCostSettings()">💾 Simpan Budget &amp; Harga</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
@@ -1162,6 +1232,7 @@
         if (document.getElementById("sub-dash-recap").classList.contains("active")) loadPnlRecap();
       } else if (tabName === "agent") {
         loadAgentMessages(selectedAgentId);
+        loadAgentWorkspace(selectedAgentId);
       }
     }
 
@@ -1668,6 +1739,14 @@
       { k: "lock_profit_on_news_risk", label: "Kunci profit (BE+) saat berita berisiko", t: "bool" },
       { k: "confirm_reviews", label: "Konfirmasi berturut-turut sebelum bertindak", t: "num", step: 1 },
       { k: "min_hold_seconds", label: "Tahan minimal (detik) sebelum dievaluasi CEO", t: "num", step: 1 },
+      { k: "committee_enabled", label: "Gunakan Sistem Rapat Tim & Skor GM", t: "bool" },
+      { k: "weight_technical", label: "Bobot Technical Analyst (0-1)", t: "num", step: 0.05 },
+      { k: "weight_skill_board", label: "Bobot Skill Board (0-1)", t: "num", step: 0.05 },
+      { k: "weight_news", label: "Bobot News Agent (0-1)", t: "num", step: 0.05 },
+      { k: "execute_threshold", label: "Ambang Skor Eksekusi GM (0.1-0.95)", t: "num", step: 0.02 },
+      { k: "grey_zone_margin", label: "Lebar Zona Abu-abu untuk GM-LLM", t: "num", step: 0.02 },
+      { k: "min_rr_for_execute", label: "Minimal Risk:Reward Eksekusi", t: "num", step: 0.05 },
+      { k: "require_manual_confirm_real", label: "Konfirmasi Manual Web untuk Akun Real", t: "bool" },
     ];
     const MASTER_MODE_LABEL = { CONSERVATIVE: "🛡️ Profil Konservatif", AGGRESSIVE: "⚡ Profil Agresif" };
     const MASTER_SKILL_COLS = [
@@ -2062,6 +2141,7 @@
       // Market Bias & News Analyst
       renderMarketBias(mt5.market, data.smc_state);
       renderNewsPanel(data.news);
+      renderCostIndicators(data.cost);
 
       // Tab 2: Skill Categories + Lessons
       renderSkillCategories(data.skill_categories || []);
@@ -2507,6 +2587,95 @@
       document.getElementById("log-box").textContent = (logs || []).length ? logs.join("\n") : "Belum ada log.";
     }
 
+    function renderCostIndicators(cost) {
+      if (!cost) return;
+      const spent = Number(cost.spent_usd || 0);
+      const budget = Number(cost.budget_usd || 2);
+      const lvl = String(cost.level || "NORMAL");
+      const cls = lvl === "STOP" ? "red" : (lvl === "HEMAT" ? "amber" : "green");
+      const topBtn = document.getElementById("topbar-cost-btn");
+      if (topBtn) {
+        topBtn.className = `pill ${cls}`;
+        topBtn.textContent = `💰 AI: $${spent.toFixed(3)} / $${budget.toFixed(2)} (${lvl})`;
+      }
+      const sideInfo = document.getElementById("sidebar-cost-info");
+      if (sideInfo) {
+        sideInfo.textContent = `${lvl} · $${spent.toFixed(3)}/$${budget.toFixed(2)} · Net $${Number(cost.net_after_ai_usd || 0).toFixed(2)}`;
+      }
+    }
+
+    let _costCachedPrices = {};
+    async function openCostModal() {
+      document.getElementById("cost-modal").classList.add("open");
+      try {
+        const d = await apiFetch("/api/cost");
+        const cfg = d.settings || {};
+        const total = (d.usage && d.usage.total) || {};
+        const lvl = d.level || "NORMAL";
+        const sumEl = document.getElementById("cost-live-summary");
+        sumEl.className = `banner ${lvl === "STOP" ? "warn" : "ok"}`;
+        sumEl.innerHTML = `<div><b>Status ${escapeHtml(lvl)}:</b> Biaya hari ini <b>$${Number(d.spent_usd || 0).toFixed(4)}</b> (${total.calls || 0} calls · ${(total.input_tokens || 0) + (total.output_tokens || 0)} token) vs Profit Realized <b>$${Number(d.today_realized_pnl_usd || 0).toFixed(2)}</b> · Net setelah AI <b>$${Number(d.net_after_ai_usd || 0).toFixed(2)}</b>.<br/><span class="kpi-sub">${escapeHtml(d.reason || "")}</span></div>`;
+
+        document.getElementById("cg-enabled").checked = !!cfg.enabled;
+        document.getElementById("cg-budget").value = cfg.daily_budget_usd ?? 2.0;
+        document.getElementById("cg-pct").value = cfg.max_cost_to_profit_pct ?? 20;
+        document.getElementById("cg-free").value = cfg.free_allowance_usd ?? 0.5;
+        document.getElementById("cg-trig").checked = !!cfg.analyst_require_trigger;
+        document.getElementById("cg-ta-sec").value = cfg.analyst_min_interval_seconds ?? 300;
+        document.getElementById("cg-news-min").value = cfg.news_min_interval_minutes ?? 30;
+        document.getElementById("cg-grey").checked = !!cfg.gm_llm_grey_zone;
+
+        _costCachedPrices = cfg.prices || {};
+        document.getElementById("cg-prices-list").innerHTML = Object.entries(_costCachedPrices).map(([m, pair]) => `
+          <div class="cat-param-item" style="gap:6px;">
+            <span class="mono" style="font-size:11px;flex:1;">${escapeHtml(m)}</span>
+            <input type="number" step="0.01" data-pmodel="${escapeHtml(m)}" data-pidx="0" value="${Number(pair[0] || 0)}" style="width:66px;" title="Input $/1M" />
+            <input type="number" step="0.01" data-pmodel="${escapeHtml(m)}" data-pidx="1" value="${Number(pair[1] || 0)}" style="width:66px;" title="Output $/1M" />
+          </div>`).join("");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+    function closeCostModal() { document.getElementById("cost-modal").classList.remove("open"); }
+    async function saveCostSettings() {
+      const prices = { ..._costCachedPrices };
+      document.querySelectorAll("#cg-prices-list [data-pmodel]").forEach(el => {
+        const m = el.getAttribute("data-pmodel");
+        const idx = Number(el.getAttribute("data-pidx"));
+        if (!prices[m]) prices[m] = [0.5, 2.0];
+        prices[m][idx] = Number(el.value || 0);
+      });
+      const payload = {
+        enabled: document.getElementById("cg-enabled").checked,
+        daily_budget_usd: Number(document.getElementById("cg-budget").value),
+        max_cost_to_profit_pct: Number(document.getElementById("cg-pct").value),
+        free_allowance_usd: Number(document.getElementById("cg-free").value),
+        analyst_require_trigger: document.getElementById("cg-trig").checked,
+        analyst_min_interval_seconds: Number(document.getElementById("cg-ta-sec").value),
+        news_min_interval_minutes: Number(document.getElementById("cg-news-min").value),
+        gm_llm_grey_zone: document.getElementById("cg-grey").checked,
+        prices,
+      };
+      try {
+        await apiFetch("/api/cost", { method: "PUT", body: JSON.stringify(payload) });
+        showToast("Pengaturan Cost Governor & harga token disimpan.");
+        closeCostModal();
+        await loadOverview();
+      } catch (err) { showToast(err.message, true); }
+    }
+
+    async function confirmGmOrder(approve) {
+      try {
+        const res = await apiFetch("/api/master/confirm-order", {
+          method: "POST",
+          body: JSON.stringify({ approve: !!approve }),
+        });
+        showToast(approve ? (res.executed ? "Order GM dieksekusi ke MT5!" : "Order gagal.") : "Order pending GM dibatalkan.");
+        await loadOverview();
+        loadAgentWorkspace(selectedAgentId);
+      } catch (err) { showToast(err.message, true); }
+    }
+
     /* ================= TAB 4: AGENT & SELF-LEARNING ================= */
     function renderAgentsTab(agents, lessons, proposals) {
       const grid = document.getElementById("agents-roster-grid");
@@ -2519,6 +2688,7 @@
       grid.innerHTML = agents.map(a => {
         const isSel = a.id === selectedAgentId;
         const stCls = a.status === "WORKING" ? "purple" : (a.status === "ACTIVE" ? "green" : (a.status === "PAUSED" ? "amber" : (a.status === "OFF" ? "red" : "blue")));
+        const u = a.usage_today || { calls: 0, cost_usd: 0 };
         return `
           <div class="agent-card ${isSel ? "selected" : ""}" onclick="selectAgent('${escapeHtml(a.id)}')">
             <div class="agent-head">
@@ -2527,6 +2697,7 @@
             </div>
             <div class="kpi-sub" style="color:var(--text);">${escapeHtml(a.current_task)}</div>
             <div class="kpi-sub" style="font-size:11px;">${escapeHtml(a.last_output || a.role)}</div>
+            <div class="kpi-sub mono" style="font-size:10.5px;margin-top:4px;color:var(--muted);">Hari ini: ${u.calls || 0} calls · $${Number(u.cost_usd || 0).toFixed(4)}</div>
             ${a.master ? masterControlsHtml(a.master) : ""}
           </div>`;
       }).join("");
@@ -2559,6 +2730,11 @@
         document.getElementById("agent-quick-prompts").innerHTML = qp.map(q =>
           `<button type="button" class="quick-chip" onclick="useQuickPrompt('${escapeHtml(q).replace(/'/g, "\\'")}')">${escapeHtml(q)}</button>`
         ).join("");
+
+        renderSelectedAgentHeader(active);
+        if (document.getElementById("tab-agent").classList.contains("active")) {
+          loadAgentWorkspace(active.id);
+        }
       }
 
       // Lessons list
@@ -2602,11 +2778,124 @@
       }
     }
 
+    function renderSelectedAgentHeader(active) {
+      document.getElementById("ws-agent-title").textContent = `${active.icon || "🤖"} Laman ${active.name}`;
+      const actEl = document.getElementById("ws-agent-actions");
+      const u = active.usage_today || { calls: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 };
+      let btnHtml = `<span class="pill blue mono">${u.calls || 0} calls · $${Number(u.cost_usd || 0).toFixed(4)}</span>`;
+      if (active.id === "technical_analyst") {
+        btnHtml += `<button type="button" class="primary" style="padding:3px 9px;font-size:11px;" onclick="switchTab('skill', document.querySelector('[data-tab=skill]'))">🧠 Kelola Skill Analyst</button>`;
+      } else if (active.id === "master_agent") {
+        btnHtml += `<button type="button" class="primary" style="padding:3px 9px;font-size:11px;" onclick="openMasterModal()">👑 Bobot &amp; Ambang GM</button>`;
+      } else if (active.id === "news_research") {
+        btnHtml += `<button type="button" class="primary" style="padding:3px 9px;font-size:11px;" onclick="triggerAction('/api/actions/news-check', {}, 'Scan News Analyst')">📰 Scan Berita</button>`;
+      } else if (active.id === "execution_risk") {
+        btnHtml += `<button type="button" class="primary" style="padding:3px 9px;font-size:11px;" onclick="openGuardrailsModal()">🛡️ Atur Guardrails</button>`;
+      } else if (active.id === "development") {
+        btnHtml += `<button type="button" class="purple" style="padding:3px 9px;font-size:11px;" onclick="runSelfLearningAction()">🧬 Riset Mandiri</button>`;
+      }
+      actEl.innerHTML = btnHtml;
+
+      const ov = latestOverview || {};
+      const cfg = ov.config || {};
+      let sumHtml = `<div class="kpi-sub" style="color:var(--text);">${escapeHtml(active.role)}</div>`;
+      if (active.id === "technical_analyst") {
+        const cats = (ov.skill_categories || []).filter(c => c.enabled).map(c => c.name);
+        sumHtml += `<div class="kpi-sub" style="margin-top:4px;">Skill aktif (${cats.length}): <b>${escapeHtml(cats.join(", ") || "tidak ada")}</b></div>`;
+      } else if (active.id === "execution_risk") {
+        const openN = ((ov.mt5_live && ov.mt5_live.open_positions) || []).length;
+        sumHtml += `<div class="kpi-sub" style="margin-top:4px;">Posisi aktif: <b>${openN}/${cfg.max_open_positions ?? "-"}</b> · Max DD: <b>${cfg.max_daily_loss_pct ?? "-"}%</b> · Risk/Trade: <b>${cfg.risk_per_trade_pct ?? "-"}%</b> · Max Spread: <b>${cfg.max_spread_points ?? "-"} pts</b></div>`;
+      } else if (active.id === "news_research" && ov.news) {
+        sumHtml += `<div class="kpi-sub" style="margin-top:4px;">Berita terakhir: <b>${escapeHtml(ov.news.risk_level)}</b> (Bias ${escapeHtml(ov.news.macro_bias)}) · ${escapeHtml(ov.news.sources_summary || "")}</div>`;
+      } else if (active.id === "master_agent") {
+        const c = ov.cost || {};
+        sumHtml += `<div class="kpi-sub" style="margin-top:4px;">Biaya AI hari ini: <b>$${Number(c.spent_usd || 0).toFixed(4)}</b> / $${Number(c.budget_usd || 2).toFixed(2)} · Profit Realized: <b>$${Number(c.today_realized_pnl_usd || 0).toFixed(2)}</b> · Net setelah AI: <b>$${Number(c.net_after_ai_usd || 0).toFixed(2)}</b></div>`;
+      }
+      document.getElementById("agent-workspace-summary").innerHTML = sumHtml;
+    }
+
+    async function loadAgentWorkspace(agentId) {
+      const feedEl = document.getElementById("agent-job-feed");
+      const sideTitle = document.getElementById("ws-side-title");
+      const sideBody = document.getElementById("ws-side-body");
+      try {
+        const d = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/reports?limit=30`);
+        const reps = d.reports || [];
+        if (!reps.length) {
+          feedEl.innerHTML = `<div class="empty">Belum ada laporan job tercatat untuk agent ini. Jalankan siklus analisa atau news check.</div>`;
+        } else {
+          feedEl.innerHTML = reps.map(r => {
+            const stCls = r.veto ? "red" : (r.stance === "BUY" ? "green" : (r.stance === "SELL" ? "red" : "blue"));
+            const flags = (r.payload && r.payload.flags) || [];
+            return `
+              <div class="lesson-item">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;">
+                  <span style="display:flex;gap:5px;align-items:center;">
+                    <span class="pill ${stCls}">${escapeHtml(r.veto ? "VETO" : r.stance)}</span>
+                    <span class="pill blue">${escapeHtml(r.kind)}</span>
+                    ${r.conviction ? `<span class="kpi-sub mono">${Math.round(Number(r.conviction) * 100)}%</span>` : ""}
+                  </span>
+                  <span class="mono kpi-sub">${fmtTimeLocal(r.created_at_utc)}${r.cost_usd ? ` · $${Number(r.cost_usd).toFixed(4)}` : ""}</span>
+                </div>
+                <div style="font-size:12px;">${escapeHtml(r.headline || "-")}</div>
+                ${flags.length ? `<div class="kpi-sub" style="margin-top:3px;color:var(--amber);">Flags: ${flags.map(escapeHtml).join(" · ")}</div>` : ""}
+              </div>`;
+          }).join("");
+        }
+
+        const cost = d.cost_overview || (latestOverview && latestOverview.cost) || {};
+        const perA = (cost.usage && cost.usage.per_agent) || {};
+        if (agentId === "master_agent") {
+          sideTitle.textContent = "👑 Notulen Rapat GM & Order Pending";
+          const pending = d.pending_order || (latestOverview && latestOverview.pending_gm_order);
+          const meetings = d.meetings || (latestOverview && latestOverview.master_decisions) || [];
+          let html = "";
+          if (pending) {
+            html += `<div class="banner warn" style="margin-bottom:8px;flex-direction:column;align-items:flex-start;gap:6px;">
+              <div><b>Order Menunggu Konfirmasi Real:</b> ${escapeHtml(pending.action)} ${pending.lot_size} lot · ${escapeHtml(pending.setup_name || "")}</div>
+              <div style="display:flex;gap:6px;">
+                <button class="success" style="padding:4px 10px;font-size:11px;" onclick="confirmGmOrder(true)">✓ Eksekusi Sekarang</button>
+                <button class="danger" style="padding:4px 10px;font-size:11px;" onclick="confirmGmOrder(false)">✕ Batalkan</button>
+              </div>
+            </div>`;
+          }
+          if (!meetings.length) {
+            html += `<div class="empty">Belum ada notulen rapat GM.</div>`;
+          } else {
+            html += meetings.map(m => `
+              <div class="lesson-item">
+                <div style="display:flex;justify-content:space-between;gap:6px;margin-bottom:3px;">
+                  <span class="pill ${m.action === "EXECUTE" ? "green" : (m.action === "REDUCE" ? "amber" : "red")}">${escapeHtml(m.action)}</span>
+                  <span class="mono kpi-sub">${fmtTimeLocal(m.timestamp_utc)} · ${m.used_llm ? "GM-LLM" : "Deterministik"}</span>
+                </div>
+                <div style="font-size:12px;">${escapeHtml(m.detail || "")}</div>
+              </div>`).join("");
+          }
+          sideBody.innerHTML = html;
+        } else {
+          sideTitle.textContent = "💰 Ringkasan Token & Money Management AI";
+          const rows = Object.entries(perA).map(([k, v]) =>
+            `<div class="kv-row"><span>${escapeHtml(k)}</span><span class="mono">${v.calls} calls · ${(v.input_tokens + v.output_tokens)} tok · $${Number(v.cost_usd || 0).toFixed(4)}</span></div>`
+          ).join("") || `<div class="kpi-sub">Belum ada pemakaian token hari ini.</div>`;
+          sideBody.innerHTML = `
+            <div class="kv-row"><span>Level Cost Governor</span><span class="pill ${cost.level === "STOP" ? "red" : (cost.level === "HEMAT" ? "amber" : "green")}">${escapeHtml(cost.level || "NORMAL")}</span></div>
+            <div class="kv-row"><span>Biaya AI Hari Ini</span><span class="mono">$${Number(cost.spent_usd || 0).toFixed(4)} / $${Number(cost.budget_usd || 2).toFixed(2)}</span></div>
+            <div class="kv-row"><span>Profit Realized Hari Ini</span><span class="mono">$${Number(cost.today_realized_pnl_usd || 0).toFixed(2)}</span></div>
+            <div class="kv-row"><span>Net Profit Setelah Token</span><span class="mono">$${Number(cost.net_after_ai_usd || 0).toFixed(2)}</span></div>
+            <div class="sec-title" style="margin-top:10px;">Pemakaian Per Agent Hari Ini</div>
+            ${rows}`;
+        }
+      } catch (err) {
+        feedEl.innerHTML = `<div class="empty">Gagal memuat aktivitas agent: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+
     function selectAgent(agentId) {
       selectedAgentId = agentId;
       localStorage.setItem("mt5_selected_agent", agentId);
       renderAgentsTab(latestAgents, latestLessons, (latestOverview && latestOverview.proposals) || []);
       loadAgentMessages(agentId);
+      loadAgentWorkspace(agentId);
     }
 
     function useQuickPrompt(text) {

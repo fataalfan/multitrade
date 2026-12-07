@@ -19,14 +19,18 @@ import copy
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from agents.team_protocol import AgentReport, GMDecision
 from config import Settings
-from gemini_client import GeminiStructuredClient
+from gemini_client import GeminiStructuredClient, llm_agent
 from models import NewsAssessment
 from storage import BotStorage
+
+if TYPE_CHECKING:
+    from cost_governor import CostGovernor
 
 logger = logging.getLogger("xauusd_bot.master")
 
@@ -62,6 +66,14 @@ DEFAULT_MASTER_SETTINGS: dict[str, Any] = {
             "trailing_step_points": 30,
             "time_stop_no_progress_seconds": 900,
             "time_stop_total_seconds": 3600,
+            "committee_enabled": True,
+            "weight_technical": 0.45,
+            "weight_skill_board": 0.30,
+            "weight_news": 0.25,
+            "execute_threshold": 0.42,
+            "grey_zone_margin": 0.12,
+            "min_rr_for_execute": 1.35,
+            "require_manual_confirm_real": False,
             "skill_overrides": {},
         },
         "AGGRESSIVE": {
@@ -88,6 +100,14 @@ DEFAULT_MASTER_SETTINGS: dict[str, Any] = {
             "trailing_step_points": 15,
             "time_stop_no_progress_seconds": 60,
             "time_stop_total_seconds": 240,
+            "committee_enabled": False,
+            "weight_technical": 0.40,
+            "weight_skill_board": 0.40,
+            "weight_news": 0.20,
+            "execute_threshold": 0.34,
+            "grey_zone_margin": 0.10,
+            "min_rr_for_execute": 1.15,
+            "require_manual_confirm_real": False,
             "skill_overrides": {},
         },
     },
@@ -118,6 +138,14 @@ _FIELD_SPECS: dict[str, tuple[Any, ...]] = {
     "trailing_step_points": ("int", 5, 500),
     "time_stop_no_progress_seconds": ("int", 15, 14400),
     "time_stop_total_seconds": ("int", 30, 86400),
+    "committee_enabled": ("bool",),
+    "weight_technical": ("float", 0.0, 1.0),
+    "weight_skill_board": ("float", 0.0, 1.0),
+    "weight_news": ("float", 0.0, 1.0),
+    "execute_threshold": ("float", 0.1, 0.95),
+    "grey_zone_margin": ("float", 0.02, 0.35),
+    "min_rr_for_execute": ("float", 0.9, 5.0),
+    "require_manual_confirm_real": ("bool",),
 }
 
 _SKILL_OVERRIDE_SPECS: dict[str, tuple[Any, ...]] = {
@@ -571,13 +599,270 @@ class MasterAgent:
             f"{json.dumps(payload, indent=2, default=str)}\n\n"
             "Putuskan APPROVE / REDUCE / VETO. Gunakan REDUCE bila ragu tetapi masih layak."
         )
-        return self.gemini.generate_structured(
-            model=self.settings.gemini_brain_model,
-            system_instruction=MASTER_SYSTEM_PROMPT,
-            prompt=prompt,
-            schema_model=MasterLLMVerdict,
-            temperature=0.1,
+        with llm_agent(MASTER_AGENT_ID, "gm_deliberation"):
+            return self.gemini.generate_structured(
+                model=self.settings.gemini_brain_model,
+                system_instruction=MASTER_SYSTEM_PROMPT,
+                prompt=prompt,
+                schema_model=MasterLLMVerdict,
+                temperature=0.1,
+            )
+
+    # ------------------------------------------------------------------ GM committee meeting
+    def convene_meeting(
+        self,
+        *,
+        mode: str,
+        side: Optional[Literal["BUY", "SELL"]],
+        tech_report: AgentReport,
+        news_report: AgentReport,
+        risk_report: AgentReport,
+        skill_board: dict[str, Any],
+        cost_governor: Optional["CostGovernor"] = None,
+        skill_id: Optional[str] = None,
+        account_is_real: bool = False,
+        dry_run: bool = True,
+    ) -> GMDecision:
+        """Hold a team meeting: collect all reports, compute weighted score, consult LLM only in grey zone."""
+        mode_u = str(mode).upper()
+        prof = self.mode_profile(mode_u) or copy.deepcopy(DEFAULT_MASTER_SETTINGS["modes"][mode_u])
+        meeting_id = datetime.now(timezone.utc).strftime("mtg_%Y%m%d_%H%M%S_%f")[:23]
+        threshold = float(prof.get("execute_threshold", 0.42))
+        margin = float(prof.get("grey_zone_margin", 0.12))
+        min_rr = float(prof.get("min_rr_for_execute", 1.35))
+
+        def _save_minutes(dec: GMDecision) -> GMDecision:
+            for r in (news_report, tech_report, risk_report):
+                try:
+                    self.storage.save_agent_report(
+                        agent_id=r.agent_id,
+                        kind="REPORT",
+                        stance=r.stance,
+                        conviction=r.conviction,
+                        veto=r.veto,
+                        headline=r.headline,
+                        payload={
+                            "flags": r.flags,
+                            "flag_penalties": r.flag_penalties,
+                            "rr_ratio": r.rr_ratio,
+                            "lot_size": r.lot_size,
+                            "evidence": r.evidence,
+                            "veto_reason": r.veto_reason,
+                        },
+                        cost_usd=r.cost_usd,
+                        meeting_id=meeting_id,
+                    )
+                except Exception:
+                    pass
+            try:
+                self.storage.save_agent_report(
+                    agent_id=MASTER_AGENT_ID,
+                    kind="DECISION",
+                    stance=dec.side or "NEUTRAL",
+                    conviction=max(0.0, min(1.0, dec.score)),
+                    veto=(dec.action == "WAIT" and dec.vetoed_by is not None),
+                    headline=dec.summary[:300],
+                    payload=dec.model_dump(),
+                    cost_usd=dec.cost_usd,
+                    meeting_id=meeting_id,
+                )
+                self._record(
+                    "MEETING",
+                    mode_u,
+                    dec.action,
+                    dec.summary,
+                    {
+                        "meeting_id": meeting_id,
+                        "side": dec.side,
+                        "score": dec.score,
+                        "threshold": dec.threshold,
+                        "lot_multiplier": dec.lot_multiplier,
+                        "used_llm": dec.used_llm,
+                    },
+                )
+            except Exception:
+                pass
+            return dec
+
+        if side not in ("BUY", "SELL"):
+            dec = GMDecision(
+                meeting_id=meeting_id,
+                action="WAIT",
+                score=0.0,
+                threshold=threshold,
+                reasons=["Tidak ada kandidat arah dari Technical Analyst maupun Skill Board."],
+                summary="WAIT · Tidak ada kandidat arah market yang layak dirapatkan.",
+            )
+            return _save_minutes(dec)
+
+        # 1. Hard vetoes (News BLACKOUT, Risk capital protection, Skill disabled, Loss streak)
+        reasons: list[str] = []
+        for r in (news_report, risk_report, tech_report):
+            if r.veto:
+                reason = r.veto_reason or (r.flags[0] if r.flags else f"Hard veto dari {r.agent_id}")
+                dec = GMDecision(
+                    meeting_id=meeting_id,
+                    action="WAIT",
+                    side=side,
+                    score=-1.0,
+                    threshold=threshold,
+                    lot_multiplier=0.0,
+                    vetoed_by=r.agent_id,
+                    reasons=[f"{r.agent_id} VETO: {reason}"],
+                    summary=f"VETO {side} oleh {r.agent_id}: {reason}",
+                )
+                return _save_minutes(dec)
+
+        if skill_id:
+            sid = str(skill_id).strip().lower()
+            ov = (prof.get("skill_overrides") or {}).get(sid)
+            if isinstance(ov, dict) and ov.get("enabled") is False:
+                dec = GMDecision(
+                    meeting_id=meeting_id,
+                    action="WAIT",
+                    side=side,
+                    score=-1.0,
+                    threshold=threshold,
+                    lot_multiplier=0.0,
+                    vetoed_by=MASTER_AGENT_ID,
+                    reasons=[f"Skill '{sid}' dinonaktifkan di Master {mode_u}."],
+                    summary=f"VETO {side}: skill '{sid}' OFF.",
+                )
+                return _save_minutes(dec)
+
+        limit = int(prof.get("loss_streak_limit", 0))
+        if limit > 0:
+            streak = self._loss_streak(self._recent_pnls(mode_u))
+            if streak >= limit:
+                dec = GMDecision(
+                    meeting_id=meeting_id,
+                    action="WAIT",
+                    side=side,
+                    score=-1.0,
+                    threshold=threshold,
+                    lot_multiplier=0.0,
+                    vetoed_by=MASTER_AGENT_ID,
+                    reasons=[f"Rentetan loss {streak}x mencapai batas {limit} -> cooldown modal."],
+                    summary=f"VETO {side}: rentetan loss {streak}x.",
+                )
+                return _save_minutes(dec)
+
+        # 2. Weighted committee score
+        w_tech = float(prof.get("weight_technical", 0.45))
+        w_skill = float(prof.get("weight_skill_board", 0.30))
+        w_news = float(prof.get("weight_news", 0.25))
+
+        dir_tech = (
+            1.0 if tech_report.stance == side else (-1.0 if tech_report.stance in ("BUY", "SELL") else 0.0)
+        ) * float(tech_report.conviction)
+        dir_news = (
+            1.0 if news_report.stance == side else (-0.85 if news_report.stance in ("BUY", "SELL") else 0.0)
+        ) * float(news_report.conviction)
+        net_sb = float(skill_board.get("net_consensus", 0.0))
+        dir_skill = net_sb if side == "BUY" else -net_sb
+
+        rr = float(risk_report.rr_ratio or tech_report.rr_ratio or 0.0)
+        rr_bonus = min(0.20, max(-0.15, (rr - min_rr) * 0.10)) if rr > 0 else -0.10
+        penalty = float(tech_report.flag_penalties + news_report.flag_penalties + risk_report.flag_penalties)
+
+        raw_score = (w_tech * dir_tech) + (w_skill * dir_skill) + (w_news * dir_news) + rr_bonus - penalty
+        score = round(raw_score, 3)
+        reasons.append(
+            f"Skor GM={score:+.2f} (ambang {threshold:.2f}) [Tech={w_tech * dir_tech:+.2f}, "
+            f"Skill={w_skill * dir_skill:+.2f}, News={w_news * dir_news:+.2f}, RR1:{rr:.2f}={rr_bonus:+.2f}, Flags=-{penalty:.2f}]"
         )
+        for r in (tech_report, news_report, risk_report):
+            reasons.extend(r.flags[:2])
+
+        # 3. Clear PASS / WAIT (0 tokens) vs Grey-zone LLM deliberation
+        action: Literal["EXECUTE", "REDUCE", "WAIT", "PENDING_CONFIRM"]
+        lot_mult = 1.0
+        used_llm = False
+        gm_cost = 0.0
+
+        if score >= threshold + margin:
+            action = "EXECUTE"
+            reasons.append("Skor di atas zona aman -> EXECUTE deterministik (hemat token).")
+        elif score <= threshold - margin:
+            action = "WAIT"
+            lot_mult = 0.0
+            reasons.append("Skor di bawah ambang minimum -> WAIT deterministik (hemat token).")
+        else:
+            # Grey zone: weigh intelligently with GM LLM if enabled and within CostGovernor budget
+            gm_allowed = True
+            gm_note = ""
+            if cost_governor is not None:
+                from cost_governor import PRIORITY_DECISION
+
+                gm_allowed, gm_note = cost_governor.allow(MASTER_AGENT_ID, PRIORITY_DECISION)
+
+            if prof.get("use_llm") and self.gemini is not None and gm_allowed:
+                try:
+                    llm_payload = {
+                        "mode": mode_u,
+                        "candidate_side": side,
+                        "score": score,
+                        "threshold": threshold,
+                        "rr_ratio": rr,
+                        "news_report": news_report.model_dump(),
+                        "technical_report": tech_report.model_dump(),
+                        "risk_report": risk_report.model_dump(),
+                    }
+                    with llm_agent(MASTER_AGENT_ID, "gm_grey_zone"):
+                        verdict = self.gemini.generate_structured(
+                            model=self.settings.gemini_brain_model,
+                            system_instruction=(
+                                MASTER_SYSTEM_PROMPT
+                                + " Ini adalah zona abu-abu. Pertimbangkan Risk:Reward, dinamika market & flags: "
+                                "APPROVE (eksekusi normal), REDUCE (eksekusi dengan lot lebih kecil), atau VETO (tunda/WAIT)."
+                            ),
+                            prompt=(
+                                "### NOTULEN RAPAT TIM (ZONA ABU-ABU) ###\n"
+                                f"{json.dumps(llm_payload, indent=2, default=str)}\n\n"
+                                "Berikan keputusan GM terbaik."
+                            ),
+                            schema_model=MasterLLMVerdict,
+                            temperature=0.15,
+                        )
+                    used_llm = True
+                    reasons.append(f"GM-LLM (zona abu-abu): {verdict.decision} - {verdict.rationale}")
+                    if verdict.decision == "VETO":
+                        action, lot_mult = "WAIT", 0.0
+                    elif verdict.decision == "REDUCE":
+                        action, lot_mult = "REDUCE", round(float(verdict.lot_multiplier), 2)
+                    else:
+                        action, lot_mult = "EXECUTE", 1.0
+                except Exception as exc:
+                    reasons.append(f"GM-LLM gagal ({type(exc).__name__}); fallback ke skor GM.")
+                    action, lot_mult = ("EXECUTE", 1.0) if score >= threshold else ("REDUCE", 0.6) if score >= threshold - 0.05 and rr >= min_rr + 0.4 else ("WAIT", 0.0)
+            else:
+                if cost_governor is not None and not gm_allowed:
+                    reasons.append(f"CostGovernor hemat token: {gm_note}")
+                if score >= threshold:
+                    action, lot_mult = "EXECUTE", 0.85
+                elif score >= threshold - 0.05 and rr >= min_rr + 0.4:
+                    action, lot_mult = "REDUCE", 0.60
+                    reasons.append(f"Zona abu-abu dengan RR atraktif (1:{rr:.2f}) -> REDUCE lot x0.60.")
+                else:
+                    action, lot_mult = "WAIT", 0.0
+
+        if action in ("EXECUTE", "REDUCE") and prof.get("require_manual_confirm_real") and account_is_real and not dry_run:
+            action = "PENDING_CONFIRM"
+            reasons.append("Menunggu konfirmasi manual user di Web Dashboard (akun Real).")
+
+        dec = GMDecision(
+            meeting_id=meeting_id,
+            action=action,
+            side=side,
+            score=score,
+            threshold=threshold,
+            lot_multiplier=lot_mult,
+            used_llm=used_llm,
+            reasons=reasons,
+            summary=f"{action} {side} (skor {score:+.2f}/{threshold:.2f}, RR 1:{rr:.2f}): " + " | ".join(reasons[1:3]),
+            cost_usd=gm_cost,
+        )
+        return _save_minutes(dec)
 
     # ------------------------------------------------------------------ position review
     def review_position(

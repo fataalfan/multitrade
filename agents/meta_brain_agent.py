@@ -13,7 +13,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field
 
 from config import Settings
-from gemini_client import GeminiStructuredClient
+from gemini_client import GeminiStructuredClient, llm_agent
 from models import PnLSnapshot, SkillProposal
 from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
 from storage import BotStorage
@@ -125,13 +125,14 @@ class MetaBrainAgent:
             f"{json.dumps(context, indent=2, default=str)}\n\n"
             "Diagnose weaknesses or missed filters in the current playbook and output a SkillProposal JSON."
         )
-        proposal = self.gemini.generate_structured(
-            model=self.settings.gemini_brain_model,
-            system_instruction=SYSTEM_INSTRUCTION,
-            prompt=prompt,
-            schema_model=SkillProposal,
-            temperature=0.25,
-        )
+        with llm_agent("development", "skill_proposal"):
+            proposal = self.gemini.generate_structured(
+                model=self.settings.gemini_brain_model,
+                system_instruction=SYSTEM_INSTRUCTION,
+                prompt=prompt,
+                schema_model=SkillProposal,
+                temperature=0.25,
+            )
 
         proposal_id = datetime.now(timezone.utc).strftime("skill_%Y%m%d_%H%M%S")
         proposal_path = self.settings.proposals_dir / f"{proposal_id}.md"
@@ -559,18 +560,19 @@ class MetaBrainAgent:
                     "recent_cycles": self.storage.get_recent_cycles(limit=8),
                     "available_skills": sorted(valid_ids),
                 }
-                batch = self.gemini.generate_structured(
-                    model=self.settings.gemini_brain_model,
-                    system_instruction=(
-                        "Anda adalah Autonomous Trading Development Agent. Analisa histori order loss & win "
-                        "serta konteks market live (termasuk OB fakeout, SL sweep, whipsaw, RBR/DBD breakout, dan bias arah). "
-                        "Hasilkan 1-2 pelajaran JSON konkret dalam bahasa Indonesia di field `lessons`, di mana setiap item "
-                        "memiliki key: target_skill_id, pattern_type, title, evidence_summary, rule_adjustment."
-                    ),
-                    prompt=json.dumps(digest_ctx, indent=2, default=str),
-                    schema_model=AutoLessonBatch,
-                    temperature=0.25,
-                )
+                with llm_agent("development", "self_learning"):
+                    batch = self.gemini.generate_structured(
+                        model=self.settings.gemini_brain_model,
+                        system_instruction=(
+                            "Anda adalah Autonomous Trading Development Agent. Analisa histori order loss & win "
+                            "serta konteks market live (termasuk OB fakeout, SL sweep, whipsaw, RBR/DBD breakout, dan bias arah). "
+                            "Hasilkan 1-2 pelajaran JSON konkret dalam bahasa Indonesia di field `lessons`, di mana setiap item "
+                            "memiliki key: target_skill_id, pattern_type, title, evidence_summary, rule_adjustment."
+                        ),
+                        prompt=json.dumps(digest_ctx, indent=2, default=str),
+                        schema_model=AutoLessonBatch,
+                        temperature=0.25,
+                    )
                 used_llm = True
                 for item in batch.lessons[:2]:
                     tid = item.target_skill_id if item.target_skill_id in valid_ids else default_target

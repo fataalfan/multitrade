@@ -12,7 +12,8 @@ from agents.master_agent import merge_master_settings
 from agents.meta_brain_agent import MetaBrainAgent
 from agents.risk_agent import MoneyManagementAgent
 from config import Settings
-from gemini_client import GeminiStructuredClient
+from cost_governor import CostGovernor
+from gemini_client import GeminiStructuredClient, llm_agent
 from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
 from storage import BotStorage
 
@@ -119,6 +120,8 @@ def get_agents_roster(
         (master_cfg["modes"].get(mode) or {}).get("enabled")
     )
     decisions = storage.get_master_decisions(limit=1)
+    gov_status = CostGovernor(storage, settings.account_tz_offset_hours).status()
+    per_agent_usage = (gov_status.get("usage") or {}).get("per_agent") or {}
     for aid, prof in AGENT_PROFILES.items():
         st = statuses.get(aid) or {}
         if aid == "master_agent" and not master_active:
@@ -178,6 +181,8 @@ def get_agents_roster(
                     f"(terakhir audit {eff.get('closed_count', 0)} trade)."
                 )
 
+        agent_u = per_agent_usage.get(aid) or {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+        latest_rep = storage.get_agent_reports(agent_id=aid, limit=1)
         item: dict[str, Any] = {
             "id": aid,
             "name": prof["name"],
@@ -187,6 +192,8 @@ def get_agents_roster(
             "current_task": task,
             "last_output": last_out,
             "updated_at_utc": st.get("updated_at_utc"),
+            "usage_today": agent_u,
+            "latest_report": latest_rep[0] if latest_rep else None,
         }
         if aid == "master_agent":
             item["master"] = {
@@ -616,28 +623,29 @@ def chat_with_agent(
                     else settings.gemini_analyst_model
                 )
             )
-            if hasattr(gemini, "generate_chat"):
-                reply_text = gemini.generate_chat(
-                    model=model_name,
-                    system_instruction=full_system,
-                    messages=chat_messages,
-                    temperature=0.4,
-                )
-            else:
-                history_lines = "\n".join(
-                    f"{'User' if m['role'] == 'user' else prof['name']}: {m['content']}"
-                    for m in chat_messages[:-1]
-                )
-                prompt = (
-                    (f"### RIWAYAT CHAT ###\n{history_lines}\n\n" if history_lines else "")
-                    + f"### PESAN USER ###\n{text}"
-                )
-                reply_text = gemini.generate_text(
-                    model=model_name,
-                    system_instruction=full_system,
-                    prompt=prompt,
-                    temperature=0.4,
-                )
+            with llm_agent(agent_id, "user_chat"):
+                if hasattr(gemini, "generate_chat"):
+                    reply_text = gemini.generate_chat(
+                        model=model_name,
+                        system_instruction=full_system,
+                        messages=chat_messages,
+                        temperature=0.4,
+                    )
+                else:
+                    history_lines = "\n".join(
+                        f"{'User' if m['role'] == 'user' else prof['name']}: {m['content']}"
+                        for m in chat_messages[:-1]
+                    )
+                    prompt = (
+                        (f"### RIWAYAT CHAT ###\n{history_lines}\n\n" if history_lines else "")
+                        + f"### PESAN USER ###\n{text}"
+                    )
+                    reply_text = gemini.generate_text(
+                        model=model_name,
+                        system_instruction=full_system,
+                        prompt=prompt,
+                        temperature=0.4,
+                    )
             used_llm = True
         except Exception as exc:
             llm_error = f"{type(exc).__name__}: {str(exc)[:160]}"
