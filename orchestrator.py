@@ -12,7 +12,12 @@ from agents.meta_brain_agent import MetaBrainAgent
 from agents.news_agent import NewsResearchAgent
 from agents.pnl_agent import PnLAuditorAgent
 from agents.risk_agent import MoneyManagementAgent
-from config import Settings, apply_account_profile, apply_llm_profile
+from config import (
+    Settings,
+    apply_account_profile,
+    apply_guardrails_profile,
+    apply_llm_profile,
+)
 from gemini_client import GeminiStructuredClient
 from models import ExecutionResult, NewsAssessment, PnLSnapshot, RiskDecision, TradeSignal
 from mt5_bridge import MT5Bridge
@@ -31,29 +36,56 @@ class TradingOrchestrator:
         self.storage.ensure_default_mt5_account(settings)
         self._account_epoch = self.storage.get_mt5_account_epoch()
         self._llm_epoch = self.storage.get_llm_epoch()
+        self._guardrails_epoch = self.storage.get_guardrails_epoch()
         resolved = apply_account_profile(settings, self.storage.get_active_mt5_account())
         resolved = apply_llm_profile(resolved, self.storage.get_llm_settings())
+        resolved = apply_guardrails_profile(resolved, self.storage.get_guardrails_settings())
         self.settings = resolved
         self.mt5 = MT5Bridge(resolved)
         self.risk_agent = MoneyManagementAgent(resolved)
         self.pnl_agent = PnLAuditorAgent(self.mt5, self.storage)
         self._gemini: Optional[GeminiStructuredClient] = None
 
-    def _sync_llm_settings(self) -> None:
+    def _resolve_latest_settings(self) -> Settings:
+        resolved = apply_account_profile(self.base_settings, self.storage.get_active_mt5_account())
+        resolved = apply_llm_profile(resolved, self.storage.get_llm_settings())
+        return apply_guardrails_profile(resolved, self.storage.get_guardrails_settings())
+
+    def _sync_llm_settings(self) -> bool:
         llm_epoch = self.storage.get_llm_epoch()
         if llm_epoch != self._llm_epoch:
             self.settings = apply_llm_profile(self.settings, self.storage.get_llm_settings())
             self._llm_epoch = llm_epoch
             self._gemini = None
+            return True
+        return False
+
+    def _sync_guardrails_settings(self) -> bool:
+        guard_epoch = self.storage.get_guardrails_epoch()
+        if guard_epoch != self._guardrails_epoch:
+            self.settings = self._resolve_latest_settings()
+            self.mt5.settings = self.settings
+            self.risk_agent.settings = self.settings
+            self._guardrails_epoch = guard_epoch
+            logger.info(
+                "[GuardrailsSync] Update diterapkan: MaxDD=%.2f%% | Risk=%.2f%% | MaxSpread=%d | DryRun=%s",
+                self.settings.max_daily_loss_pct,
+                self.settings.risk_per_trade_pct,
+                self.settings.max_spread_points,
+                self.settings.dry_run,
+            )
+            return True
+        return False
 
     def sync_active_account(self, reconnect: bool = True) -> bool:
-        """Reload active saved MT5 account or AI model settings if switched from Web Dashboard."""
-        self._sync_llm_settings()
+        """Reload active saved MT5 account, AI model settings, or risk guardrails if changed from Web."""
+        llm_changed = self._sync_llm_settings()
+        guard_changed = self._sync_guardrails_settings()
         epoch = self.storage.get_mt5_account_epoch()
         if epoch == self._account_epoch:
-            return False
-        resolved = apply_account_profile(self.base_settings, self.storage.get_active_mt5_account())
-        resolved = apply_llm_profile(resolved, self.storage.get_llm_settings())
+            return llm_changed or guard_changed
+
+        resolved = self._resolve_latest_settings()
         was_connected = self.mt5._connected
         if was_connected:
             self.mt5.shutdown()

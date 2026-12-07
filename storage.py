@@ -1541,3 +1541,82 @@ class BotStorage:
                 (max(1, limit),),
             ).fetchall()
         return [float(r["net_pnl"]) for r in rows]
+
+
+    # ------------------------------------------------------------------
+    # Dynamic Drawdown & Risk Guardrails persistence
+    # ------------------------------------------------------------------
+    def get_guardrails_epoch(self) -> str:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'guardrails_epoch'"
+            ).fetchone()
+        return str(row["value"]) if row is not None else "0"
+
+    def get_guardrails_settings(self) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'guardrails_settings'"
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            data = json.loads(str(row["value"]))
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def save_guardrails_settings(self, overrides: dict[str, Any]) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'guardrails_settings'"
+            ).fetchone()
+            existing: dict[str, Any] = {}
+            if row is not None:
+                try:
+                    existing = json.loads(str(row["value"])) or {}
+                except Exception:
+                    existing = {}
+            merged = {**existing, **overrides, "updated_at_utc": datetime.now(timezone.utc).isoformat()}
+            cur_epoch_row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'guardrails_epoch'"
+            ).fetchone()
+            next_epoch = (
+                str(int(cur_epoch_row["value"]) + 1)
+                if cur_epoch_row is not None and str(cur_epoch_row["value"]).isdigit()
+                else "1"
+            )
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES ('guardrails_settings', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (json.dumps(merged),),
+            )
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES ('guardrails_epoch', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (next_epoch,),
+            )
+        return merged
+
+    def reset_guardrails_settings(self) -> None:
+        with self._connect() as conn:
+            cur_epoch_row = conn.execute(
+                "SELECT value FROM bot_state WHERE key = 'guardrails_epoch'"
+            ).fetchone()
+            next_epoch = (
+                str(int(cur_epoch_row["value"]) + 1)
+                if cur_epoch_row is not None and str(cur_epoch_row["value"]).isdigit()
+                else "1"
+            )
+            conn.execute("DELETE FROM bot_state WHERE key = 'guardrails_settings'")
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES ('guardrails_epoch', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (next_epoch,),
+            )

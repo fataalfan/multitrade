@@ -28,7 +28,14 @@ from agents.meta_brain_agent import MetaBrainAgent
 from agents.risk_agent import MoneyManagementAgent
 from analytics import _to_local, build_period_recaps_and_calendar, compute_trade_stats
 from backtester import HistoricalBacktester
-from config import Settings, apply_account_profile, apply_llm_profile
+from config import (
+    Settings,
+    apply_account_profile,
+    apply_guardrails_profile,
+    apply_llm_profile,
+    extract_guardrails_snapshot,
+    sanitize_guardrails_payload,
+)
 from gemini_client import GeminiStructuredClient, resolve_provider_and_base_url
 from indicators import compute_ema_series
 from mt5_bridge import MT5Bridge
@@ -149,6 +156,30 @@ class LlmSettingsUpdateRequest(BaseModel):
     brain_model: str = Field(min_length=1, max_length=120)
     fallback_model: str = Field(default="", max_length=120)
     test_connection: bool = True
+
+
+class GuardrailsUpdateRequest(BaseModel):
+    max_daily_loss_pct: Optional[float] = None
+    risk_per_trade_pct: Optional[float] = None
+    min_lot: Optional[float] = None
+    max_lot: Optional[float] = None
+    max_open_positions: Optional[int] = None
+    allow_second_entry_only_if_be: Optional[bool] = None
+    require_htf_alignment: Optional[bool] = None
+    max_spread_points: Optional[int] = None
+    min_rr_ratio: Optional[float] = None
+    trade_cooldown_minutes: Optional[int] = None
+    trade_cooldown_seconds: Optional[int] = None
+    be_trigger_points: Optional[int] = None
+    be_lock_points: Optional[int] = None
+    trailing_distance_points: Optional[int] = None
+    trailing_step_points: Optional[int] = None
+    hard_tp_points: Optional[int] = None
+    time_stop_no_progress_seconds: Optional[int] = None
+    time_stop_total_seconds: Optional[int] = None
+    session_start_utc: Optional[int] = None
+    session_end_utc: Optional[int] = None
+    dry_run: Optional[bool] = None
 
 
 _SESSION_COOKIE_NAME = "mt5_session"
@@ -346,7 +377,8 @@ def create_app(
 
     def _runtime_cfg() -> Settings:
         resolved = apply_account_profile(cfg, storage.get_active_mt5_account())
-        return apply_llm_profile(resolved, storage.get_llm_settings())
+        resolved = apply_llm_profile(resolved, storage.get_llm_settings())
+        return apply_guardrails_profile(resolved, storage.get_guardrails_settings())
 
     def _sanitized_llm_info(rcfg: Settings) -> dict[str, object]:
         prov, url = resolve_provider_and_base_url(
@@ -1315,6 +1347,42 @@ def create_app(
             "ok": True,
             "llm": _sanitized_llm_info(_runtime_cfg()),
             "test_reply": test_reply,
+        }
+
+    @app.get("/api/guardrails", dependencies=[Depends(verify_token)])
+    def get_guardrails_api() -> dict[str, object]:
+        rcfg = _runtime_cfg()
+        return {
+            "guardrails": extract_guardrails_snapshot(rcfg),
+            "defaults": extract_guardrails_snapshot(cfg),
+            "tz_offset_hours": rcfg.account_tz_offset_hours,
+            "has_overrides": storage.get_guardrails_settings() is not None,
+        }
+
+    @app.put("/api/guardrails", dependencies=[Depends(verify_token)])
+    def update_guardrails_api(body: GuardrailsUpdateRequest) -> dict[str, object]:
+        payload = body.model_dump(exclude_none=True)
+        cleaned = sanitize_guardrails_payload(payload)
+        if not cleaned:
+            raise HTTPException(status_code=400, detail="Tidak ada parameter guardrail yang valid untuk disimpan.")
+        storage.save_guardrails_settings(cleaned)
+        rcfg = _runtime_cfg()
+        return {
+            "ok": True,
+            "guardrails": extract_guardrails_snapshot(rcfg),
+            "defaults": extract_guardrails_snapshot(cfg),
+            "has_overrides": True,
+        }
+
+    @app.delete("/api/guardrails", dependencies=[Depends(verify_token)])
+    def reset_guardrails_api() -> dict[str, object]:
+        storage.reset_guardrails_settings()
+        rcfg = _runtime_cfg()
+        return {
+            "ok": True,
+            "guardrails": extract_guardrails_snapshot(rcfg),
+            "defaults": extract_guardrails_snapshot(cfg),
+            "has_overrides": False,
         }
 
     @app.get("/api/master/settings", dependencies=[Depends(verify_token)])

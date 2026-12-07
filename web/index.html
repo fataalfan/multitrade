@@ -449,10 +449,14 @@
       </div>
 
       <div class="side-box">
-        <div class="sec-title">Guardrails Aktif</div>
+        <div class="sec-title" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Guardrails Aktif</span>
+          <button type="button" style="padding:2px 7px;font-size:10.5px;" onclick="openGuardrailsModal()">⚙ Ubah</button>
+        </div>
         <div id="sidebar-guardrails">
           <div class="kpi-sub">Memuat guardrail...</div>
         </div>
+        <button type="button" class="btn-block" style="margin-top:8px;" onclick="openGuardrailsModal()">🛡️ Atur Drawdown &amp; Guardrails</button>
       </div>
     </aside>
 
@@ -506,7 +510,7 @@
               <div class="kpi-sub" id="kpi-floating">Floating: -</div>
             </div>
             <div class="card">
-              <h2>Drawdown Harian</h2>
+              <h2>Drawdown Harian <button type="button" class="pill amber" style="cursor:pointer;" onclick="openGuardrailsModal()" title="Ubah Batas Drawdown Harian &amp; Risk">⚙ Batas DD</button></h2>
               <div class="kpi-val" id="kpi-dd">-</div>
               <div class="kpi-sub" id="kpi-dd-limit">Kill-switch: -</div>
               <div class="progress"><div id="dd-bar" style="width:0%"></div></div>
@@ -1049,6 +1053,28 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="guardrails-modal">
+    <div class="modal-card" style="max-width:860px;">
+      <div class="modal-head">
+        <div>
+          <strong style="font-size:15px;">🛡️ Pengaturan Batas Drawdown, Risk &amp; Guardrails</strong>
+          <div class="kpi-sub">Perubahan disimpan ke database dan langsung aktif di web maupun mesin trading (~2 detik) tanpa restart container.</div>
+        </div>
+        <button onclick="closeGuardrailsModal()">✕ Tutup</button>
+      </div>
+
+      <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:12px;" id="guardrails-form-grid"></div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:14px;">
+        <button type="button" class="danger" onclick="resetGuardrailsSettings()">↺ Reset ke Default .env</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" onclick="closeGuardrailsModal()">Batal</button>
+          <button type="button" class="primary" id="btn-save-guardrails" onclick="saveGuardrailsSettings()">💾 Simpan &amp; Terapkan Langsung</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
@@ -1493,6 +1519,111 @@
       } finally {
         btn.disabled = false;
         btn.textContent = "💾 Tes & Simpan Pengaturan AI";
+      }
+    }
+
+    /* ================= GUARDRAILS & DRAWDOWN MODAL ================= */
+    const GUARDRAIL_GROUPS = [
+      {
+        title: "💰 Batas Drawdown, Risk & Modal",
+        fields: [
+          { k: "max_daily_loss_pct", label: "Batas Drawdown Harian / Kill-Switch (%)", t: "num", step: 0.1 },
+          { k: "risk_per_trade_pct", label: "Risk per Trade (%)", t: "num", step: 0.05 },
+          { k: "min_lot", label: "Lot Minimum", t: "num", step: 0.01 },
+          { k: "max_lot", label: "Lot Maksimum", t: "num", step: 0.01 },
+          { k: "max_open_positions", label: "Maks. Posisi Terbuka (Entry Baru)", t: "num", step: 1 },
+          { k: "min_rr_ratio", label: "Minimal Risk : Reward (R:R)", t: "num", step: 0.1 },
+          { k: "allow_second_entry_only_if_be", label: "Entry ke-2 wajib posisi #1 sudah BE+", t: "bool" },
+          { k: "require_htf_alignment", label: "Wajib HTF Alignment (H1/M5)", t: "bool" },
+          { k: "dry_run", label: "Mode Simulasi (DRY RUN / Tanpa Order Asli)", t: "bool" },
+        ],
+      },
+      {
+        title: "⚡ Proteksi Spread, Trailing, Time-Stop & Sesi",
+        fields: [
+          { k: "max_spread_points", label: "Maks. Spread Diizinkan (points)", t: "num", step: 1 },
+          { k: "be_trigger_points", label: "Trigger Auto-BE+ (points)", t: "num", step: 1 },
+          { k: "be_lock_points", label: "Kunci Profit BE+ (points)", t: "num", step: 1 },
+          { k: "trailing_distance_points", label: "Jarak Trailing SL (points)", t: "num", step: 1 },
+          { k: "trailing_step_points", label: "Step Geser Trailing SL (points)", t: "num", step: 1 },
+          { k: "hard_tp_points", label: "Target TP Awal (points)", t: "num", step: 10 },
+          { k: "trade_cooldown_seconds", label: "Cooldown Scalp Agresif (detik)", t: "num", step: 1 },
+          { k: "trade_cooldown_minutes", label: "Cooldown Mode Konservatif (menit)", t: "num", step: 1 },
+          { k: "time_stop_no_progress_seconds", label: "Time-Stop Stagnan tanpa BE+ (detik)", t: "num", step: 5 },
+          { k: "time_stop_total_seconds", label: "Time-Stop Maksimal tanpa BE+ (detik)", t: "num", step: 5 },
+          { k: "session_start_utc", label: "Jam Mulai Sesi (UTC 0-23; 21 = 04:00 WIB)", t: "num", step: 1 },
+          { k: "session_end_utc", label: "Jam Selesai Sesi (UTC 0-24; 21 = 24 Jam)", t: "num", step: 1 },
+        ],
+      },
+    ];
+
+    function renderGuardrailsForm(g, defs) {
+      const box = document.getElementById("guardrails-form-grid");
+      box.innerHTML = GUARDRAIL_GROUPS.map(grp => {
+        const rows = grp.fields.map(f => {
+          const val = g[f.k];
+          const defVal = defs ? defs[f.k] : val;
+          const id = `gf-${f.k}`;
+          let input = "";
+          if (f.t === "bool") {
+            input = `<input type="checkbox" id="${id}" data-gkey="${f.k}" data-gtype="bool" ${val ? "checked" : ""} />`;
+          } else {
+            input = `<input type="number" id="${id}" step="${f.step}" data-gkey="${f.k}" data-gtype="num" value="${escapeHtml(val)}" title="Default .env: ${escapeHtml(defVal)}" style="width:82px;" />`;
+          }
+          return `<label class="cat-param-item"><span>${escapeHtml(f.label)}</span>${input}</label>`;
+        }).join("");
+        return `<div class="card" style="margin:0;"><h2><span>${grp.title}</span></h2>${rows}</div>`;
+      }).join("");
+    }
+
+    async function openGuardrailsModal() {
+      document.getElementById("guardrails-modal").classList.add("open");
+      try {
+        const res = await apiFetch("/api/guardrails");
+        renderGuardrailsForm(res.guardrails || {}, res.defaults || {});
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    function closeGuardrailsModal() {
+      document.getElementById("guardrails-modal").classList.remove("open");
+    }
+
+    async function saveGuardrailsSettings() {
+      const payload = {};
+      document.querySelectorAll("#guardrails-form-grid [data-gkey]").forEach(el => {
+        const k = el.getAttribute("data-gkey");
+        const t = el.getAttribute("data-gtype");
+        payload[k] = t === "bool" ? el.checked : Number(el.value);
+      });
+      const btn = document.getElementById("btn-save-guardrails");
+      btn.disabled = true;
+      try {
+        const res = await apiFetch("/api/guardrails", {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+        const g = res.guardrails || {};
+        showToast(`Guardrails disimpan! Max DD=${g.max_daily_loss_pct}% | Risk=${g.risk_per_trade_pct}% | Spread=${g.max_spread_points}p`);
+        closeGuardrailsModal();
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal simpan guardrails: ${err.message}`, true);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function resetGuardrailsSettings() {
+      if (!confirm("Kembalikan seluruh batas drawdown & guardrails ke pengaturan awal .env?")) return;
+      try {
+        await apiFetch("/api/guardrails", { method: "DELETE" });
+        showToast("Guardrails dikembalikan ke default .env.");
+        await openGuardrailsModal();
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal reset guardrails: ${err.message}`, true);
       }
     }
 

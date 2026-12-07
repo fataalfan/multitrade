@@ -189,3 +189,72 @@ def apply_llm_profile(settings: Settings, profile: dict[str, Any] | None) -> Set
         gemini_brain_model=brain_model,
         gemini_fallback_model=fallback_model,
     )
+
+
+
+GUARDRAIL_FIELD_SPECS: dict[str, tuple[str, float, float]] = {
+    "max_daily_loss_pct": ("float", 0.2, 50.0),
+    "risk_per_trade_pct": ("float", 0.05, 10.0),
+    "min_lot": ("float", 0.01, 10.0),
+    "max_lot": ("float", 0.01, 100.0),
+    "max_open_positions": ("int", 1, 10),
+    "allow_second_entry_only_if_be": ("bool", 0, 1),
+    "require_htf_alignment": ("bool", 0, 1),
+    "max_spread_points": ("int", 5, 500),
+    "min_rr_ratio": ("float", 0.5, 10.0),
+    "trade_cooldown_minutes": ("int", 0, 120),
+    "trade_cooldown_seconds": ("int", 0, 1800),
+    "be_trigger_points": ("int", 10, 500),
+    "be_lock_points": ("int", 0, 200),
+    "trailing_distance_points": ("int", 10, 500),
+    "trailing_step_points": ("int", 5, 200),
+    "hard_tp_points": ("int", 50, 5000),
+    "time_stop_no_progress_seconds": ("int", 15, 3600),
+    "time_stop_total_seconds": ("int", 30, 7200),
+    "session_start_utc": ("int", 0, 23),
+    "session_end_utc": ("int", 0, 24),
+    "dry_run": ("bool", 0, 1),
+}
+
+
+def sanitize_guardrails_payload(raw: dict[str, Any]) -> dict[str, Any]:
+    """Validate and clamp incoming guardrail overrides into safe Settings types."""
+    cleaned: dict[str, Any] = {}
+    for key, (kind, lo, hi) in GUARDRAIL_FIELD_SPECS.items():
+        if key not in raw or raw[key] is None:
+            continue
+        val = raw[key]
+        try:
+            if kind == "bool":
+                if isinstance(val, str):
+                    cleaned[key] = val.strip().lower() in {"1", "true", "yes", "on"}
+                else:
+                    cleaned[key] = bool(val)
+            elif kind == "int":
+                cleaned[key] = max(int(lo), min(int(hi), int(float(val))))
+            else:
+                cleaned[key] = round(max(float(lo), min(float(hi), float(val))), 4)
+        except (TypeError, ValueError):
+            continue
+    if "min_lot" in cleaned and "max_lot" in cleaned and cleaned["max_lot"] < cleaned["min_lot"]:
+        cleaned["max_lot"] = cleaned["min_lot"]
+    return cleaned
+
+
+def apply_guardrails_profile(settings: Settings, profile: dict[str, Any] | None) -> Settings:
+    """Return a Settings copy overridden by saved web risk/drawdown/guardrail settings."""
+    if not profile:
+        return settings
+    updates = sanitize_guardrails_payload(profile)
+    if not updates:
+        return settings
+    if "min_lot" in updates and "max_lot" not in updates and updates["min_lot"] > settings.max_lot:
+        updates["max_lot"] = updates["min_lot"]
+    if "max_lot" in updates and "min_lot" not in updates and updates["max_lot"] < settings.min_lot:
+        updates["min_lot"] = updates["max_lot"]
+    return replace(settings, **updates)
+
+
+def extract_guardrails_snapshot(settings: Settings) -> dict[str, Any]:
+    """Extract current editable guardrail fields from a resolved Settings object."""
+    return {key: getattr(settings, key) for key in GUARDRAIL_FIELD_SPECS}
