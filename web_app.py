@@ -1144,7 +1144,7 @@ def create_app(
 
     @app.post("/api/actions/news-check", dependencies=[Depends(verify_token)])
     def trigger_news_check() -> dict[str, object]:
-        orch = TradingOrchestrator(cfg)
+        orch = TradingOrchestrator(_runtime_cfg())
         try:
             res = orch.run_news_research()
             return {"ok": True, "news": res.model_dump()}
@@ -1153,7 +1153,7 @@ def create_app(
 
     @app.post("/api/actions/pnl-report", dependencies=[Depends(verify_token)])
     def trigger_pnl_report() -> dict[str, object]:
-        orch = TradingOrchestrator(cfg)
+        orch = TradingOrchestrator(_runtime_cfg())
         try:
             snap = orch.run_pnl_monitor()
             return {"ok": True, "pnl": snap.model_dump()}
@@ -1219,7 +1219,7 @@ def create_app(
 
     @app.post("/api/actions/run-once", dependencies=[Depends(verify_token)])
     def trigger_run_once(body: RunOnceRequest) -> dict[str, object]:
-        orch = TradingOrchestrator(cfg)
+        orch = TradingOrchestrator(_runtime_cfg())
         try:
             res = orch.run_trading_cycle(bypass_prefilter=body.bypass_prefilter)
             return {"ok": True, "result": res}
@@ -1230,7 +1230,7 @@ def create_app(
 
     @app.post("/api/actions/evolve-skill", dependencies=[Depends(verify_token)])
     def trigger_evolve_skill() -> dict[str, object]:
-        orch = TradingOrchestrator(cfg)
+        orch = TradingOrchestrator(_runtime_cfg())
         try:
             res = orch.run_meta_brain()
             return {"ok": True, "proposal": res}
@@ -1393,11 +1393,31 @@ def create_app(
     def trigger_self_learning(body: SelfLearnRequest) -> dict[str, object]:
         rcfg = _runtime_cfg()
         gemini = _optional_gemini(rcfg)
+        ext_trades: list[dict[str, Any]] = []
+        bridge = mk_bridge(rcfg)
+        try:
+            bridge.connect()
+            closed = bridge.get_closed_trades(days=30, magic_only=False, all_symbols=True)
+            ext_trades = [t.model_dump() for t in closed]
+        except Exception:
+            ext_trades = []
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
         brain = MetaBrainAgent(rcfg, gemini, storage)
         try:
-            res = brain.run_self_learning(auto_apply=body.auto_apply, use_llm=gemini is not None)
+            res = brain.run_self_learning(
+                auto_apply=body.auto_apply,
+                use_llm=gemini is not None,
+                external_trades=ext_trades or None,
+            )
             return {"ok": True, "learning": res}
         except Exception as exc:
+            storage.update_agent_status(
+                "development", "ACTIVE", "Siap riset mandiri", last_output=f"Error: {str(exc)[:140]}"
+            )
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.websocket("/ws/ticks")

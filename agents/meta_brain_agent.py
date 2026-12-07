@@ -1,30 +1,38 @@
-"""Agent 5: Meta-Brain / Skill Developer Agent that evolves the XAUUSD analytical playbook."""
+"""Agent 5: Meta-Brain / Development & Self-Learning Agent."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
-import hashlib
+
 from pydantic import BaseModel, Field
 
 from config import Settings
 from gemini_client import GeminiStructuredClient
 from models import PnLSnapshot, SkillProposal
-from skill_manager import SkillManager
+from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
 from storage import BotStorage
+
+logger = logging.getLogger("xauusd_bot.meta_brain")
 
 
 class AutoLessonItem(BaseModel):
     """Structured autonomous lesson produced by the Development Agent."""
 
-    target_skill_id: str = Field(description="Skill ID to adapt, e.g. smc, snr, price_action, momentum_ema, strict_execution_rules.")
-    pattern_type: str = Field(description="Short tag like OB_FAKEOUT_SWEEP, FALSE_BOUNCE, CHOPPY_WHIPSAW, WIN_EDGE.")
+    target_skill_id: str = Field(
+        description="Skill ID to adapt (e.g. smc, snr, price_action, momentum_ema, strict_execution_rules, chart_patterns, candlestick_patterns, rbr_dbd)."
+    )
+    pattern_type: str = Field(
+        description="Short uppercase tag like OB_FAKEOUT_SWEEP, FALSE_BOUNCE_SNR, WICK_WHIPSAW_PA, LOW_WINRATE_GUARD, SIDE_IMBALANCE_TRAP, WIN_EDGE."
+    )
     title: str = Field(description="Concise Indonesian title of the market trap or edge discovered.")
     evidence_summary: str = Field(description="Concrete data evidence from recent executed/historical trades.")
-    rule_adjustment: str = Field(description="Actionable rule change to apply to the skill playbook.")
+    rule_adjustment: str = Field(description="Actionable rule change in Indonesian to apply to the skill playbook.")
 
 
 class AutoLessonBatch(BaseModel):
@@ -41,8 +49,48 @@ Important rules:
 4. Keep changes surgical and justified directly by the data."""
 
 
+def _infer_category_from_comment(comment: str, valid_ids: set[str], default_id: str = "smc") -> str:
+    """Infer strategy category ID from an MT5 or backtest order comment."""
+    raw = str(comment or "").strip()
+    up = raw.upper()
+    if raw.startswith("[BACKTEST:") and "]" in raw:
+        cid = raw.split("]", 1)[0].replace("[BACKTEST:", "").strip()
+        return cid if cid in valid_ids else default_id
+
+    prefix_map = (
+        ("STRICT_EXECUTION_RULES", "strict_execution_rules"),
+        ("STRICT_", "strict_execution_rules"),
+        ("CANDLESTICK_PATTERNS", "candlestick_patterns"),
+        ("CANDLESTICK_", "candlestick_patterns"),
+        ("CHART_PATTERNS", "chart_patterns"),
+        ("CHART_", "chart_patterns"),
+        ("MOMENTUM_EMA", "momentum_ema"),
+        ("MOMENTUM_", "momentum_ema"),
+        ("PRICE_ACTION", "price_action"),
+        ("RBR_DBD", "rbr_dbd"),
+        ("RBR", "rbr_dbd"),
+        ("DBD", "rbr_dbd"),
+        ("AGGRESSIVE_VELOCITY_FSM", "aggressive_velocity_fsm"),
+        ("FSM", "aggressive_velocity_fsm"),
+        ("LAYERING", "layering"),
+        ("LAYER", "layering"),
+        ("TP_TRAILING", "tp_trailing"),
+        ("SMC", "smc"),
+        ("SNR", "snr"),
+        ("PA_", "price_action"),
+        ("AI_", "strict_execution_rules"),
+    )
+    for prefix, target in prefix_map:
+        if up.startswith(prefix) and target in valid_ids:
+            return target
+    for cid in valid_ids:
+        if cid.upper() in up:
+            return cid
+    return default_id if default_id in valid_ids else next(iter(valid_ids))
+
+
 class MetaBrainAgent:
-    """Reviews PnL + cycle history and generates sandboxed skill improvement proposals."""
+    """Reviews PnL + trade history + cycle logs and evolves skills safely."""
 
     def __init__(
         self,
@@ -57,7 +105,7 @@ class MetaBrainAgent:
     def generate_proposal(self, pnl: PnLSnapshot) -> tuple[str, Path, SkillProposal]:
         """Analyze recent trades & cycles and save a new skill proposal for human review."""
         if self.gemini is None:
-            raise RuntimeError("GeminiStructuredClient belum diinisialisasi untuk Meta-Brain.")
+            raise RuntimeError("AI client (Gemini/Sumopod) belum terkonfigurasi untuk Meta-Brain.")
         skill_mgr = SkillManager(self.settings)
         current_skill = skill_mgr.build_combined_conservative_playbook()
         recent_cycles = self.storage.get_recent_cycles(limit=30)
@@ -72,7 +120,7 @@ class MetaBrainAgent:
             "### CURRENT ACTIVE SKILL PLAYBOOK ###\n"
             f"{current_skill}\n\n"
             "### RECENT PERFORMANCE & EXECUTION JOURNAL ###\n"
-            f"{json.dumps(context, indent=2)}\n\n"
+            f"{json.dumps(context, indent=2, default=str)}\n\n"
             "Diagnose weaknesses or missed filters in the current playbook and output a SkillProposal JSON."
         )
         proposal = self.gemini.generate_structured(
@@ -148,14 +196,29 @@ class MetaBrainAgent:
         param_updates: dict[str, Any] = {}
         pat = str(lesson.get("pattern_type") or "").upper()
         cur_params = dict(cat.get("params") or {})
-        if target_id == "smc" and pat == "OB_FAKEOUT_SWEEP":
+
+        # Tightening parameter safeguards only — never loosen hard risk limits
+        if target_id == "smc" and pat in {"OB_FAKEOUT_SWEEP", "LOW_WINRATE_GUARD", "SIDE_IMBALANCE_TRAP"}:
             param_updates["require_ob_fvg_overlap"] = True
             param_updates["check_opposing_m5"] = True
-        elif target_id == "snr" and pat == "FALSE_BOUNCE_SNR":
+            if pat != "OB_FAKEOUT_SWEEP":
+                param_updates["require_htf_alignment"] = True
+        elif target_id == "snr" and pat in {"FALSE_BOUNCE_SNR", "LOW_WINRATE_GUARD"}:
             param_updates["require_bounce_confirmation"] = True
-        elif target_id == "price_action" and pat == "WICK_WHIPSAW_PA":
+        elif target_id == "price_action" and pat in {"WICK_WHIPSAW_PA", "LOW_WINRATE_GUARD"}:
             cur_ratio = float(cur_params.get("min_wick_ratio", 1.6))
             param_updates["min_wick_ratio"] = round(min(2.4, cur_ratio + 0.15), 2)
+        elif target_id == "candlestick_patterns" and pat in {"WICK_WHIPSAW_PA", "LOW_WINRATE_GUARD", "SIDE_IMBALANCE_TRAP"}:
+            param_updates["require_trend_context"] = True
+            cur_ratio = float(cur_params.get("min_wick_ratio", 2.0))
+            param_updates["min_wick_ratio"] = round(min(2.5, cur_ratio + 0.1), 2)
+        elif target_id == "chart_patterns" and pat in {"LOW_WINRATE_GUARD", "SIDE_IMBALANCE_TRAP", "OVERTRADING_CLUSTER"}:
+            param_updates["require_htf_alignment"] = True
+        elif target_id == "rbr_dbd" and pat in {"LOW_WINRATE_GUARD", "SIDE_IMBALANCE_TRAP", "OVERTRADING_CLUSTER"}:
+            param_updates["agg_require_htf_alignment"] = True
+            param_updates["agg_require_retest"] = True
+        elif target_id == "strict_execution_rules" and pat in {"LOW_WINRATE_GUARD", "OB_FAKEOUT_SWEEP"}:
+            param_updates["require_fresh_poi"] = True
 
         skill_mgr.update_category(
             target_id,
@@ -164,53 +227,117 @@ class MetaBrainAgent:
         )
         return True
 
+    def _collect_audit_trades(
+        self,
+        *,
+        valid_ids: set[str],
+        external_trades: Optional[list[dict[str, Any]]] = None,
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Collect closed trades across live scalp DB, live MT5 deals, cached PnL snapshots, and backtest."""
+        eff = self.storage.get_effectiveness_metrics(limit=150)
+        scalp_closed = [r for r in eff.get("recent_trades", []) if r.get("status") == "CLOSED"]
+
+        merged: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+        sources_used: list[str] = []
+
+        if scalp_closed:
+            sources_used.append("live_scalp")
+            for r in scalp_closed:
+                ticket_s = str(r.get("ticket") or "")
+                time_s = str(r.get("closed_at_utc") or r.get("opened_at_utc") or "")
+                seen_keys.add((ticket_s, time_s[:16]))
+                merged.append(dict(r))
+
+        # External live MT5 deals + cached latest PnL recent_trades
+        mt5_pool: list[dict[str, Any]] = []
+        if external_trades:
+            mt5_pool.extend(dict(t) for t in external_trades)
+        else:
+            latest_pnl = self.storage.get_latest_pnl()
+            if latest_pnl and latest_pnl.recent_trades:
+                mt5_pool.extend(t.model_dump() for t in latest_pnl.recent_trades)
+
+        mt5_added = 0
+        for t in mt5_pool:
+            ticket_s = str(t.get("ticket") or t.get("order_id") or "")
+            time_s = str(t.get("time_utc") or "")
+            if ticket_s and (ticket_s, time_s[:16]) in seen_keys:
+                continue
+            seen_keys.add((ticket_s, time_s[:16]))
+            pnl_val = float(t.get("net_pnl") or t.get("profit") or 0.0)
+            cm = str(t.get("comment") or "")
+            cid = _infer_category_from_comment(cm, valid_ids)
+            merged.append(
+                {
+                    "ticket": int(t.get("ticket") or 0),
+                    "strategy_category": cid,
+                    "side": str(t.get("side") or "").upper(),
+                    "volume": float(t.get("volume") or 0.0),
+                    "net_pnl": pnl_val,
+                    "hold_seconds": 120.0,
+                    "exit_reason": "TP_HIT" if pnl_val > 0 else ("SL_HIT" if pnl_val < 0 else "CLOSED"),
+                    "closed_at_utc": time_s,
+                    "comment": cm,
+                }
+            )
+            mt5_added += 1
+        if mt5_added > 0:
+            sources_used.append("mt5_history")
+
+        # Fallback to backtest history if no live/MT5 trades exist
+        if not merged:
+            bt_records = self.storage.get_backtest_trades(days=120)
+            if bt_records:
+                sources_used.append("backtest_history")
+                for rec in bt_records[:250]:
+                    cm = str(rec.comment or "")
+                    cid = _infer_category_from_comment(cm, valid_ids)
+                    reason = cm.split("]", 1)[1].strip() if "]" in cm else "CLOSED"
+                    merged.append(
+                        {
+                            "ticket": rec.ticket,
+                            "strategy_category": cid,
+                            "side": str(rec.side).upper(),
+                            "volume": float(rec.volume),
+                            "net_pnl": rec.net_pnl,
+                            "hold_seconds": 60.0,
+                            "exit_reason": reason or "CLOSED",
+                            "closed_at_utc": rec.time_utc,
+                            "comment": cm,
+                        }
+                    )
+
+        source_label = "+".join(sources_used) if sources_used else "system_audit"
+        return merged, source_label
+
     def run_self_learning(
         self,
         *,
         auto_apply: bool = True,
         use_llm: bool = True,
+        external_trades: Optional[list[dict[str, Any]]] = None,
     ) -> dict[str, Any]:
-        """Audit executed & historical trades to learn from traps (e.g. OB fakeout / SL sweep) and adapt skills."""
+        """Audit live MT5 deals, scalp history, backtests, and cycles to detect traps & adapt skills."""
         self.storage.update_agent_status(
             "development",
             "WORKING",
-            "Menganalisis riwayat order untuk mendeteksi pola OB fakeout, SL sweep & whipsaw...",
+            "Menganalisis riwayat order MT5, pola fakeout/whipsaw & performa skill...",
         )
         skill_mgr = SkillManager(self.settings)
-        valid_ids = {c["id"] for c in skill_mgr.list_categories()}
+        all_cats = skill_mgr.list_categories()
+        valid_ids = {c["id"] for c in all_cats}
+        entry_ids = [c["id"] for c in all_cats if c.get("enabled") and c["id"] not in MANAGEMENT_CATEGORY_IDS]
+        default_target = entry_ids[0] if entry_ids else "smc"
 
-        eff = self.storage.get_effectiveness_metrics(limit=100)
-        closed_live = [r for r in eff.get("recent_trades", []) if r.get("status") == "CLOSED"]
-        source_label = "live_scalp"
-
-        # Fallback to backtest history if live scalp closed trades are still empty
-        if not closed_live:
-            bt_records = self.storage.get_backtest_trades(days=120)
-            if bt_records:
-                source_label = "backtest_history"
-                for rec in bt_records[:250]:
-                    # Comment format: [BACKTEST:<cat>] <exit_reason>
-                    cat_id = "smc"
-                    reason = "CLOSED"
-                    cm = str(rec.comment or "")
-                    if cm.startswith("[BACKTEST:") and "]" in cm:
-                        head, tail = cm.split("]", 1)
-                        cat_id = head.replace("[BACKTEST:", "").strip() or "smc"
-                        reason = tail.strip() or "CLOSED"
-                    closed_live.append(
-                        {
-                            "ticket": rec.ticket,
-                            "strategy_category": cat_id,
-                            "side": rec.side,
-                            "net_pnl": rec.net_pnl,
-                            "hold_seconds": 60.0,
-                            "exit_reason": reason,
-                        }
-                    )
+        closed_live, source_label = self._collect_audit_trades(
+            valid_ids=valid_ids,
+            external_trades=external_trades,
+        )
 
         by_cat: dict[str, list[dict[str, Any]]] = {}
         for r in closed_live:
-            cid = str(r.get("strategy_category") or "smc")
+            cid = str(r.get("strategy_category") or default_target)
             by_cat.setdefault(cid, []).append(r)
 
         candidates: list[dict[str, Any]] = []
@@ -219,28 +346,36 @@ class MetaBrainAgent:
             digest = hashlib.sha1(f"{target}:{pat}:{salt}".encode("utf-8")).hexdigest()[:8]
             return f"lsn_{target}_{pat.lower()[:12]}_{digest}"
 
-        # Deterministic Pattern Detection (always works even offline)
+        # 1. Deterministic Per-Category Pattern Detection
         for cid, rows in by_cat.items():
-            target_id = cid if cid in valid_ids else "smc"
-            sl_rows = [r for r in rows if str(r.get("exit_reason") or "").upper() == "SL_HIT"]
-            fast_sl = [r for r in sl_rows if float(r.get("hold_seconds") or 999) <= 180.0]
+            target_id = cid if cid in valid_ids else default_target
+            sl_rows = [
+                r for r in rows
+                if str(r.get("exit_reason") or "").upper() == "SL_HIT" or float(r.get("net_pnl") or 0.0) < 0
+            ]
+            explicit_fast_sl = [
+                r for r in rows
+                if str(r.get("exit_reason") or "").upper() == "SL_HIT"
+                and float(r.get("hold_seconds") or 999) <= 180.0
+            ]
             stag_rows = [
                 r for r in rows if "TIME_STOP" in str(r.get("exit_reason") or "").upper()
             ]
             wins = [r for r in rows if float(r.get("net_pnl") or 0.0) > 0]
             total = len(rows)
             wr = round((len(wins) / total) * 100.0, 1) if total else 0.0
+            net_cat = round(sum(float(r.get("net_pnl") or 0.0) for r in rows), 2)
 
-            if target_id in ("smc", "strict_execution_rules") and len(fast_sl) >= 2:
-                tickets = [int(r.get("ticket") or 0) for r in fast_sl[:8]]
+            if target_id in ("smc", "strict_execution_rules") and len(explicit_fast_sl) >= 2:
+                tickets = [int(r.get("ticket") or 0) for r in explicit_fast_sl[:8]]
                 candidates.append(
                     {
-                        "lesson_id": _make_id(target_id, "OB_FAKEOUT_SWEEP", str(len(fast_sl) // 2)),
+                        "lesson_id": _make_id(target_id, "OB_FAKEOUT_SWEEP", str(len(explicit_fast_sl) // 2)),
                         "target_skill_id": target_id,
                         "pattern_type": "OB_FAKEOUT_SWEEP",
                         "title": "Deteksi Tipuan Order Block (OB Fakeout / Liquidity Sweep SL)",
                         "evidence_summary": (
-                            f"{len(fast_sl)} order {target_id.upper()} terkena SL cepat (<=180s) "
+                            f"{len(explicit_fast_sl)} order {target_id.upper()} terkena SL cepat (<=180s) "
                             f"dari {total} trade ({source_label}, WR {wr}%)."
                         ),
                         "rule_adjustment": (
@@ -259,7 +394,7 @@ class MetaBrainAgent:
                         "pattern_type": "FALSE_BOUNCE_SNR",
                         "title": "False Bounce / Stop-Hunt di Area Support & Resistance",
                         "evidence_summary": (
-                            f"{len(sl_rows)} order SNR terkena SL dari {total} trade ({source_label}, WR {wr}%)."
+                            f"{len(sl_rows)} order SNR rugi/SL dari {total} trade ({source_label}, WR {wr}%)."
                         ),
                         "rule_adjustment": (
                             "Aktifkan konfirmasi pantulan (require_bounce_confirmation=true) dan hindari entry pada "
@@ -268,20 +403,20 @@ class MetaBrainAgent:
                         "source_tickets": tickets,
                     }
                 )
-            elif target_id == "price_action" and len(sl_rows) >= 3 and wr < 52.0:
+            elif target_id in ("price_action", "candlestick_patterns") and len(sl_rows) >= 3 and wr < 52.0:
                 tickets = [int(r.get("ticket") or 0) for r in sl_rows[:8]]
                 candidates.append(
                     {
                         "lesson_id": _make_id(target_id, "WICK_WHIPSAW_PA", str(len(sl_rows) // 3)),
                         "target_skill_id": target_id,
                         "pattern_type": "WICK_WHIPSAW_PA",
-                        "title": "Whipsaw Candle Rejection / Pin Bar Lemah",
+                        "title": "Whipsaw Candle Rejection / Sinyal Candlestick Kontra-Tren",
                         "evidence_summary": (
-                            f"{len(sl_rows)} SL hit pada Price Action ({total} trade, WR {wr}%, {source_label})."
+                            f"{len(sl_rows)} loss pada {target_id} ({total} trade, WR {wr}%, {source_label})."
                         ),
                         "rule_adjustment": (
-                            "Perketat rasio ekor Pin Bar (min_wick_ratio naik bertahap) dan prioritaskan "
-                            "Engulfing/Pin Bar yang muncul dekat zona POI/SNR searah bias HTF."
+                            "Perketat rasio wick candlestick & wajibkan konteks tren (require_trend_context=true); "
+                            "utamakan pola dekat zona POI/SNR searah bias HTF."
                         ),
                         "source_tickets": tickets,
                     }
@@ -306,33 +441,137 @@ class MetaBrainAgent:
                     }
                 )
 
-        # Optional Gemini enrichment when API client is available and trade data exists
-        if use_llm and self.gemini is not None and closed_live:
+            # Universal Low-Winrate Guard across all active skills (including MT5 real history, RBR/DBD, Chart Patterns)
+            if total >= 4 and (wr < 45.0 or (len(sl_rows) >= 3 and net_cat < 0)):
+                tickets = [int(r.get("ticket") or 0) for r in sl_rows[:8]]
+                candidates.append(
+                    {
+                        "lesson_id": _make_id(target_id, "LOW_WINRATE_GUARD", f"{total // 4}_{int(wr // 10)}"),
+                        "target_skill_id": target_id,
+                        "pattern_type": "LOW_WINRATE_GUARD",
+                        "title": f"Filter Ketat Winrate Rendah pada {target_id.upper()}",
+                        "evidence_summary": (
+                            f"Audit {total} trade {target_id}: WR {wr}%, Net {net_cat:+.2f} ({source_label})."
+                        ),
+                        "rule_adjustment": (
+                            "Aktifkan penyaringan tren HTF (require_htf_alignment=true) & wajibkan konfirmasi "
+                            "candle/retest sebelum entry untuk memangkas false signal."
+                        ),
+                        "source_tickets": tickets,
+                    }
+                )
+
+        # 2. Global Portfolio-Level Audits across closed_live (BUY vs SELL skew + high-WR edge)
+        if len(closed_live) >= 4:
+            for side_tag in ("BUY", "SELL"):
+                side_rows = [r for r in closed_live if str(r.get("side") or "").upper() == side_tag]
+                if len(side_rows) >= 4:
+                    swins = sum(1 for r in side_rows if float(r.get("net_pnl") or 0.0) > 0)
+                    swr = round((swins / len(side_rows)) * 100.0, 1)
+                    snet = round(sum(float(r.get("net_pnl") or 0.0) for r in side_rows), 2)
+                    if swr <= 30.0 and snet < 0:
+                        target_skew = "chart_patterns" if "chart_patterns" in valid_ids else default_target
+                        candidates.append(
+                            {
+                                "lesson_id": _make_id(target_skew, "SIDE_IMBALANCE_TRAP", f"{side_tag}_{len(side_rows) // 4}"),
+                                "target_skill_id": target_skew,
+                                "pattern_type": "SIDE_IMBALANCE_TRAP",
+                                "title": f"Ketidakseimbangan Arah {side_tag} Melawan Arus Utama",
+                                "evidence_summary": (
+                                    f"Posisi {side_tag} mencatat {len(side_rows)} trade dengan WR {swr}% & Net {snet:+.2f} ({source_label})."
+                                ),
+                                "rule_adjustment": (
+                                    f"Batasi entry {side_tag} saat struktur H1 berlawanan; wajibkan HTF alignment "
+                                    "dan hindari counter-trend setup tanpa konfirmasi liquidity sweep kuat."
+                                ),
+                                "source_tickets": [int(r.get("ticket") or 0) for r in side_rows[:6]],
+                            }
+                        )
+
+            total_wins = sum(1 for r in closed_live if float(r.get("net_pnl") or 0.0) > 0)
+            overall_wr = round((total_wins / len(closed_live)) * 100.0, 1)
+            overall_net = round(sum(float(r.get("net_pnl") or 0.0) for r in closed_live), 2)
+            if not candidates and overall_wr >= 55.0 and overall_net > 0:
+                best_cid = max(
+                    by_cat.items(),
+                    key=lambda kv: sum(float(x.get("net_pnl") or 0.0) for x in kv[1]),
+                )[0]
+                target_edge = best_cid if best_cid in valid_ids else default_target
+                candidates.append(
+                    {
+                        "lesson_id": _make_id(target_edge, "WIN_EDGE_REINFORCE", str(len(closed_live) // 5)),
+                        "target_skill_id": target_edge,
+                        "pattern_type": "WIN_EDGE",
+                        "title": f"Konsistensi Edge Positif ({overall_wr}% WR)",
+                        "evidence_summary": (
+                            f"Audit {len(closed_live)} trade ({source_label}): WR {overall_wr}%, Total Net {overall_net:+.2f}."
+                        ),
+                        "rule_adjustment": (
+                            "Pertahankan disiplin eksekusi searah struktur dominan, kunci BE+ tepat waktu, dan "
+                            "optimalkan TP Trailing / Smart Layering hanya saat momentum berjalan searah."
+                        ),
+                        "source_tickets": [],
+                    }
+                )
+
+        # 3. Proactive Market & Playbook Audit when zero closed trades exist anywhere yet
+        smc_state = self.storage.get_smc_state() or {}
+        latest_news = self.storage.get_latest_news()
+        if not closed_live and not candidates:
+            h1_b = smc_state.get("h1_bias", "NEUTRAL")
+            m5_b = smc_state.get("m5_bias", "NEUTRAL")
+            news_info = f"{latest_news.risk_level}/{latest_news.macro_bias}" if latest_news else "BELUM_DIPINDAI"
+            candidates.append(
+                {
+                    "lesson_id": _make_id(default_target, "PROACTIVE_AUDIT", f"{h1_b}_{m5_b}"),
+                    "target_skill_id": default_target,
+                    "pattern_type": "PROACTIVE_AUDIT",
+                    "title": f"Audit Kesiapan Live Market (H1={h1_b}, M5={m5_b})",
+                    "evidence_summary": (
+                        f"Belum ada histori close order; kondisi live H1={h1_b}, M5={m5_b}, News={news_info}."
+                    ),
+                    "rule_adjustment": (
+                        "Prioritaskan entry searah bias dominan H1/M5 setelah konfirmasi candle tertutup + spread terkendali; "
+                        "hindari kejar harga sebelum konfirmasi retest atau breakout valid."
+                    ),
+                    "source_tickets": [],
+                }
+            )
+
+        # 4. Optional LLM Deep Audit (runs on trades OR live context; never silently breaks offline fallback)
+        used_llm = False
+        llm_error: Optional[str] = None
+        if use_llm and self.gemini is not None:
             try:
                 digest_ctx = {
                     "source": source_label,
                     "total_analyzed": len(closed_live),
                     "recent_losses": [
                         r for r in closed_live if float(r.get("net_pnl") or 0.0) < 0
-                    ][:20],
+                    ][:25],
                     "recent_wins": [
                         r for r in closed_live if float(r.get("net_pnl") or 0.0) > 0
-                    ][:10],
+                    ][:15],
+                    "live_market_smc": smc_state,
+                    "latest_news": latest_news.model_dump() if latest_news else None,
+                    "recent_cycles": self.storage.get_recent_cycles(limit=8),
                     "available_skills": sorted(valid_ids),
                 }
                 batch = self.gemini.generate_structured(
                     model=self.settings.gemini_brain_model,
                     system_instruction=(
-                        "Anda adalah Autonomous Trading Development Agent. Pelajari histori trade loss & win "
-                        "(khususnya kasus OB fakeout / liquidity sweep SL, false breakout, atau whipsaw) "
-                        "dan hasilkan 1-2 pelajaran konkret dalam bahasa Indonesia yang aman untuk diadaptasi ke skill."
+                        "Anda adalah Autonomous Trading Development Agent. Analisa histori order loss & win "
+                        "serta konteks market live (termasuk OB fakeout, SL sweep, whipsaw, RBR/DBD breakout, dan bias arah). "
+                        "Hasilkan 1-2 pelajaran JSON konkret dalam bahasa Indonesia di field `lessons`, di mana setiap item "
+                        "memiliki key: target_skill_id, pattern_type, title, evidence_summary, rule_adjustment."
                     ),
-                    prompt=json.dumps(digest_ctx, indent=2),
+                    prompt=json.dumps(digest_ctx, indent=2, default=str),
                     schema_model=AutoLessonBatch,
                     temperature=0.25,
                 )
+                used_llm = True
                 for item in batch.lessons[:2]:
-                    tid = item.target_skill_id if item.target_skill_id in valid_ids else "smc"
+                    tid = item.target_skill_id if item.target_skill_id in valid_ids else default_target
                     candidates.append(
                         {
                             "lesson_id": _make_id(tid, item.pattern_type, item.title[:32]),
@@ -344,8 +583,9 @@ class MetaBrainAgent:
                             "source_tickets": [],
                         }
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                llm_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+                logger.warning("[SelfLearning] LLM enrichment fallback ke aturan deterministik: %s", llm_error)
 
         saved_lessons: list[dict[str, Any]] = []
         applied_count = 0
@@ -358,19 +598,25 @@ class MetaBrainAgent:
             cand["auto_applied"] = applied or auto_apply
             saved_lessons.append(self.storage.save_agent_lesson(cand))
 
+        mode_note = "AI + Deterministik" if used_llm else "Deterministik"
         summary_msg = (
-            f"Audit {len(closed_live)} trade ({source_label}): "
+            f"Audit {len(closed_live)} trade ({source_label} · {mode_note}): "
             f"{len(saved_lessons)} pelajaran disimpan, {applied_count} adaptasi baru diterapkan ke skill."
         )
+        if llm_error and use_llm:
+            summary_msg += f" (Catatan AI: {llm_error})"
+
         self.storage.update_agent_status(
             "development",
             "ACTIVE",
             "Memantau hasil trade & siap melakukan riset adaptasi skill otomatis",
-            last_output=summary_msg,
+            last_output=summary_msg[:180],
         )
         return {
             "analyzed_trades": len(closed_live),
             "source": source_label,
+            "used_llm": used_llm,
+            "llm_error": llm_error,
             "lessons_created": len(saved_lessons),
             "skills_adapted": applied_count,
             "lessons": saved_lessons,

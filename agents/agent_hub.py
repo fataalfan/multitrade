@@ -343,14 +343,39 @@ def chat_with_agent(
     low = text.lower()
     if agent_id == "development":
         wants_audit = any(
-            kw in low for kw in ("riset", "belajar", "audit", "evaluasi", "adaptasi", "analisa order")
+            kw in low
+            for kw in (
+                "riset",
+                "belajar",
+                "audit",
+                "evaluasi",
+                "adaptasi",
+                "analisa order",
+                "self learning",
+                "tingkatkan",
+                "perbaiki",
+                "kenapa loss",
+            )
         )
         reports_trap = any(
             kw in low for kw in ("tipuan", "fakeout", "sweep", "sapu sl", "stoploss", "jebakan")
         )
         brain = MetaBrainAgent(settings, gemini, storage)
-        if reports_trap and any(kw in low for kw in ("ob", "order block", "poi", "smc", "snr", "strict")):
-            target_skill = "strict_execution_rules" if "strict" in low else ("snr" if "snr" in low else "smc")
+        if reports_trap and any(
+            kw in low for kw in ("ob", "order block", "poi", "smc", "snr", "strict", "rbr", "dbd", "chart", "candle")
+        ):
+            if "strict" in low:
+                target_skill = "strict_execution_rules"
+            elif "snr" in low:
+                target_skill = "snr"
+            elif "rbr" in low or "dbd" in low:
+                target_skill = "rbr_dbd"
+            elif "chart" in low:
+                target_skill = "chart_patterns"
+            elif "candle" in low:
+                target_skill = "candlestick_patterns"
+            else:
+                target_skill = "smc"
             digest = hashlib.sha1(f"{target_skill}:{low[:80]}".encode("utf-8")).hexdigest()[:8]
             lesson_obj = {
                 "lesson_id": f"lsn_{target_skill}_trap_{digest}",
@@ -373,7 +398,11 @@ def chat_with_agent(
                 f"Pelajaran anti-OB fakeout/SL sweep telah dicatat & diadaptasikan otomatis ke skill `{target_skill}`."
             )
         elif wants_audit:
-            learn_res = brain.run_self_learning(auto_apply=True, use_llm=gemini is not None)
+            learn_res = brain.run_self_learning(
+                auto_apply=True,
+                use_llm=gemini is not None,
+                external_trades=mt5_live.get("closed_trades") or None,
+            )
             action_meta["self_learning"] = learn_res
             action_note = learn_res["summary"]
 

@@ -337,11 +337,43 @@ class TradingOrchestrator:
                 return "Cooldown antar-trade masih aktif."
         return None
 
+    def _fetch_mt5_closed_dicts(self, days: int = 30) -> list[dict[str, object]]:
+        try:
+            self.ensure_mt5_connected()
+            closed = self.mt5.get_closed_trades(days=days, magic_only=False, all_symbols=True)
+            return [t.model_dump() for t in closed]
+        except Exception:
+            return []
+
     def run_meta_brain(self) -> dict[str, object]:
         """Run Meta-Brain Agent to audit recent performance, self-learn lessons, and draft a skill proposal."""
-        pnl = self.run_pnl_monitor()
+        self._sync_llm_settings()
+        try:
+            pnl = self.run_pnl_monitor()
+        except Exception:
+            pnl = self.storage.get_latest_pnl() or PnLSnapshot(
+                timestamp_utc=datetime.now(timezone.utc).isoformat(),
+                balance=0.0,
+                equity=0.0,
+                margin_free=0.0,
+                floating_pnl=0.0,
+                daily_realized_pnl=0.0,
+                daily_total_pnl=0.0,
+                daily_drawdown_pct=0.0,
+                open_positions_count=0,
+                total_closed_trades=0,
+                win_rate_pct=0.0,
+                profit_factor=0.0,
+                avg_win_usd=0.0,
+                avg_loss_usd=0.0,
+            )
+        ext = [t.model_dump() for t in pnl.recent_trades] if pnl.recent_trades else self._fetch_mt5_closed_dicts()
         brain = MetaBrainAgent(self.settings, self._get_gemini(), self.storage)
-        learn_res = brain.run_self_learning(auto_apply=True, use_llm=True)
+        learn_res = brain.run_self_learning(
+            auto_apply=True,
+            use_llm=True,
+            external_trades=ext or None,
+        )
         proposal_id, file_path, proposal = brain.generate_proposal(pnl)
         logger.info(
             "[MetaBrain] Proposal baru dibuat: %s -> %s | Self-learn: %s",
@@ -367,8 +399,13 @@ class TradingOrchestrator:
                 gemini = self._get_gemini()
             except Exception:
                 gemini = None
+        ext = self._fetch_mt5_closed_dicts()
         brain = MetaBrainAgent(self.settings, gemini, self.storage)
-        return brain.run_self_learning(auto_apply=auto_apply, use_llm=gemini is not None)
+        return brain.run_self_learning(
+            auto_apply=auto_apply,
+            use_llm=gemini is not None,
+            external_trades=ext or None,
+        )
 
     def promote_skill(self, proposal_id: str) -> str:
         """Promote a reviewed skill proposal into the active playbook."""

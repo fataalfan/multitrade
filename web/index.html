@@ -2346,13 +2346,15 @@
     async function runSelfLearningAction() {
       const btn = document.getElementById("btn-self-learn");
       if (btn) { btn.disabled = true; btn.textContent = "Meriset..."; }
+      showToast("Menjalankan audit order & self-learning agent...");
       try {
         const res = await apiFetch("/api/actions/self-learn", {
           method: "POST",
           body: JSON.stringify({ auto_apply: true }),
         });
         const l = res.learning || {};
-        showToast(l.summary || "Riset mandiri & adaptasi skill selesai.");
+        const hasWarn = Boolean(l.llm_error);
+        showToast(l.summary || "Riset mandiri & adaptasi skill selesai.", hasWarn && !l.lessons_created);
         await loadOverview();
       } catch (err) {
         showToast(`Riset mandiri gagal: ${err.message}`, true);
