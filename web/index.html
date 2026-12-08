@@ -850,15 +850,34 @@
             <div class="chart-legend-strip" id="chart-skill-summary"></div>
           </section>
 
-          <!-- TRADE AKTIF (DIRTY SAVE + CLOSE ALL) -->
+          <!-- TRADE AKTIF (BULK SL/TP + DIRTY SAVE + CLOSE ALL) -->
           <section class="card">
             <h2>
               <span>Trade Aktif (Open Positions MT5)</span>
-              <span style="display:flex;align-items:center;gap:10px;">
+              <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span class="kpi-sub mono" id="open-pos-count" style="text-transform:none;letter-spacing:0;">0 posisi aktif</span>
+                <button type="button" id="btn-toggle-bulk-sltp" style="padding:3px 9px;font-size:11px;display:none;" onclick="focusBulkSltp()">SL/TP Serentak</button>
                 <button type="button" class="danger" id="btn-close-all" style="padding:3px 9px;font-size:11px;display:none;" onclick="closeAllPositions()">Close All</button>
               </span>
             </h2>
+            <div id="bulk-sltp-bar" style="display:none;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;margin-bottom:10px;background:var(--bg);border:1px solid var(--border);border-radius:9px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;">Atur Serentak</span>
+                <select id="bulk-sltp-side" style="padding:4px 8px;font-size:11.5px;">
+                  <option value="ALL">Semua Posisi</option>
+                  <option value="BUY">BUY Saja</option>
+                  <option value="SELL">SELL Saja</option>
+                </select>
+                <label class="bt-field">SL
+                  <input type="number" step="0.01" id="bulk-sl-input" style="width:102px;padding:4px 7px;" placeholder="Tetap" title="Harga Stop Loss serentak (kosong = tidak diubah, 0 = hapus)" />
+                </label>
+                <label class="bt-field">TP
+                  <input type="number" step="0.01" id="bulk-tp-input" style="width:102px;padding:4px 7px;" placeholder="Tetap" title="Harga Take Profit serentak (kosong = tidak diubah, 0 = hapus)" />
+                </label>
+                <button type="button" class="primary" id="btn-bulk-sltp" style="padding:4px 10px;font-size:11.5px;" onclick="bulkModifyPositions()">Terapkan SL/TP</button>
+              </div>
+              <span class="kpi-sub" style="font-size:10.5px;">Kosong = tetap · Isi 0 = hapus SL/TP</span>
+            </div>
             <div class="scroll-box">
               <table>
                 <thead>
@@ -2728,7 +2747,11 @@
     function renderOpenPositions(positions) {
       document.getElementById("open-pos-count").textContent = `${positions.length} posisi aktif`;
       const closeAllBtn = document.getElementById("btn-close-all");
+      const bulkToggleBtn = document.getElementById("btn-toggle-bulk-sltp");
+      const bulkBar = document.getElementById("bulk-sltp-bar");
       if (closeAllBtn) closeAllBtn.style.display = positions.length > 0 ? "inline-flex" : "none";
+      if (bulkToggleBtn) bulkToggleBtn.style.display = positions.length > 0 ? "inline-flex" : "none";
+      if (bulkBar) bulkBar.style.display = positions.length > 0 ? "flex" : "none";
       const tbody = document.getElementById("open-positions-body");
       if (!positions.length) {
         tbody.innerHTML = `<tr><td colspan="9" class="empty">Tidak ada posisi terbuka saat ini.</td></tr>`;
@@ -2777,6 +2800,55 @@
       if (btn) { btn.disabled = false; btn.textContent = "Close All"; }
       showToast(errMsg ? `${okCount}/${positions.length} ditutup (error: ${errMsg})` : `Semua (${okCount}) posisi berhasil ditutup.`, Boolean(errMsg));
       await loadOverview();
+    }
+
+    function focusBulkSltp() {
+      const bar = document.getElementById("bulk-sltp-bar");
+      if (bar) bar.style.display = "flex";
+      const slEl = document.getElementById("bulk-sl-input");
+      if (slEl) slEl.focus();
+    }
+
+    async function bulkModifyPositions() {
+      const sideEl = document.getElementById("bulk-sltp-side");
+      const slEl = document.getElementById("bulk-sl-input");
+      const tpEl = document.getElementById("bulk-tp-input");
+      const btn = document.getElementById("btn-bulk-sltp");
+      const side = sideEl ? sideEl.value : "ALL";
+      const slRaw = slEl ? slEl.value.trim() : "";
+      const tpRaw = tpEl ? tpEl.value.trim() : "";
+      if (!slRaw && !tpRaw) {
+        showToast("Isi minimal kolom SL atau TP serentak terlebih dahulu.", true);
+        if (slEl) slEl.focus();
+        return;
+      }
+      const stopLoss = slRaw !== "" ? Number(slRaw) : null;
+      const takeProfit = tpRaw !== "" ? Number(tpRaw) : null;
+      if ((stopLoss !== null && (Number.isNaN(stopLoss) || stopLoss < 0)) || (takeProfit !== null && (Number.isNaN(takeProfit) || takeProfit < 0))) {
+        showToast("Nilai SL/TP tidak valid.", true);
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = "Menerapkan..."; }
+      try {
+        const res = await apiFetch("/api/positions/bulk-modify", {
+          method: "POST",
+          body: JSON.stringify({ side, stop_loss: stopLoss, take_profit: takeProfit }),
+        });
+        const failTxt = (res.failed && res.failed.length) ? ` · Gagal: ${res.failed.slice(0, 2).join(", ")}` : "";
+        showToast(
+          `SL/TP Serentak (${side}): ${res.updated || 0} diperbarui, ${res.skipped || 0} sama/dilewati${failTxt}`,
+          Boolean(res.failed && res.failed.length)
+        );
+        if (res.updated > 0) {
+          if (slEl) slEl.value = "";
+          if (tpEl) tpEl.value = "";
+        }
+        await loadOverview();
+      } catch (err) {
+        showToast(`Gagal atur SL/TP serentak: ${err.message}`, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Terapkan SL/TP"; }
+      }
     }
 
     function renderMarketBias(market, smc) {

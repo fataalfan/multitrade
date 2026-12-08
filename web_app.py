@@ -98,6 +98,12 @@ class ModifyPositionRequest(BaseModel):
     take_profit: Optional[float] = None
 
 
+class BulkModifyPositionsRequest(BaseModel):
+    side: str = "ALL"
+    stop_loss: Optional[float] = None
+    take_profit: Optional[float] = None
+
+
 class CategoryUpdateRequest(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
@@ -1217,6 +1223,68 @@ def create_app(
             return {"ok": True, "category": cat}
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/positions/bulk-modify", dependencies=[Depends(verify_token)])
+    def bulk_modify_positions(body: BulkModifyPositionsRequest) -> dict[str, object]:
+        if body.stop_loss is None and body.take_profit is None:
+            raise HTTPException(status_code=400, detail="Isi minimal Stop Loss atau Take Profit.")
+        side_filter = str(body.side or "ALL").strip().upper()
+        if side_filter not in {"ALL", "BUY", "SELL"}:
+            raise HTTPException(status_code=400, detail="Filter side harus ALL, BUY, atau SELL.")
+        if body.stop_loss is not None and body.stop_loss < 0:
+            raise HTTPException(status_code=400, detail="Stop Loss tidak boleh negatif.")
+        if body.take_profit is not None and body.take_profit < 0:
+            raise HTTPException(status_code=400, detail="Take Profit tidak boleh negatif.")
+
+        bridge = mk_bridge(_runtime_cfg())
+        try:
+            bridge.connect()
+            positions = bridge.get_open_positions(magic_only=False)
+            targets = [
+                p
+                for p in positions
+                if side_filter == "ALL" or str(p.get("type") or "").upper() == side_filter
+            ]
+            updated = 0
+            skipped = 0
+            failed: list[str] = []
+            for p in targets:
+                ticket = int(p["ticket"])
+                cur_sl = float(p.get("sl") or 0.0)
+                cur_tp = float(p.get("tp") or 0.0)
+                sl_same = body.stop_loss is None or abs(float(body.stop_loss) - cur_sl) < 1e-4
+                tp_same = body.take_profit is None or abs(float(body.take_profit) - cur_tp) < 1e-4
+                if sl_same and tp_same:
+                    skipped += 1
+                    continue
+                try:
+                    res = bridge.modify_position_sl_tp(ticket, body.stop_loss, body.take_profit)
+                    if res.executed:
+                        updated += 1
+                    elif int(res.retcode or 0) == 10025 or "no change" in str(res.comment or "").lower():
+                        skipped += 1
+                    else:
+                        failed.append(f"#{ticket}: {res.comment or res.retcode}")
+                except Exception as exc:
+                    failed.append(f"#{ticket}: {exc}")
+
+            return {
+                "ok": len(failed) == 0,
+                "side": side_filter,
+                "total_matched": len(targets),
+                "updated": updated,
+                "skipped": skipped,
+                "failed": failed,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
 
     @app.post("/api/positions/{ticket}/close", dependencies=[Depends(verify_token)])
     def close_position(ticket: int) -> dict[str, object]:
