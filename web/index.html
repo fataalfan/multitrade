@@ -504,6 +504,17 @@
 
         <!-- SUB 1A: RINGKASAN LIVE -->
         <div class="sub-pane active" id="sub-dash-live">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;padding:7px 12px;background:var(--panel);border:1px solid var(--border);border-radius:11px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:0.6px;">📅 Periode Ringkasan</span>
+              <span class="pill blue" id="dash-period-meta">Harian · Hari Ini</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;" id="dash-period-btns">
+              <button type="button" class="subtab-btn active" data-period="daily" onclick="setDashboardPeriod('daily', this)">Harian</button>
+              <button type="button" class="subtab-btn" data-period="weekly" onclick="setDashboardPeriod('weekly', this)">Mingguan</button>
+              <button type="button" class="subtab-btn" data-period="monthly" onclick="setDashboardPeriod('monthly', this)">Bulanan</button>
+            </div>
+          </div>
           <section class="kpis">
             <div class="card">
               <h2>Balance &amp; Equity <span class="pill blue" id="kpi-currency">-</span></h2>
@@ -511,7 +522,7 @@
               <div class="kpi-sub" id="kpi-balance">Balance: -</div>
             </div>
             <div class="card">
-              <h2>PnL Harian</h2>
+              <h2 id="kpi-pnl-title">PnL Harian</h2>
               <div class="kpi-val" id="kpi-daily-pnl">-</div>
               <div class="kpi-sub" id="kpi-floating">Floating: -</div>
             </div>
@@ -522,7 +533,7 @@
               <div class="progress"><div id="dd-bar" style="width:0%"></div></div>
             </div>
             <div class="card">
-              <h2>Win Rate &amp; PF</h2>
+              <h2 id="kpi-wr-title">Win Rate &amp; PF (Harian)</h2>
               <div class="kpi-val" id="kpi-wr">-</div>
               <div class="kpi-sub" id="kpi-pf">Profit Factor: -</div>
             </div>
@@ -531,7 +542,7 @@
           <!-- SKILL WINRATE RINGKAS -->
           <section class="card">
             <h2>
-              <span>Skill Winrate (Harian &amp; Total)</span>
+              <span id="dash-skill-winrate-title">Skill Winrate (Harian &amp; Total)</span>
               <span class="kpi-sub">Klik tab <b>Skill</b> untuk kustomisasi parameter &amp; aturan</span>
             </h2>
             <div class="skill-strip" id="dash-skill-winrate-strip">
@@ -1194,6 +1205,7 @@
     let accountIsCent = false;
     let accountType = "DEMO";
     let selectedCalMonth = "";
+    let selectedDashboardPeriod = "daily";
     let latestRecapData = null;
     let selectedCalDate = null;
     let recapSourceFilter = localStorage.getItem("mt5_recap_source") || "all";
@@ -2154,12 +2166,45 @@
         : "";
       document.getElementById("kpi-balance").textContent = `Balance: ${fmtMoney(balVal, false)}${usdEquiv}`;
 
-      const dailyPnl = hasPnlData ? (pnl.daily_total_pnl ?? 0) : null;
+      const periodsMap = (pnl && pnl.periods) || {};
+      const periodMeta = {
+        daily: { label: "Harian", pnlTitle: "PnL Harian", wrTitle: "Win Rate & PF (Harian)", subLabel: "Realized Hari Ini", skillLabel: "WR Harian" },
+        weekly: { label: "Mingguan", pnlTitle: "PnL Mingguan", wrTitle: "Win Rate & PF (Mingguan)", subLabel: "Realized Minggu Ini", skillLabel: "WR Mingguan" },
+        monthly: { label: "Bulanan", pnlTitle: "PnL Bulanan", wrTitle: "Win Rate & PF (Bulanan)", subLabel: "Realized Bulan Ini", skillLabel: "WR Bulanan" },
+      }[selectedDashboardPeriod] || { label: "Harian", pnlTitle: "PnL Harian", wrTitle: "Win Rate & PF (Harian)", subLabel: "Realized Hari Ini", skillLabel: "WR Harian" };
+
+      const periodFallback = {
+        net_pnl: pnl.daily_realized_pnl ?? 0,
+        floating_pnl: pnl.floating_pnl ?? 0,
+        total_pnl: pnl.daily_total_pnl ?? 0,
+        win_rate_pct: pnl.win_rate_pct ?? 0,
+        profit_factor: pnl.profit_factor ?? 0,
+        total_trades: pnl.total_closed_trades ?? 0,
+        wins: 0,
+        losses: 0,
+      };
+      const pStats = periodsMap[selectedDashboardPeriod] || periodFallback;
+
+      const tzOffLabel = `UTC${Number(cfg.tz_offset_hours ?? 7) >= 0 ? "+" : ""}${cfg.tz_offset_hours ?? 7}`;
+      const todayLabel = (pnl && pnl.today_date) ? pnl.today_date : new Date().toISOString().slice(0, 10);
+      const periodDesc = selectedDashboardPeriod === "daily"
+        ? `Harian · ${todayLabel} (${tzOffLabel})`
+        : (selectedDashboardPeriod === "weekly" ? `Mingguan (Senin–${todayLabel})` : `Bulanan (${todayLabel.slice(0, 7)})`);
+      const pmEl = document.getElementById("dash-period-meta");
+      if (pmEl) pmEl.textContent = periodDesc;
+      const ptEl = document.getElementById("kpi-pnl-title");
+      if (ptEl) ptEl.textContent = periodMeta.pnlTitle;
+      const wtEl = document.getElementById("kpi-wr-title");
+      if (wtEl) wtEl.textContent = periodMeta.wrTitle;
+      const skTitleEl = document.getElementById("dash-skill-winrate-title");
+      if (skTitleEl) skTitleEl.textContent = `Skill Winrate (${periodMeta.label} & Total)`;
+
+      const shownPnl = hasPnlData ? (pStats.total_pnl ?? (Number(pStats.net_pnl || 0) + Number(pnl.floating_pnl || 0))) : null;
       const dEl = document.getElementById("kpi-daily-pnl");
-      dEl.textContent = fmtMoney(dailyPnl, true);
-      dEl.className = "kpi-val " + (dailyPnl > 0 ? "pos" : dailyPnl < 0 ? "neg" : "");
+      dEl.textContent = fmtMoney(shownPnl, true);
+      dEl.className = "kpi-val " + (shownPnl > 0 ? "pos" : shownPnl < 0 ? "neg" : "");
       document.getElementById("kpi-floating").textContent = hasPnlData
-        ? `Realized: ${fmtMoney(pnl.daily_realized_pnl ?? 0, true)} · Floating: ${fmtMoney(pnl.floating_pnl ?? 0, true)}`
+        ? `${periodMeta.subLabel}: ${fmtMoney(pStats.net_pnl ?? 0, true)} · Floating: ${fmtMoney(pnl.floating_pnl ?? 0, true)}`
         : "Menunggu koneksi MT5...";
 
       const dd = Number(pnl.daily_drawdown_pct ?? 0);
@@ -2170,9 +2215,12 @@
       ddBar.style.width = `${ddPct}%`;
       ddBar.style.background = ddPct >= 80 ? "var(--red)" : ddPct >= 50 ? "var(--amber)" : "var(--green)";
 
-      document.getElementById("kpi-wr").textContent = `${Number(pnl.win_rate_pct ?? 0).toFixed(1)}%`;
+      document.getElementById("kpi-wr").textContent = `${Number(pStats.win_rate_pct ?? 0).toFixed(1)}%`;
+      const wlNote = (pStats.wins !== undefined && pStats.losses !== undefined)
+        ? ` (${pStats.wins}W/${pStats.losses}L)`
+        : "";
       document.getElementById("kpi-pf").textContent =
-        `PF: ${Number(pnl.profit_factor ?? 0).toFixed(2)} · Closed: ${pnl.total_closed_trades ?? 0} trades`;
+        `PF: ${Number(pStats.profit_factor ?? 0).toFixed(2)} · Closed: ${pStats.total_trades ?? 0} trades${wlNote}`;
 
       // Dashboard Skill Winrate Strip
       renderDashboardSkillStrip(data.skill_categories || [], latestSkillPerf);
@@ -2213,12 +2261,23 @@
       }
     }
 
+    function setDashboardPeriod(period, btnEl) {
+      if (!["daily", "weekly", "monthly"].includes(period)) return;
+      selectedDashboardPeriod = period;
+      document.querySelectorAll("#dash-period-btns .subtab-btn").forEach(b => {
+        b.classList.toggle("active", b.getAttribute("data-period") === period);
+      });
+      if (latestOverview) renderOverview(latestOverview);
+    }
+
     function renderDashboardSkillStrip(categories, perfMap) {
       const el = document.getElementById("dash-skill-winrate-strip");
       if (!categories.length) {
         el.innerHTML = `<div class="empty">Belum ada skill terdaftar.</div>`;
         return;
       }
+      const pKey = selectedDashboardPeriod === "weekly" ? "weekly" : (selectedDashboardPeriod === "monthly" ? "monthly" : "daily");
+      const pLbl = selectedDashboardPeriod === "weekly" ? "WR Mingguan" : (selectedDashboardPeriod === "monthly" ? "WR Bulanan" : "WR Harian");
       el.innerHTML = categories.map(c => {
         const toggleBtn = `<button type="button" class="pill ${c.enabled ? "green" : "red"}" style="padding:1px 6px;font-size:10px;cursor:pointer;" onclick="event.stopPropagation();toggleCategoryEnabled('${escapeHtml(c.id)}', ${!c.enabled})" title="Klik untuk 1-klik ON/OFF skill ini">${c.enabled ? "ON" : "OFF"}</button>`;
         if (c.id === "tp_trailing" || c.id === "layering") {
@@ -2235,10 +2294,11 @@
           </div>`;
         }
         const p = perfMap[c.id] || {};
-        const dTrades = p.daily_trades || 0;
+        const pTrades = p[`${pKey}_trades`] ?? p.daily_trades ?? 0;
+        const pWrVal = p[`${pKey}_win_rate_pct`] ?? p.daily_win_rate_pct ?? 0;
         const tTrades = p.total_trades || 0;
         const btTrades = p.bt_trades || 0;
-        const dWr = dTrades ? `${p.daily_win_rate_pct}% (${dTrades}t)` : "0% (0t)";
+        const pWr = pTrades ? `${pWrVal}% (${pTrades}t)` : "0% (0t)";
         const tWr = tTrades ? `${p.total_win_rate_pct}% (${tTrades}t)` : (btTrades ? `BT ${p.bt_win_rate_pct}% (${btTrades}t)` : "0% (0t)");
         return `
           <div class="skill-mini">
@@ -2246,7 +2306,7 @@
               <strong style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</strong>
               ${toggleBtn}
             </div>
-            <div class="kv-row"><span>WR Harian</span><span>${escapeHtml(dWr)}</span></div>
+            <div class="kv-row"><span>${escapeHtml(pLbl)}</span><span>${escapeHtml(pWr)}</span></div>
             <div class="kv-row"><span>WR Total</span><span>${escapeHtml(tWr)}</span></div>
           </div>`;
       }).join("");

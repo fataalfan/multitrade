@@ -250,6 +250,26 @@ def _tail_lines(file_path: Path, max_lines: int = 120) -> list[str]:
         return [line.rstrip("\r\n") for line in deque(fh, maxlen=max_lines)]
 
 
+def _build_period_buckets(
+    trades: list[Any],
+    *,
+    floating_pnl: float,
+    tz_offset_hours: int,
+    now_utc: datetime,
+) -> dict[str, dict[str, Any]]:
+    recap = build_period_recaps_and_calendar(
+        trades, tz_offset_hours=tz_offset_hours, now_utc=now_utc
+    )
+    return {
+        key: {
+            **recap[key],
+            "floating_pnl": floating_pnl,
+            "total_pnl": round(float(recap[key]["net_pnl"]) + floating_pnl, 2),
+        }
+        for key in ("daily", "weekly", "monthly")
+    }
+
+
 def _read_mt5_live(
     cfg: Settings,
     bridge_factory: Callable[[Settings], Any],
@@ -260,22 +280,21 @@ def _read_mt5_live(
         bridge.connect()
         acc = bridge.get_account_info()
         open_positions = bridge.get_open_positions(magic_only=False)
-        closed_30d = bridge.get_closed_trades(days=30, magic_only=False, all_symbols=True)
-        closed_trades = [t.model_dump() for t in closed_30d]
+        closed_31d = bridge.get_closed_trades(days=31, magic_only=False, all_symbols=True)
+        closed_trades = [t.model_dump() for t in closed_31d]
         snap = bridge.get_market_snapshot(bars=30)
 
         now_utc = datetime.now(timezone.utc)
         tz_offset = cfg.account_tz_offset_hours
         today_local = (now_utc + timedelta(hours=tz_offset)).strftime("%Y-%m-%d")
         floating_pnl = round(sum(p["profit"] + p["swap"] for p in open_positions), 2)
-        daily_realized = round(
-            sum(
-                t.net_pnl
-                for t in closed_30d
-                if _to_local(t.time_utc, tz_offset).strftime("%Y-%m-%d") == today_local
-            ),
-            2,
+        periods = _build_period_buckets(
+            closed_31d,
+            floating_pnl=floating_pnl,
+            tz_offset_hours=tz_offset,
+            now_utc=now_utc,
         )
+        daily_realized = round(float(periods["daily"]["net_pnl"]), 2)
         daily_total = round(daily_realized + floating_pnl, 2)
         equity = float(acc["equity"])
         acc_login = int(acc["login"]) if acc.get("login") is not None else None
@@ -289,9 +308,11 @@ def _read_mt5_live(
             if start_equity > 0 and daily_total < 0
             else 0.0
         )
-        stats = compute_trade_stats(closed_30d)
+        stats = compute_trade_stats(closed_31d)
         live_pnl = {
             "timestamp_utc": now_utc.isoformat(),
+            "today_date": today_local,
+            "tz_offset_hours": tz_offset,
             "account_login": acc_login,
             "currency": str(acc.get("currency") or "USD"),
             "balance": round(float(acc["balance"]), 2),
@@ -307,6 +328,7 @@ def _read_mt5_live(
             "profit_factor": stats["profit_factor"],
             "avg_win_usd": stats["avg_win"],
             "avg_loss_usd": stats["avg_loss"],
+            "periods": periods,
         }
 
         return {
@@ -648,9 +670,26 @@ def create_app(
                 or (latest_pnl.account_login is None and len(accounts) <= 1)
             )
         )
-        effective_pnl = mt5_live.get("live_pnl") or (
-            latest_pnl.model_dump() if pnl_matches_active and latest_pnl is not None else None
-        )
+        effective_pnl = mt5_live.get("live_pnl")
+        if effective_pnl is None and pnl_matches_active and latest_pnl is not None:
+            today_local = (now_utc + timedelta(hours=tz_off)).strftime("%Y-%m-%d")
+            snap_day = _to_local(latest_pnl.timestamp_utc, tz_off).strftime("%Y-%m-%d")
+            dumped = latest_pnl.model_dump()
+            if snap_day != today_local:
+                dumped["floating_pnl"] = 0.0
+                dumped["daily_realized_pnl"] = 0.0
+                dumped["daily_total_pnl"] = 0.0
+                dumped["daily_drawdown_pct"] = 0.0
+                dumped["stale_day_reset"] = True
+            dumped["today_date"] = today_local
+            dumped["tz_offset_hours"] = tz_off
+            dumped["periods"] = _build_period_buckets(
+                list(latest_pnl.recent_trades or []),
+                floating_pnl=float(dumped.get("floating_pnl") or 0.0),
+                tz_offset_hours=tz_off,
+                now_utc=now_utc,
+            )
+            effective_pnl = dumped
         currency = (
             (str(live_acc.get("currency") or "").upper() if (mt5_live.get("connected") and live_acc) else "")
             or str((active_account or {}).get("currency") or "").upper()

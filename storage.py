@@ -1129,9 +1129,10 @@ class BotStorage:
     def get_skill_performance(
         self, tz_offset_hours: int = 7, now_utc: Optional[datetime] = None
     ) -> dict[str, dict[str, Any]]:
-        """Compute daily & total winrate, trade counts, PnL, and backtest reference per skill."""
+        """Compute daily, weekly, monthly & total winrate, trade counts, PnL, and backtest reference per skill."""
         tz = timezone(timedelta(hours=tz_offset_hours))
         today_local = (now_utc or datetime.now(timezone.utc)).astimezone(tz).date()
+        week_start = today_local - timedelta(days=today_local.weekday())  # Monday
 
         with self._connect() as conn:
             scalp_rows = conn.execute(
@@ -1150,6 +1151,16 @@ class BotStorage:
                     "daily_losses": 0,
                     "daily_win_rate_pct": 0.0,
                     "daily_pnl": 0.0,
+                    "weekly_trades": 0,
+                    "weekly_wins": 0,
+                    "weekly_losses": 0,
+                    "weekly_win_rate_pct": 0.0,
+                    "weekly_pnl": 0.0,
+                    "monthly_trades": 0,
+                    "monthly_wins": 0,
+                    "monthly_losses": 0,
+                    "monthly_win_rate_pct": 0.0,
+                    "monthly_pnl": 0.0,
                     "total_trades": 0,
                     "total_wins": 0,
                     "total_losses": 0,
@@ -1180,13 +1191,28 @@ class BotStorage:
             if ts_raw:
                 try:
                     dt_loc = datetime.fromisoformat(ts_raw.replace("Z", "+00:00")).astimezone(tz)
-                    if dt_loc.date() == today_local:
+                    d_loc = dt_loc.date()
+                    if d_loc == today_local:
                         b["daily_trades"] += 1
                         if pnl > 0:
                             b["daily_wins"] += 1
                         elif pnl < 0:
                             b["daily_losses"] += 1
                         b["daily_pnl"] = round(b["daily_pnl"] + pnl, 2)
+                    if d_loc >= week_start:
+                        b["weekly_trades"] += 1
+                        if pnl > 0:
+                            b["weekly_wins"] += 1
+                        elif pnl < 0:
+                            b["weekly_losses"] += 1
+                        b["weekly_pnl"] = round(b["weekly_pnl"] + pnl, 2)
+                    if d_loc.year == today_local.year and d_loc.month == today_local.month:
+                        b["monthly_trades"] += 1
+                        if pnl > 0:
+                            b["monthly_wins"] += 1
+                        elif pnl < 0:
+                            b["monthly_losses"] += 1
+                        b["monthly_pnl"] = round(b["monthly_pnl"] + pnl, 2)
                 except ValueError:
                     pass
 
@@ -1203,6 +1229,16 @@ class BotStorage:
             b["daily_win_rate_pct"] = (
                 round((b["daily_wins"] / b["daily_trades"]) * 100.0, 1)
                 if b["daily_trades"] > 0
+                else 0.0
+            )
+            b["weekly_win_rate_pct"] = (
+                round((b["weekly_wins"] / b["weekly_trades"]) * 100.0, 1)
+                if b["weekly_trades"] > 0
+                else 0.0
+            )
+            b["monthly_win_rate_pct"] = (
+                round((b["monthly_wins"] / b["monthly_trades"]) * 100.0, 1)
+                if b["monthly_trades"] > 0
                 else 0.0
             )
             b["total_win_rate_pct"] = (
