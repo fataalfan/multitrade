@@ -27,9 +27,14 @@ from agents.master_agent import (
     clear_stale_wait_category,
     merge_master_settings,
 )
-from agents.meta_brain_agent import MetaBrainAgent
+from agents.meta_brain_agent import MetaBrainAgent, _infer_category_from_comment
 from agents.risk_agent import MoneyManagementAgent
-from analytics import _to_local, build_period_recaps_and_calendar, compute_trade_stats
+from analytics import (
+    _to_local,
+    build_account_statistics,
+    build_period_recaps_and_calendar,
+    compute_trade_stats,
+)
 from backtester import HistoricalBacktester
 from config import (
     Settings,
@@ -619,6 +624,7 @@ def create_app(
     skill_mgr = SkillManager(cfg)
     mk_bridge = bridge_factory or MT5Bridge
     mt5_closed_cache: dict[str, Any] = {}
+    mt5_stats_cache: dict[str, Any] = {}
 
     def _runtime_cfg() -> Settings:
         resolved = apply_account_profile(cfg, storage.get_active_mt5_account())
@@ -1058,6 +1064,125 @@ def create_app(
                 "open_positions": mt5_live.get("open_positions") or [],
             },
             "pnl": effective_pnl,
+        }
+
+    @app.get("/api/statistics", dependencies=[Depends(verify_token)])
+    def account_statistics(
+        range: str = Query(default="30d"),  # noqa: A002
+    ) -> dict[str, object]:
+        """Real-time comprehensive account statistics: equity curve, deposit/WD, win/loss, buy/sell, skills."""
+        rcfg = _runtime_cfg()
+        now_utc = datetime.now(timezone.utc)
+        rk = str(range or "30d").strip().lower()
+        days_map = {"today": 2, "7d": 8, "30d": 32, "90d": 92, "all": 365}
+        if rk not in days_map:
+            rk = "30d"
+        fetch_days = days_map[rk]
+
+        accounts = storage.list_mt5_accounts()
+        active_account = next((a for a in accounts if a.get("is_active")), None)
+        skill_categories = skill_mgr.list_categories()
+        valid_skill_ids = {str(c["id"]) for c in skill_categories if c.get("id")}
+        skill_perf = storage.get_skill_performance(rcfg.account_tz_offset_hours, now_utc=now_utc)
+        pnl_snapshots = list(reversed(storage.get_pnl_history(limit=120)))
+
+        connected = False
+        err_msg: Optional[str] = None
+        live_acc: Optional[dict[str, Any]] = None
+        open_positions: list[dict[str, Any]] = []
+        closed_trades: list[Any] = []
+        balance_ops: list[dict[str, Any]] = []
+
+        bridge = mk_bridge(rcfg)
+        try:
+            bridge.connect()
+            connected = True
+            live_acc = bridge.get_account_info()
+            open_positions = bridge.get_open_positions(magic_only=False)
+            acc_key = (
+                int((live_acc or {}).get("login") or rcfg.mt5_login or 0),
+                str((live_acc or {}).get("server") or rcfg.mt5_server or ""),
+                fetch_days,
+                len(open_positions),
+            )
+            now_mono = time.monotonic()
+            cached = mt5_stats_cache.get("entry")
+            if cached and cached.get("key") == acc_key and (now_mono - float(cached.get("ts", 0.0))) < 4.0:
+                closed_trades = list(cached["trades"])
+                balance_ops = list(cached["balance_ops"])
+            else:
+                closed_trades = bridge.get_closed_trades(
+                    days=fetch_days, magic_only=False, all_symbols=True
+                )
+                if hasattr(bridge, "get_balance_operations"):
+                    try:
+                        balance_ops = bridge.get_balance_operations(days=365)
+                    except Exception:
+                        balance_ops = []
+                mt5_stats_cache["entry"] = {
+                    "key": acc_key,
+                    "ts": now_mono,
+                    "trades": list(closed_trades),
+                    "balance_ops": list(balance_ops),
+                }
+        except Exception as exc:
+            err_msg = str(exc)
+            latest_pnl = storage.get_latest_pnl()
+            if latest_pnl is not None:
+                live_acc = {
+                    "login": latest_pnl.account_login,
+                    "balance": latest_pnl.balance,
+                    "equity": latest_pnl.equity,
+                    "currency": latest_pnl.currency,
+                }
+                closed_trades = list(latest_pnl.recent_trades or [])
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
+
+        currency = (
+            (str((live_acc or {}).get("currency") or "").upper())
+            or str((active_account or {}).get("currency") or "").upper()
+            or "USD"
+        )
+        is_cent = bool(
+            (live_acc or {}).get("is_cent")
+            or (active_account or {}).get("is_cent")
+            or MT5Bridge.detect_cent_account(
+                currency,
+                str((live_acc or {}).get("server") or (active_account or {}).get("server") or rcfg.mt5_server),
+                str((live_acc or {}).get("symbol") or (active_account or {}).get("symbol") or rcfg.mt5_symbol),
+            )
+        )
+        account_type = str(
+            (live_acc or {}).get("account_type")
+            or (active_account or {}).get("account_type")
+            or ("DEMO" if rcfg.demo_only else "REAL")
+        ).upper()
+
+        stats = build_account_statistics(
+            trades=closed_trades,
+            balance_ops=balance_ops,
+            account_info=live_acc,
+            open_positions=open_positions,
+            skill_perf=skill_perf,
+            skill_categories=skill_categories,
+            pnl_snapshots=pnl_snapshots,
+            tz_offset_hours=rcfg.account_tz_offset_hours,
+            range_key=rk,
+            now_utc=now_utc,
+            infer_skill_fn=lambda cmt: _infer_category_from_comment(cmt, valid_skill_ids, default_id=""),
+        )
+        return {
+            "connected": connected,
+            "error": err_msg,
+            "currency": currency,
+            "is_cent": is_cent,
+            "account_type": account_type,
+            "tz_offset_hours": rcfg.account_tz_offset_hours,
+            **stats,
         }
 
     @app.get("/api/accounts", dependencies=[Depends(verify_token)])

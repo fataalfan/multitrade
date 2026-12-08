@@ -965,6 +965,41 @@ class MT5Bridge:
             )
         return sorted(records, key=lambda r: r.time_utc, reverse=True)
 
+    def get_balance_operations(self, days: int = 365) -> list[dict[str, Any]]:
+        """Fetch Deposit and Withdrawal balance deals (DEAL_TYPE_BALANCE) from MT5 history."""
+        cli = self.client
+        now = datetime.now(timezone.utc)
+        start = now - timedelta(days=days)
+        end = now + timedelta(days=2)
+        offset = self.get_broker_utc_offset_seconds()
+        deals = cli.history_deals_get(start, end) or []
+        balance_type = int(getattr(cli, "DEAL_TYPE_BALANCE", 2))
+        credit_type = int(getattr(cli, "DEAL_TYPE_CREDIT", 3))
+        bonus_type = int(getattr(cli, "DEAL_TYPE_BONUS", 6))
+        ops: list[dict[str, Any]] = []
+        for deal in deals:
+            dtype = int(getattr(deal, "type", -1))
+            if dtype not in (balance_type, credit_type, bonus_type):
+                continue
+            amount = round(float(getattr(deal, "profit", 0.0)), 2)
+            if abs(amount) < 1e-6:
+                continue
+            kind = "DEPOSIT" if amount > 0 else "WITHDRAWAL"
+            ops.append(
+                {
+                    "ticket": int(getattr(deal, "ticket", 0)),
+                    "kind": kind,
+                    "deal_type": "BALANCE" if dtype == balance_type else ("CREDIT" if dtype == credit_type else "BONUS"),
+                    "amount": amount,
+                    "abs_amount": round(abs(amount), 2),
+                    "time_utc": datetime.fromtimestamp(
+                        int(getattr(deal, "time", 0)) - offset, tz=timezone.utc
+                    ).isoformat(),
+                    "comment": str(getattr(deal, "comment", "") or ""),
+                }
+            )
+        return sorted(ops, key=lambda x: x["time_utc"], reverse=True)
+
     def send_market_order(
         self,
         action: str,
