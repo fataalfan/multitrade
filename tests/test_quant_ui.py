@@ -47,12 +47,28 @@ class TestQuantDarkUIRedesign(unittest.TestCase):
             self.assertEqual(res.status_code, 200)
             html = res.text
 
-            # Quant Dark palette & tabular numerals
+            # Quant Dark palette tuned to Multi Trade logo emerald (#12B07D) & tabular numerals
             self.assertIn("--bg: #090D16;", html)
             self.assertIn("--panel: #111623;", html)
-            self.assertIn("--green: #10B981;", html)
+            self.assertIn("--green: #12B07D;", html)
+            self.assertIn("Multi Trade", html)
+            self.assertIn("/assets/multi-trade-mark.png", html)
+            self.assertIn("/assets/multi-trade-favicon.png", html)
             self.assertIn("font-variant-numeric: tabular-nums;", html)
             self.assertIn("grid-template-columns: 214px minmax(0, 1fr);", html)
+
+            # Logo static assets served cleanly with zero path-traversal exposure
+            for asset_name in ("multi-trade-mark.png", "multi-trade-favicon.png", "multi-trade-logo.png"):
+                a_res = client.get(f"/assets/{asset_name}")
+                self.assertEqual(a_res.status_code, 200)
+                self.assertTrue(a_res.content.startswith(b"\x89PNG"))
+            self.assertEqual(client.get("/assets/nonexistent.png").status_code, 404)
+
+            # Login page also carries Multi Trade branding & emerald theme
+            login_html = (Path(__file__).resolve().parent.parent / "web" / "login.html").read_text(encoding="utf-8")
+            self.assertIn("Multi Trade", login_html)
+            self.assertIn("#12B07D", login_html)
+            self.assertIn("/assets/multi-trade-mark.png", login_html)
 
             # Custom checkbox toggle switch & rendered Skill Markdown preview + Edit Aturan
             self.assertIn("appearance: none;", html)

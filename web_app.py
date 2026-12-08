@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 from agents.agent_hub import AGENT_PROFILES, chat_with_agent, get_agents_roster
@@ -481,6 +481,14 @@ def create_app(
             raise HTTPException(status_code=404, detail="web/index.html tidak ditemukan.")
         headers = {"Cache-Control": "no-store"} if password_login_enabled else {}
         return HTMLResponse(html_path.read_text(encoding="utf-8"), headers=headers)
+
+    @app.get("/assets/{asset_name}")
+    def static_asset(asset_name: str) -> FileResponse:
+        assets_dir = (cfg.web_dir / "assets").resolve()
+        candidate = (assets_dir / asset_name).resolve()
+        if candidate.parent != assets_dir or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="Asset tidak ditemukan.")
+        return FileResponse(candidate)
 
     @app.get("/api/auth/status")
     def auth_status(

@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>XAUUSD Autonomous Multi-Agent Control Panel</title>
+  <title>Multi Trade — XAUUSD Quant Desk</title>
+  <link rel="icon" type="image/png" href="/assets/multi-trade-favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -22,8 +23,10 @@
       --text-dim: #CBD5E1;
       --muted: #64748B;
       --icon: #94A3B8;
-      /* 4 Semantic Colors Only */
-      --green: #10B981;
+      /* 4 Semantic Colors Only (Emerald matched to Multi Trade logo) */
+      --green: #12B07D;
+      --green-bright: #14B37E;
+      --green-deep: #07926A;
       --red: #EF4444;
       --amber: #D97706;
       --white: #F8FAFC;
@@ -53,7 +56,7 @@
       width: 7px; height: 7px; border-radius: 999px; display: inline-block; flex-shrink: 0;
       background: var(--muted);
     }
-    .dot.green { background: var(--green); box-shadow: 0 0 0 2px rgba(16,185,129,0.18); }
+    .dot.green { background: var(--green); box-shadow: 0 0 0 2px rgba(18,176,125,0.22); }
     .dot.red { background: var(--red); box-shadow: 0 0 0 2px rgba(239,68,68,0.18); }
     .dot.amber { background: var(--amber); box-shadow: 0 0 0 2px rgba(217,119,6,0.18); }
     .dot.muted { background: var(--muted); }
@@ -82,13 +85,13 @@
       padding: 2px 4px 12px; border-bottom: 1px solid var(--border);
     }
     .brand-icon {
-      width: 30px; height: 30px; border-radius: 8px;
-      background: rgba(217, 119, 6, 0.16); border: 1px solid rgba(217, 119, 6, 0.45);
-      display: grid; place-items: center; font-weight: 700; color: #F59E0B; font-size: 12px;
-      font-family: var(--mono); flex-shrink: 0;
+      width: 34px; height: 34px; border-radius: 9px;
+      background: rgba(18, 176, 125, 0.08); border: 1px solid rgba(18, 176, 125, 0.28);
+      display: grid; place-items: center; padding: 4px; flex-shrink: 0;
     }
-    .brand h1 { margin: 0; font-size: 12.5px; font-weight: 700; letter-spacing: 0.3px; color: var(--text); }
-    .brand small { display: block; font-size: 10.5px; color: var(--muted); }
+    .brand-icon img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .brand h1 { margin: 0; font-size: 13.5px; font-weight: 700; letter-spacing: 0.45px; color: var(--text); }
+    .brand small { display: block; font-size: 10px; color: var(--muted); letter-spacing: 0.35px; }
 
     .sec-title {
       font-size: 10px; text-transform: uppercase; letter-spacing: 0.9px;
@@ -107,9 +110,10 @@
     .nav-btn:hover { background: var(--hover); color: var(--text); }
     .nav-btn:hover .ico { stroke: var(--text); }
     .nav-btn.active {
-      background: var(--hover); border-color: var(--border-strong); color: var(--white); font-weight: 600;
+      background: rgba(18, 176, 125, 0.09); border-color: rgba(18, 176, 125, 0.26);
+      border-left: 2.5px solid var(--green); color: var(--white); font-weight: 600;
     }
-    .nav-btn.active .ico { stroke: var(--white); }
+    .nav-btn.active .ico { stroke: var(--green-bright); }
     .nav-badge {
       font-family: var(--mono); font-size: 10.5px; padding: 1px 6px;
       border-radius: 999px; background: rgba(255,255,255,0.05); color: var(--icon);
@@ -193,7 +197,7 @@
       border-radius: 999px; font-size: 11px; font-weight: 500;
       border: 1px solid var(--border-ctrl); background: var(--panel-2); color: var(--text-dim);
     }
-    .pill.green { border-color: rgba(16,185,129,0.35); color: #34D399; background: rgba(16,185,129,0.10); }
+    .pill.green { border-color: rgba(18,176,125,0.40); color: #34D399; background: rgba(18,176,125,0.11); }
     .pill.red { border-color: rgba(239,68,68,0.35); color: #FCA5A5; background: rgba(239,68,68,0.10); }
     .pill.amber { border-color: rgba(217,119,6,0.40); color: #FBBF24; background: rgba(217,119,6,0.10); }
     .pill.blue, .pill.purple, .pill.gold {
@@ -215,9 +219,9 @@
     }
     button.neutral:hover, button.purple:hover { background: var(--hover); border-color: #475569; }
     button.success {
-      background: rgba(16,185,129,0.14); border-color: rgba(16,185,129,0.45); color: #6EE7B7;
+      background: rgba(18,176,125,0.14); border-color: rgba(18,176,125,0.48); color: #6EE7B7;
     }
-    button.success:hover { background: rgba(16,185,129,0.22); border-color: rgba(16,185,129,0.7); }
+    button.success:hover { background: rgba(18,176,125,0.24); border-color: rgba(18,176,125,0.75); }
     button.danger {
       background: rgba(239,68,68,0.12); border-color: rgba(239,68,68,0.42); color: #FCA5A5;
     }
@@ -239,7 +243,8 @@
     }
     .subtab-btn:hover { color: var(--text); background: rgba(255,255,255,0.03); }
     .subtab-btn.active {
-      background: var(--hover); color: var(--white); font-weight: 600; box-shadow: inset 0 0 0 1px var(--border-strong);
+      background: var(--hover); color: var(--white); font-weight: 600;
+      box-shadow: inset 0 -2px 0 var(--green), inset 0 0 0 1px var(--border-strong);
     }
 
     /* 1-LINE COMPACT ALERT STRIP */
@@ -331,10 +336,10 @@
       background: #94A3B8; transition: transform 0.16s, background 0.16s;
     }
     input[type="checkbox"]:checked {
-      background: #E2E8F0; border-color: #F8FAFC;
+      background: var(--green); border-color: var(--green-bright);
     }
     input[type="checkbox"]:checked::after {
-      transform: translateX(14px); background: #090D16;
+      transform: translateX(14px); background: #F8FAFC;
     }
     input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
 
@@ -351,7 +356,7 @@
     }
     .layer-toggle input[type="checkbox"]::after { display: none; }
     .layer-toggle input[type="checkbox"]:checked {
-      background: var(--white); border-color: var(--white);
+      background: var(--green); border-color: var(--green-bright);
       box-shadow: inset 0 0 0 2px #090D16;
     }
     .layer-toggle:has(input:checked) { color: var(--text); border-color: var(--border-strong); background: var(--panel-2); }
@@ -565,10 +570,10 @@
     <aside class="sidebar">
       <div>
         <div class="brand">
-          <div class="brand-icon">Au</div>
+          <div class="brand-icon"><img src="/assets/multi-trade-mark.png" alt="Multi Trade" /></div>
           <div>
-            <h1>XAUUSD QUANT DESK</h1>
-            <small id="sidebar-subtitle">MT5 Control Panel</small>
+            <h1><span style="color:#E2E8F0;">MULTI</span><span style="color:#12B07D;">TRADE</span></h1>
+            <small id="sidebar-subtitle">XAUUSD QUANT DESK</small>
           </div>
         </div>
 
@@ -2441,7 +2446,7 @@
 
       currentPaused = !!cfg.paused;
       const tMode = String(cfg.trading_mode || "AGGRESSIVE").toUpperCase();
-      document.getElementById("sidebar-subtitle").textContent = "Quant Trading Desk";
+      document.getElementById("sidebar-subtitle").textContent = "XAUUSD QUANT DESK";
       const sideVer = document.getElementById("side-version");
       if (sideVer) sideVer.textContent = `v${cfg.version || "1.0.0"}`;
 
@@ -3927,11 +3932,11 @@
       });
 
       tvCandleSeries = tvChart.addCandlestickSeries({
-        upColor: "#10B981",
+        upColor: "#12B07D",
         downColor: "#EF4444",
-        borderUpColor: "#10B981",
+        borderUpColor: "#12B07D",
         borderDownColor: "#EF4444",
-        wickUpColor: "#10B981",
+        wickUpColor: "#12B07D",
         wickDownColor: "#EF4444",
       });
       tvEmaFastSeries = tvChart.addLineSeries({ color: "#94A3B8", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });

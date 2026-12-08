@@ -3,20 +3,21 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Login — XAUUSD Autonomous Multi-Agent Control Panel</title>
+  <title>Login — Multi Trade</title>
+  <link rel="icon" type="image/png" href="/assets/multi-trade-favicon.png" />
   <style>
     :root {
-      --bg: #080c14;
-      --panel: #101827;
-      --panel-2: #141f33;
-      --border: #202d44;
-      --border-strong: #324669;
-      --text: #e8eef7;
-      --muted: #8b9bb8;
-      --accent: #38bdf8;
-      --gold: #f5b942;
-      --red: #ef4444;
-      --green: #22c55e;
+      --bg: #090D16;
+      --panel: #111623;
+      --panel-2: #151C2C;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #F1F5F9;
+      --muted: #64748B;
+      --accent: #12B07D;
+      --accent-deep: #07926A;
+      --red: #EF4444;
+      --green: #12B07D;
     }
     * { box-sizing: border-box; }
     body {
@@ -25,10 +26,10 @@
       display: grid;
       place-items: center;
       padding: 20px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background:
-        radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.12), transparent 42%),
-        radial-gradient(circle at 80% 80%, rgba(245, 185, 66, 0.10), transparent 45%),
+        radial-gradient(circle at 22% 18%, rgba(18, 176, 125, 0.11), transparent 44%),
+        radial-gradient(circle at 80% 82%, rgba(203, 213, 225, 0.05), transparent 46%),
         var(--bg);
       color: var(--text);
     }
@@ -37,9 +38,9 @@
       max-width: 400px;
       background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 16px;
+      border-radius: 14px;
       padding: 28px 26px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
     }
     .brand {
       display: flex;
@@ -50,16 +51,21 @@
       border-bottom: 1px solid var(--border);
     }
     .brand-icon {
-      width: 42px;
-      height: 42px;
-      border-radius: 11px;
-      background: linear-gradient(135deg, #f5b942, #d97706);
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      background: rgba(18, 176, 125, 0.08);
+      border: 1px solid rgba(18, 176, 125, 0.30);
       display: grid;
       place-items: center;
-      font-weight: 800;
-      color: #080c14;
-      font-size: 16px;
+      padding: 5px;
       flex-shrink: 0;
+    }
+    .brand-icon img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
     }
     .brand h1 {
       margin: 0;
@@ -105,7 +111,7 @@
     }
     input:focus {
       border-color: var(--accent);
-      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+      box-shadow: 0 0 0 3px rgba(18, 176, 125, 0.18);
     }
     .toggle-btn {
       position: absolute;
@@ -129,8 +135,8 @@
       padding: 12px 16px;
       border: 0;
       border-radius: 10px;
-      background: linear-gradient(135deg, #0284c7, #38bdf8);
-      color: #06101c;
+      background: linear-gradient(135deg, #07926A, #12B07D);
+      color: #04160F;
       font-weight: 700;
       font-size: 14px;
       cursor: pointer;
@@ -160,10 +166,10 @@
 <body>
   <main class="login-card">
     <div class="brand">
-      <div class="brand-icon">Au</div>
+      <div class="brand-icon"><img src="/assets/multi-trade-mark.png" alt="Multi Trade" /></div>
       <div>
-        <h1>XAUUSD QUANT DESK</h1>
-        <small>Akses Terproteksi · Silakan Login</small>
+        <h1><span style="color:#E2E8F0;">MULTI</span><span style="color:#12B07D;">TRADE</span></h1>
+        <small>XAUUSD Quant Desk · Akses Terproteksi</small>
       </div>
     </div>
 
