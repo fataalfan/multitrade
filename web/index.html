@@ -467,8 +467,17 @@
       align-self: flex-start; background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
     }
     .chat-meta { font-size: 10px; color: var(--muted); margin-top: 4px; font-family: var(--mono); }
-    .chat-input-row { display: flex; gap: 8px; margin-top: 10px; }
-    .chat-input-row input { flex: 1; font-family: inherit; padding: 8px 11px; }
+    .chat-input-row { display: flex; align-items: flex-end; gap: 8px; margin-top: 10px; }
+    .chat-input-row textarea {
+      flex: 1; min-width: 0; width: 100%; font-family: inherit; font-size: 13px; line-height: 1.45;
+      padding: 10px 12px; min-height: 48px; max-height: 180px; resize: none; overflow-y: hidden;
+      background: #090D16; border: 1px solid var(--border-ctrl); border-radius: 9px; color: var(--text);
+      transition: border-color 0.14s;
+    }
+    .chat-input-row textarea:focus {
+      outline: none; border-color: var(--green); box-shadow: 0 0 0 2px rgba(18, 176, 125, 0.16);
+    }
+    .chat-input-row button[type="submit"] { min-height: 44px; padding: 0 16px; flex-shrink: 0; }
     .quick-prompts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
     .quick-chip {
       font-size: 11px; padding: 4px 9px; border-radius: 999px;
@@ -639,7 +648,12 @@
       .cat-controls, .cat-param-grid, .acc-form-grid { grid-template-columns: minmax(0, 1fr); }
       .chat-box { height: 270px; padding: 9px; }
       .chat-msg { max-width: 94%; font-size: 12px; }
-      .chat-input-row input, .modal-card input[type="text"], .modal-card input[type="number"], .modal-card input[type="password"], .modal-card select {
+      .chat-input-row { flex-direction: column; align-items: stretch; gap: 7px; }
+      .chat-input-row textarea {
+        font-size: 16px; min-height: 54px; max-height: 160px; padding: 10px 12px;
+      }
+      .chat-input-row button[type="submit"] { width: 100%; min-height: 42px; }
+      .modal-card input[type="text"], .modal-card input[type="number"], .modal-card input[type="password"], .modal-card select {
         font-size: 16px;
       }
       .modal-backdrop { padding: 8px; align-items: flex-end; }
@@ -1319,7 +1333,7 @@
             </div>
             <div class="quick-prompts" id="agent-quick-prompts"></div>
             <form class="chat-input-row" onsubmit="sendAgentChat(event)">
-              <input type="text" id="agent-chat-input" placeholder="Tanyakan analisa, kondisi market, atau instruksikan adaptasi skill..." autocomplete="off" />
+              <textarea id="agent-chat-input" rows="2" placeholder="Tanyakan analisa, kondisi market, atau instruksikan adaptasi skill..." oninput="autoResizeAgentChatInput()" onkeydown="handleAgentChatKeydown(event)"></textarea>
               <button type="submit" class="primary" id="btn-send-chat">Kirim</button>
             </form>
           </div>
@@ -3869,9 +3883,28 @@
       loadAgentWorkspace(agentId);
     }
 
+    function autoResizeAgentChatInput() {
+      const inp = document.getElementById("agent-chat-input");
+      if (!inp) return;
+      const maxH = window.innerWidth <= 768 ? 160 : 180;
+      inp.style.height = "auto";
+      const nextH = Math.min(inp.scrollHeight, maxH);
+      inp.style.height = `${nextH}px`;
+      inp.style.overflowY = inp.scrollHeight > maxH ? "auto" : "hidden";
+    }
+
+    function handleAgentChatKeydown(ev) {
+      if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing) return;
+      const isTouchPhone = window.innerWidth <= 768 && window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+      if (isTouchPhone) return;
+      ev.preventDefault();
+      sendAgentChat(ev);
+    }
+
     function useQuickPrompt(text) {
       const inp = document.getElementById("agent-chat-input");
       inp.value = text;
+      autoResizeAgentChatInput();
       inp.focus();
     }
 
@@ -3916,6 +3949,7 @@
       const msg = inp.value.trim();
       if (!msg) return;
       inp.value = "";
+      autoResizeAgentChatInput();
       btn.disabled = true;
       btn.textContent = "Menjawab...";
       if (box) {
