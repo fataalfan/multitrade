@@ -24,6 +24,7 @@ from agents.master_agent import (
     DEFAULT_MASTER_SETTINGS,
     apply_master_update,
     clear_stale_news_blackout_wait,
+    clear_stale_wait_category,
     merge_master_settings,
 )
 from agents.meta_brain_agent import MetaBrainAgent
@@ -595,7 +596,8 @@ def _compute_overview_blockers(
             wait_cat = smc_state.get("aggressive_wait_category")
             is_stale_blackout = wait_cat == "NEWS_BLACKOUT" and agg_risk_cap == "BLACKOUT"
             is_stale_cooldown = wait_cat == "COOLDOWN" and not cooldown_info.get("active")
-            if not is_stale_blackout and not is_stale_cooldown:
+            is_stale_be_guard = wait_cat == "BE_GUARD" and not rcfg.allow_second_entry_only_if_be
+            if not is_stale_blackout and not is_stale_cooldown and not is_stale_be_guard:
                 blockers.append(f"Status Agresif: {smc_state['aggressive_wait_reason']}")
     elif cooldown_info.get("active") and sched["online"]:
         blockers.append(
@@ -1790,6 +1792,8 @@ def create_app(
         if not cleaned:
             raise HTTPException(status_code=400, detail="Tidak ada parameter guardrail yang valid untuk disimpan.")
         storage.save_guardrails_settings(cleaned)
+        if cleaned.get("allow_second_entry_only_if_be") is False:
+            clear_stale_wait_category(storage, {"BE_GUARD"})
         rcfg = _runtime_cfg()
         return {
             "ok": True,

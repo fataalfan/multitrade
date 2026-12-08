@@ -1192,6 +1192,8 @@ class SMCScalpingEngine:
                 ref_price=bid,
             )
             return None
+        if not self.settings.allow_second_entry_only_if_be and self._last_wait_key == "BE_GUARD":
+            self._clear_aggressive_wait()
 
         last_close = self.storage.get_last_scalp_close_time() or self.storage.get_last_executed_trade_time()
         if last_close is not None and (now - last_close) < timedelta(

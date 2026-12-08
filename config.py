@@ -217,13 +217,34 @@ GUARDRAIL_FIELD_SPECS: dict[str, tuple[str, float, float]] = {
 }
 
 
+_GUARDRAIL_KEY_ALIASES: dict[str, str] = {
+    "second_entry_only_if_be": "allow_second_entry_only_if_be",
+    "require_be_for_second_entry": "allow_second_entry_only_if_be",
+    "be_guard": "allow_second_entry_only_if_be",
+    "max_positions": "max_open_positions",
+    "max_spread": "max_spread_points",
+    "daily_loss_limit_pct": "max_daily_loss_pct",
+    "cooldown_seconds": "trade_cooldown_seconds",
+    "cooldown_minutes": "trade_cooldown_minutes",
+}
+
+
 def sanitize_guardrails_payload(raw: dict[str, Any]) -> dict[str, Any]:
-    """Validate and clamp incoming guardrail overrides into safe Settings types."""
+    """Validate and clamp incoming guardrail overrides into safe Settings types (case-insensitive)."""
+    if not isinstance(raw, dict):
+        return {}
+    normalized: dict[str, Any] = {}
+    for raw_k, raw_v in raw.items():
+        lk = str(raw_k).strip().lower()
+        canonical = _GUARDRAIL_KEY_ALIASES.get(lk, lk)
+        if canonical not in normalized or lk == canonical:
+            normalized[canonical] = raw_v
+
     cleaned: dict[str, Any] = {}
     for key, (kind, lo, hi) in GUARDRAIL_FIELD_SPECS.items():
-        if key not in raw or raw[key] is None:
+        if key not in normalized or normalized[key] is None:
             continue
-        val = raw[key]
+        val = normalized[key]
         try:
             if kind == "bool":
                 if isinstance(val, str):

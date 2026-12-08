@@ -12,11 +12,17 @@ from typing import Any, Optional
 from agents.master_agent import (
     apply_master_update,
     clear_stale_news_blackout_wait,
+    clear_stale_wait_category,
     merge_master_settings,
 )
 from agents.meta_brain_agent import MetaBrainAgent
 from agents.risk_agent import MoneyManagementAgent
-from config import Settings, sanitize_guardrails_payload
+from config import (
+    Settings,
+    apply_guardrails_profile,
+    extract_guardrails_snapshot,
+    sanitize_guardrails_payload,
+)
 from cost_governor import CostGovernor
 from gemini_client import GeminiStructuredClient, llm_agent
 from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
@@ -73,7 +79,7 @@ ACTION_PROTOCOL_GUIDE = (
     "\"use_in_aggressive\": true, \"use_in_conservative\": true, "
     "\"params\": {{\"poi_tolerance_points\": 35}}, \"append_rule\": \"- Aturan revisi...\", \"horizon\": \"RUNNER\"}},\n"
     "  {{\"type\": \"update_master\", \"mode\": \"AGGRESSIVE\", \"fields\": {{\"max_news_risk\": \"BLACKOUT\", \"require_macro_alignment\": false, \"close_on_news_blackout_loss\": false, \"runner_dual_entry\": true, \"loss_streak_limit\": 0}}}},\n"
-    "  {{\"type\": \"update_guardrails\", \"fields\": {{\"max_daily_loss_pct\": 10.0, \"risk_per_trade_pct\": 0.5}}}},\n"
+    "  {{\"type\": \"update_guardrails\", \"fields\": {{\"allow_second_entry_only_if_be\": false, \"max_daily_loss_pct\": 10.0, \"risk_per_trade_pct\": 0.5, \"max_open_positions\": 3}}}},\n"
     "  {{\"type\": \"set_trading_mode\", \"mode\": \"CONSERVATIVE\"}},\n"
     "  {{\"type\": \"set_paused\", \"paused\": false}},\n"
     "  {{\"type\": \"run_self_learning\", \"auto_apply\": true}},\n"
@@ -382,15 +388,7 @@ def _build_agent_context(
         base["open_positions"] = mt5_live.get("open_positions")
         base["effectiveness"] = storage.get_effectiveness_metrics(limit=10)
         base["skill_performance"] = storage.get_skill_performance(settings.account_tz_offset_hours)
-        base["guardrails"] = {
-            "risk_per_trade_pct": settings.risk_per_trade_pct,
-            "max_daily_loss_pct": settings.max_daily_loss_pct,
-            "max_spread_points": settings.max_spread_points,
-            "min_rr_ratio": settings.min_rr_ratio,
-            "max_open_positions": settings.max_open_positions,
-            "min_lot": settings.min_lot,
-            "max_lot": settings.max_lot,
-        }
+        base["guardrails"] = extract_guardrails_snapshot(settings)
         base["skills"] = [
             {
                 "id": c["id"],
@@ -431,15 +429,8 @@ def _build_agent_context(
         base["open_positions"] = mt5_live.get("open_positions")
         base["live_pnl"] = mt5_live.get("live_pnl")
         base["guardrails"] = {
-            "risk_per_trade_pct": settings.risk_per_trade_pct,
-            "max_daily_loss_pct": settings.max_daily_loss_pct,
-            "max_spread_points": settings.max_spread_points,
-            "be_trigger_points": settings.be_trigger_points,
-            "trailing_distance_points": settings.trailing_distance_points,
-            "dry_run": settings.dry_run,
+            **extract_guardrails_snapshot(settings),
             "demo_only": settings.demo_only,
-            "session_start_utc": settings.session_start_utc,
-            "session_end_utc": settings.session_end_utc,
         }
         base["effectiveness"] = storage.get_effectiveness_metrics(limit=10)
     elif agent_id == "development":
@@ -585,6 +576,19 @@ def _fallback_agent_reply(
 _ACTIONS_BLOCK_RE = re.compile(r"<AGENT_ACTIONS>\s*(.*?)\s*</AGENT_ACTIONS>", re.DOTALL | re.IGNORECASE)
 
 
+_ACTION_TYPE_ALIASES: dict[str, str] = {
+    "set_guardrails": "update_guardrails",
+    "update_guardrail": "update_guardrails",
+    "guardrails": "update_guardrails",
+    "set_master": "update_master",
+    "master": "update_master",
+    "set_skill": "update_skill",
+    "skill": "update_skill",
+    "trading_mode": "set_trading_mode",
+    "pause": "set_paused",
+}
+
+
 def _execute_single_action(
     *,
     agent_id: str,
@@ -594,7 +598,8 @@ def _execute_single_action(
     mt5_live: dict[str, Any],
     gemini: Optional[GeminiStructuredClient],
 ) -> Optional[str]:
-    atype = str(act.get("type") or "").strip().lower()
+    raw_type = str(act.get("type") or "").strip().lower()
+    atype = _ACTION_TYPE_ALIASES.get(raw_type, raw_type)
     allowed = AGENT_CAPABILITIES.get(agent_id, set())
     if atype not in allowed:
         return None
@@ -654,7 +659,10 @@ def _execute_single_action(
         if isinstance(act.get("enabled"), bool):
             patch["enabled"] = act["enabled"]
         mode = str(act.get("mode") or "").strip().upper()
-        fields = act.get("fields") if isinstance(act.get("fields"), dict) else None
+        fields = dict(act.get("fields")) if isinstance(act.get("fields"), dict) else {}
+        for k, v in act.items():
+            if k not in ("type", "mode", "modes", "enabled", "fields") and k not in fields:
+                fields[k] = v
         if mode in {"CONSERVATIVE", "AGGRESSIVE"} and fields:
             patch["modes"] = {mode: fields}
         if isinstance(act.get("modes"), dict):
@@ -669,11 +677,18 @@ def _execute_single_action(
         return f"Master Agent settings diperbarui ({json.dumps(patch, default=str)[:140]})"
 
     if atype == "update_guardrails":
-        fields = act.get("fields") if isinstance(act.get("fields"), dict) else act
-        cleaned = sanitize_guardrails_payload(fields)
+        raw_fields: dict[str, Any] = {}
+        if isinstance(act.get("fields"), dict):
+            raw_fields.update(act["fields"])
+        for k, v in act.items():
+            if k not in ("type", "fields") and k not in raw_fields:
+                raw_fields[k] = v
+        cleaned = sanitize_guardrails_payload(raw_fields)
         if not cleaned:
             return None
         storage.save_guardrails_settings(cleaned)
+        if cleaned.get("allow_second_entry_only_if_be") is False:
+            clear_stale_wait_category(storage, {"BE_GUARD"})
         return f"Guardrails diperbarui ({json.dumps(cleaned, default=str)})"
 
     if atype == "set_trading_mode":
@@ -878,6 +893,93 @@ def _infer_news_blackout_actions(
     return actions
 
 
+def _infer_guardrail_actions(
+    *,
+    agent_id: str,
+    user_message: str,
+    settings: Settings,
+    storage: BotStorage,
+) -> list[dict[str, Any]]:
+    """Deterministically enforce explicit guardrail chat directives if the LLM omitted or botched <AGENT_ACTIONS>."""
+    if agent_id not in ("master_agent", "execution_risk"):
+        return []
+    low = (user_message or "").lower().strip()
+    if not low:
+        return []
+
+    mentions_be_guard = (
+        "allow_second_entry_only_if_be" in low
+        or (
+            re.search(r"\b(be\+|be|breakeven|break\s+even)\b", low) is not None
+            and any(
+                w in low
+                for w in (
+                    "buka order",
+                    "buka posisi",
+                    "entry ke",
+                    "posisi ke",
+                    "second entry",
+                    "setelah be",
+                    "tunggu be",
+                    "belum be",
+                    "wajib be",
+                    "syarat be",
+                    "sistem buka",
+                    "order kedua",
+                )
+            )
+        )
+    )
+    if not mentions_be_guard:
+        return []
+
+    wants_disable = any(
+        w in low
+        for w in (
+            "matikan",
+            "nonaktifkan",
+            "non-aktifkan",
+            "disable",
+            "false",
+            "cabut",
+            "hapus",
+            "hilangkan",
+            "jangan tunggu",
+            "tanpa tunggu",
+            "tanpa harus",
+            "tanpa be",
+            "off",
+        )
+    )
+    wants_enable = (
+        not wants_disable
+        and (
+            re.search(r"\b(aktifkan|nyalakan|enable|wajibkan|hidupkan|true|on)\b", low)
+            is not None
+        )
+    )
+    if not wants_disable and not wants_enable:
+        return []
+    is_pure_question = (
+        low.endswith("?")
+        and any(q in low for q in ("apakah ", "kenapa ", "mengapa ", "bagaimana ", "gimana "))
+        and not any(v in low for v in ("tolong", "silakan", "matikan", "nonaktifkan", "disable", "aktifkan", "ubah", "set "))
+    )
+    if is_pure_question:
+        return []
+
+    target_val = False if wants_disable else True
+    live_settings = apply_guardrails_profile(settings, storage.get_guardrails_settings())
+    if bool(live_settings.allow_second_entry_only_if_be) == target_val:
+        return []
+    return [
+        {
+            "type": "update_guardrails",
+            "fields": {"allow_second_entry_only_if_be": target_val},
+        }
+    ]
+
+
 def _extract_and_run_chat_actions(
     *,
     agent_id: str,
@@ -891,7 +993,7 @@ def _extract_and_run_chat_actions(
     if not matches:
         return reply_text, []
 
-    cleaned_text = _ACTIONS_BLOCK_RE.sub("", reply_text).strip()
+    cleaned_text = re.sub(r"\n{3,}", "\n\n", _ACTIONS_BLOCK_RE.sub("", reply_text)).strip()
     all_items: list[dict[str, Any]] = []
     for raw_block in matches:
         body = raw_block.strip()
@@ -1088,6 +1190,7 @@ def chat_with_agent(
                         temperature=0.4,
                     )
             used_llm = True
+            had_action_tags = bool(_ACTIONS_BLOCK_RE.search(reply_text or ""))
             reply_text, applied_actions = _extract_and_run_chat_actions(
                 agent_id=agent_id,
                 reply_text=reply_text,
@@ -1099,6 +1202,7 @@ def chat_with_agent(
             if applied_actions:
                 action_meta["actions_applied"] = applied_actions
         except Exception as exc:
+            had_action_tags = False
             llm_error = f"{type(exc).__name__}: {str(exc)[:160]}"
             logger.warning("[AgentHub:%s] LLM chat fallback (%s)", agent_id, llm_error)
             action_meta["llm_error"] = llm_error
@@ -1106,6 +1210,7 @@ def chat_with_agent(
                 agent_id, text, ctx, action_note=action_note, llm_error=llm_error
             )
     else:
+        had_action_tags = False
         action_meta["llm_error"] = "API key AI belum dikonfigurasi."
         reply_text = _fallback_agent_reply(
             agent_id, text, ctx, action_note=action_note
@@ -1115,6 +1220,11 @@ def chat_with_agent(
         agent_id=agent_id,
         user_message=text,
         current_mode=str(ctx.get("trading_mode") or settings.default_trading_mode),
+        storage=storage,
+    ) + _infer_guardrail_actions(
+        agent_id=agent_id,
+        user_message=text,
+        settings=settings,
         storage=storage,
     )
     if inferred_items:
@@ -1130,6 +1240,13 @@ def chat_with_agent(
             prev_notes = list(action_meta.get("actions_applied") or [])
             action_meta["actions_applied"] = prev_notes + fallback_notes
             reply_text = _append_action_summary(reply_text, fallback_notes)
+
+    if had_action_tags and not action_meta.get("actions_applied"):
+        reply_text = (
+            f"{reply_text}\n\n"
+            "⚠️ **Catatan Sistem:** Blok aksi AI sebelumnya tidak berisi parameter yang valid "
+            "sehingga belum ada perubahan yang disimpan ke database."
+        ).strip()
 
     action_meta["used_llm"] = used_llm
     assistant_msg = storage.save_agent_message(agent_id, "assistant", reply_text, meta=action_meta)

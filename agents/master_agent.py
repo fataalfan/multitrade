@@ -289,7 +289,8 @@ def apply_master_update(current: dict[str, Any], update: dict[str, Any]) -> dict
             if key not in new_raw["modes"] or not isinstance(fields, dict):
                 continue
             for name, value in fields.items():
-                if name == "skill_overrides" and isinstance(value, dict):
+                fname = str(name).strip().lower()
+                if fname == "skill_overrides" and isinstance(value, dict):
                     cur_ov = dict(new_raw["modes"][key].get("skill_overrides") or {})
                     for raw_sid, sfields in value.items():
                         sid = str(raw_sid).strip().lower()
@@ -298,18 +299,34 @@ def apply_master_update(current: dict[str, Any], update: dict[str, Any]) -> dict
                         elif isinstance(sfields, dict):
                             merged_s = dict(cur_ov.get(sid) or {})
                             for sk, sv in sfields.items():
+                                sk_l = str(sk).strip().lower()
                                 if sv is None or sv == "":
-                                    merged_s.pop(sk, None)
-                                elif sk in _SKILL_OVERRIDE_SPECS:
-                                    merged_s[sk] = sv
+                                    merged_s.pop(sk_l, None)
+                                elif sk_l in _SKILL_OVERRIDE_SPECS:
+                                    merged_s[sk_l] = sv
                             if merged_s:
                                 cur_ov[sid] = merged_s
                             else:
                                 cur_ov.pop(sid, None)
                     new_raw["modes"][key]["skill_overrides"] = cur_ov
-                elif name in new_raw["modes"][key]:
-                    new_raw["modes"][key][name] = value
+                elif fname in new_raw["modes"][key]:
+                    new_raw["modes"][key][fname] = value
     return merge_master_settings(new_raw)
+
+
+def clear_stale_wait_category(storage: BotStorage, categories: set[str]) -> bool:
+    """Clear stale aggressive_wait_* state in smc_state when its category is in `categories`."""
+    state = storage.get_smc_state()
+    if not isinstance(state, dict):
+        return False
+    cat = str(state.get("aggressive_wait_category") or "").upper()
+    if cat not in {c.upper() for c in categories}:
+        return False
+    state.pop("aggressive_wait_category", None)
+    state.pop("aggressive_wait_reason", None)
+    state.pop("aggressive_wait_updated_at_utc", None)
+    storage.save_smc_state(state)
+    return True
 
 
 def clear_stale_news_blackout_wait(storage: BotStorage, mode: Optional[str] = None) -> bool:
