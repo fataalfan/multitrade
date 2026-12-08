@@ -4,46 +4,73 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>XAUUSD Autonomous Multi-Agent Control Panel</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     :root {
-      --bg: #080c14;
-      --sidebar: #0b111d;
-      --panel: #101827;
-      --panel-2: #141f33;
-      --border: #202d44;
-      --border-strong: #324669;
-      --text: #e8eef7;
-      --muted: #8b9bb8;
-      --accent: #38bdf8;
-      --gold: #f5b942;
-      --green: #22c55e;
-      --red: #ef4444;
-      --amber: #f59e0b;
-      --purple: #a78bfa;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --bg: #090D16;
+      --sidebar: #0A0E17;
+      --panel: #111623;
+      --panel-2: #151C2C;
+      --hover: #1A2234;
+      --border: rgba(255, 255, 255, 0.07);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --border-ctrl: #272E3F;
+      --text: #F1F5F9;
+      --text-dim: #CBD5E1;
+      --muted: #64748B;
+      --icon: #94A3B8;
+      /* 4 Semantic Colors Only */
+      --green: #10B981;
+      --red: #EF4444;
+      --amber: #D97706;
+      --white: #F8FAFC;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      font-family: var(--sans);
       background: var(--bg);
       color: var(--text);
       line-height: 1.45;
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
     }
+    .tabular, .kpi-val, .mono, table td, table th {
+      font-variant-numeric: tabular-nums;
+    }
+    .ico {
+      width: 15px; height: 15px; stroke: var(--icon); fill: none;
+      stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+      flex-shrink: 0; display: inline-block; vertical-align: middle;
+    }
+    .ico-sm { width: 13px; height: 13px; }
+    .dot {
+      width: 7px; height: 7px; border-radius: 999px; display: inline-block; flex-shrink: 0;
+      background: var(--muted);
+    }
+    .dot.green { background: var(--green); box-shadow: 0 0 0 2px rgba(16,185,129,0.18); }
+    .dot.red { background: var(--red); box-shadow: 0 0 0 2px rgba(239,68,68,0.18); }
+    .dot.amber { background: var(--amber); box-shadow: 0 0 0 2px rgba(217,119,6,0.18); }
+    .dot.muted { background: var(--muted); }
 
-    /* SHELL */
+    /* SHELL (SLIM PURE-NAV SIDEBAR) */
     .app-shell {
       display: grid;
-      grid-template-columns: 272px minmax(0, 1fr);
+      grid-template-columns: 214px minmax(0, 1fr);
       min-height: 100vh;
     }
     aside.sidebar {
       background: var(--sidebar);
       border-right: 1px solid var(--border);
-      padding: 16px 14px;
+      padding: 14px 12px;
       display: flex;
       flex-direction: column;
+      justify-content: space-between;
       gap: 14px;
       position: sticky;
       top: 0;
@@ -51,147 +78,219 @@
       overflow-y: auto;
     }
     .brand {
-      display: flex; align-items: center; gap: 10px;
-      padding-bottom: 12px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 9px;
+      padding: 2px 4px 12px; border-bottom: 1px solid var(--border);
     }
     .brand-icon {
-      width: 36px; height: 36px; border-radius: 10px;
-      background: linear-gradient(135deg, #f5b942, #d97706);
-      display: grid; place-items: center; font-weight: 800; color: #080c14; font-size: 14px;
-      flex-shrink: 0;
+      width: 30px; height: 30px; border-radius: 8px;
+      background: rgba(217, 119, 6, 0.16); border: 1px solid rgba(217, 119, 6, 0.45);
+      display: grid; place-items: center; font-weight: 700; color: #F59E0B; font-size: 12px;
+      font-family: var(--mono); flex-shrink: 0;
     }
-    .brand h1 { margin: 0; font-size: 14.5px; color: var(--text); }
-    .brand small { display: block; font-size: 11px; color: var(--muted); }
+    .brand h1 { margin: 0; font-size: 12.5px; font-weight: 700; letter-spacing: 0.3px; color: var(--text); }
+    .brand small { display: block; font-size: 10.5px; color: var(--muted); }
 
     .sec-title {
-      font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.9px;
-      color: var(--muted); font-weight: 700; margin: 0 0 7px;
+      font-size: 10px; text-transform: uppercase; letter-spacing: 0.9px;
+      color: var(--muted); font-weight: 600; margin: 0 0 6px; padding: 0 4px;
     }
-    .side-box {
-      background: var(--panel); border: 1px solid var(--border);
-      border-radius: 12px; padding: 11px;
-    }
-
-    /* MODE SWITCH */
-    .mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-    .mode-btn {
-      padding: 8px 6px; border-radius: 9px; border: 1px solid var(--border);
-      background: #0d1422; color: var(--muted); cursor: pointer;
-      font-size: 11.5px; font-weight: 600; text-align: center; transition: all 0.15s;
-    }
-    .mode-btn:hover { border-color: var(--border-strong); color: var(--text); }
-    .mode-btn.active-agg {
-      background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.7); color: #fde68a;
-    }
-    .mode-btn.active-cons {
-      background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.7); color: #bae6fd;
-    }
-    .mode-hint { font-size: 11px; color: var(--muted); margin-top: 7px; line-height: 1.38; }
 
     /* NAV */
-    .nav-list { display: flex; flex-direction: column; gap: 5px; }
+    .nav-list { display: flex; flex-direction: column; gap: 3px; }
     .nav-btn {
-      width: 100%; display: flex; align-items: center; justify-content: space-between;
-      padding: 10px 11px; border-radius: 10px; border: 1px solid transparent;
+      width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 9px; border-radius: 8px; border: 1px solid transparent;
       background: transparent; color: var(--muted); cursor: pointer;
-      font-size: 13px; font-weight: 600; text-align: left; transition: all 0.14s;
+      font-size: 12.5px; font-weight: 500; text-align: left; transition: all 0.14s;
     }
-    .nav-btn:hover { background: rgba(255,255,255,0.03); color: var(--text); }
+    .nav-btn .nav-lbl { display: inline-flex; align-items: center; gap: 8px; }
+    .nav-btn:hover { background: var(--hover); color: var(--text); }
+    .nav-btn:hover .ico { stroke: var(--text); }
     .nav-btn.active {
-      background: rgba(56, 189, 248, 0.13); border-color: rgba(56, 189, 248, 0.48); color: #e0f2fe;
+      background: var(--hover); border-color: var(--border-strong); color: var(--white); font-weight: 600;
     }
+    .nav-btn.active .ico { stroke: var(--white); }
     .nav-badge {
       font-family: var(--mono); font-size: 10.5px; padding: 1px 6px;
-      border-radius: 999px; background: #1a253b; color: var(--muted);
+      border-radius: 999px; background: rgba(255,255,255,0.05); color: var(--icon);
     }
+
+    .side-footer {
+      border-top: 1px solid var(--border); padding: 10px 4px 2px;
+      display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--muted);
+    }
+    .side-footer-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .side-link {
+      background: transparent; border: 0; padding: 3px 0; color: var(--muted); font-size: 11px;
+      display: inline-flex; align-items: center; gap: 6px; text-align: left; cursor: pointer;
+    }
+    .side-link:hover { color: var(--text); background: transparent; border-color: transparent; }
 
     /* MAIN */
     main.workspace {
-      padding: 16px 20px 44px;
+      padding: 10px 18px 40px;
       min-width: 0;
     }
-    .topbar {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-      padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--border);
-    }
-    .topbar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-    /* PILLS & BUTTONS */
-    .pill {
-      display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
-      border-radius: 999px; font-size: 11px; font-weight: 600;
-      border: 1px solid var(--border); background: var(--panel); color: var(--text);
+    /* SLIM 1-LINE TOPBAR */
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: nowrap;
+      min-height: 44px; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border);
     }
-    .pill.green { border-color: rgba(34,197,94,0.5); color: #86efac; background: rgba(34,197,94,0.12); }
-    .pill.red { border-color: rgba(239,68,68,0.5); color: #fca5a5; background: rgba(239,68,68,0.12); }
-    .pill.amber { border-color: rgba(245,158,11,0.5); color: #fde68a; background: rgba(245,158,11,0.12); }
-    .pill.blue { border-color: rgba(56,189,248,0.5); color: #7dd3fc; background: rgba(56,189,248,0.12); }
-    .pill.gold { border-color: rgba(245,185,66,0.55); color: #fde68a; background: rgba(245,185,66,0.12); }
-    .pill.purple { border-color: rgba(167,139,250,0.55); color: #ddd6fe; background: rgba(167,139,250,0.12); }
+    .topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 1; }
+    .topbar-center {
+      display: flex; align-items: center; gap: 10px; justify-content: center;
+      font-family: var(--mono); font-size: 11.5px; color: var(--text-dim); white-space: nowrap;
+    }
+    .topbar-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+    /* DROPDOWN / POPOVER */
+    .dd-wrap { position: relative; display: inline-flex; }
+    .dd-trigger {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px;
+      border-radius: 8px; background: var(--panel); border: 1px solid var(--border-ctrl);
+      color: var(--text); font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+    }
+    .dd-trigger:hover { background: var(--hover); border-color: var(--border-strong); }
+    .dd-menu {
+      position: absolute; top: calc(100% + 6px); left: 0; min-width: 245px;
+      background: var(--panel); border: 1px solid var(--border-strong); border-radius: 10px;
+      padding: 6px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65); z-index: 55; display: none;
+    }
+    .dd-menu.right { left: auto; right: 0; }
+    .dd-menu.open { display: block; }
+    .dd-header {
+      padding: 5px 8px 6px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.7px;
+      color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--border); margin-bottom: 4px;
+    }
+    .dd-item {
+      width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 8px; border-radius: 7px; border: 0; background: transparent;
+      color: var(--text-dim); font-size: 12px; font-weight: 500; text-align: left; cursor: pointer;
+    }
+    .dd-item:hover { background: var(--hover); color: var(--white); border-color: transparent; }
+    .dd-sep { height: 1px; background: var(--border); margin: 4px 0; }
+    .dd-kv { display: flex; justify-content: space-between; padding: 4px 8px; font-size: 11px; color: var(--muted); }
+    .dd-kv span:last-child { font-family: var(--mono); color: var(--text); }
+
+    /* SEGMENTED CONTROL (TRADING MODE + PERIOD) */
+    .seg-group {
+      display: inline-flex; padding: 2px; border-radius: 8px;
+      background: var(--panel); border: 1px solid var(--border-ctrl); gap: 2px;
+    }
+    .seg-btn {
+      border: 0; background: transparent; color: var(--muted); padding: 4px 10px;
+      border-radius: 6px; font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+    }
+    .seg-btn:hover { color: var(--text); background: rgba(255,255,255,0.03); }
+    .seg-btn.active { background: var(--hover); color: var(--white); font-weight: 600; box-shadow: inset 0 0 0 1px var(--border-strong); }
+    .seg-btn.active-agg { background: rgba(217,119,6,0.16); color: #FCD34D; font-weight: 600; box-shadow: inset 0 0 0 1px rgba(217,119,6,0.4); }
+    .seg-btn.active-cons { background: var(--hover); color: var(--white); font-weight: 600; box-shadow: inset 0 0 0 1px var(--border-strong); }
+
+    /* PILLS & BUTTONS (90% NEUTRAL, 10% SEMANTIC) */
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
+      border-radius: 999px; font-size: 11px; font-weight: 500;
+      border: 1px solid var(--border-ctrl); background: var(--panel-2); color: var(--text-dim);
+    }
+    .pill.green { border-color: rgba(16,185,129,0.35); color: #34D399; background: rgba(16,185,129,0.10); }
+    .pill.red { border-color: rgba(239,68,68,0.35); color: #FCA5A5; background: rgba(239,68,68,0.10); }
+    .pill.amber { border-color: rgba(217,119,6,0.40); color: #FBBF24; background: rgba(217,119,6,0.10); }
+    .pill.blue, .pill.purple, .pill.gold {
+      border-color: var(--border-ctrl); color: var(--text-dim); background: var(--panel-2);
+    }
 
     button {
-      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-      padding: 7px 11px; border-radius: 8px; font-size: 12px; font-weight: 500;
-      cursor: pointer; transition: all 0.14s;
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border-ctrl);
+      padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 500;
+      cursor: pointer; transition: background 0.14s, border-color 0.14s, color 0.14s;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-family: inherit;
     }
-    button:hover { border-color: var(--accent); background: #192640; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    button.primary { background: rgba(56,189,248,0.18); border-color: rgba(56,189,248,0.6); color: #e0f2fe; }
-    button.success { background: rgba(34,197,94,0.16); border-color: rgba(34,197,94,0.55); color: #bbf7d0; }
-    button.danger { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.55); color: #fecaca; }
-    button.purple { background: rgba(167,139,250,0.16); border-color: rgba(167,139,250,0.55); color: #ede9fe; }
-    .btn-block { width: 100%; margin-bottom: 6px; text-align: left; }
+    button:hover { background: var(--hover); border-color: #475569; color: var(--white); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: var(--white); border-color: var(--white); color: #090D16; font-weight: 600; }
+    button.primary:hover { background: #E2E8F0; border-color: #E2E8F0; color: #090D16; }
+    button.neutral, button.purple {
+      background: var(--panel-2); border-color: var(--border-ctrl); color: var(--text);
+    }
+    button.neutral:hover, button.purple:hover { background: var(--hover); border-color: #475569; }
+    button.success {
+      background: rgba(16,185,129,0.14); border-color: rgba(16,185,129,0.45); color: #6EE7B7;
+    }
+    button.success:hover { background: rgba(16,185,129,0.22); border-color: rgba(16,185,129,0.7); }
+    button.danger {
+      background: rgba(239,68,68,0.12); border-color: rgba(239,68,68,0.42); color: #FCA5A5;
+    }
+    button.danger:hover { background: rgba(239,68,68,0.22); border-color: rgba(239,68,68,0.75); }
+    button.icon-btn {
+      padding: 4px; border-radius: 6px; background: transparent; border: 1px solid transparent; color: var(--muted);
+    }
+    button.icon-btn:hover { background: var(--hover); border-color: var(--border-ctrl); color: var(--text); }
+    button.icon-btn:hover .ico { stroke: var(--text); }
 
     /* SUB-TABS */
     .subtabs {
-      display: inline-flex; gap: 6px; padding: 4px; border-radius: 10px;
-      background: var(--panel); border: 1px solid var(--border); margin-bottom: 14px; flex-wrap: wrap;
+      display: inline-flex; gap: 4px; padding: 3px; border-radius: 9px;
+      background: var(--panel); border: 1px solid var(--border); margin-bottom: 12px; flex-wrap: wrap;
     }
     .subtab-btn {
-      border: 0; background: transparent; color: var(--muted); padding: 6px 12px;
-      border-radius: 7px; font-size: 12px; font-weight: 600;
+      border: 0; background: transparent; color: var(--muted); padding: 5px 11px;
+      border-radius: 6px; font-size: 12px; font-weight: 500;
     }
+    .subtab-btn:hover { color: var(--text); background: rgba(255,255,255,0.03); }
     .subtab-btn.active {
-      background: rgba(56,189,248,0.18); color: #e0f2fe;
+      background: var(--hover); color: var(--white); font-weight: 600; box-shadow: inset 0 0 0 1px var(--border-strong);
+    }
+
+    /* 1-LINE COMPACT ALERT STRIP */
+    .banner {
+      padding: 7px 12px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--panel); margin-bottom: 12px; font-size: 12px;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    }
+    .banner.warn { border-color: rgba(217,119,6,0.38); background: rgba(217,119,6,0.07); }
+    .banner.ok { border-color: var(--border); background: var(--panel); }
+    .banner-main {
+      display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;
+    }
+    .banner-text {
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-dim);
+    }
+    .banner-detail-btn {
+      padding: 2px 8px; font-size: 11px; flex-shrink: 0;
     }
 
     /* CARDS & GRIDS */
-    .banner {
-      padding: 9px 13px; border-radius: 10px; border: 1px solid var(--border);
-      background: var(--panel); margin-bottom: 14px; font-size: 12px;
-      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
-    }
-    .banner.warn { border-color: rgba(245,158,11,0.48); background: rgba(245,158,11,0.08); }
-    .banner.ok { border-color: rgba(34,197,94,0.42); background: rgba(34,197,94,0.07); }
-
-    .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-    .grid-2 { display: grid; grid-template-columns: 1.3fr 1fr; gap: 14px; }
-    .grid-equal { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .grid-2 { display: grid; grid-template-columns: 1.3fr 1fr; gap: 12px; }
+    .grid-equal { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
 
     .card {
       background: var(--panel); border: 1px solid var(--border);
-      border-radius: 13px; padding: 14px 16px; margin-bottom: 14px;
+      border-radius: 12px; padding: 13px 15px; margin-bottom: 12px;
     }
     .kpis .card, .grid-3 .card, .grid-4 .card { margin-bottom: 0; }
     .card h2 {
-      margin: 0 0 10px; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.75px;
-      color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.75px;
+      color: var(--muted); font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     }
-    .kpi-val { font-size: 20px; font-weight: 700; font-family: var(--mono); margin-bottom: 3px; }
+    .kpi-val { font-size: 20px; font-weight: 700; font-family: var(--mono); margin-bottom: 2px; color: var(--text); }
     .kpi-sub { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
-    .pos { color: var(--green); }
-    .neg { color: var(--red); }
+    .pos { color: var(--green) !important; }
+    .neg { color: var(--red) !important; }
     .mono { font-family: var(--mono); }
 
-    .progress { height: 6px; border-radius: 999px; background: #090d16; overflow: hidden; margin-top: 7px; border: 1px solid var(--border); }
-    .progress > div { height: 100%; background: var(--accent); transition: width 0.3s; }
+    .kpi-card-gear { opacity: 0.45; transition: opacity 0.15s; }
+    .card:hover .kpi-card-gear { opacity: 1; }
+
+    .progress { height: 5px; border-radius: 999px; background: #090D16; overflow: hidden; margin-top: 7px; border: 1px solid var(--border); }
+    .progress > div { height: 100%; background: var(--text-dim); transition: width 0.3s; }
 
     .kv-row {
       display: flex; justify-content: space-between; align-items: center;
-      padding: 4px 0; font-size: 11.5px; border-bottom: 1px dashed rgba(32,45,68,0.65);
+      padding: 4px 0; font-size: 11.5px; border-bottom: 1px dashed rgba(255,255,255,0.05);
     }
     .kv-row:last-child { border-bottom: 0; }
     .kv-row span:first-child { color: var(--muted); }
@@ -199,53 +298,120 @@
 
     /* TABLES */
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th, td { text-align: left; padding: 8px 7px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-    th { color: var(--muted); font-weight: 600; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.4px; }
+    th, td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 600; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.5px; }
+    tbody tr:hover { background: rgba(255,255,255,0.015); }
     .scroll-box { max-height: 400px; overflow-y: auto; }
     .empty { color: var(--muted); font-size: 12px; padding: 12px 0; }
+    .pos-actions-cell { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+    .pos-save-btn { display: none; padding: 4px 9px; font-size: 11px; }
+    .pos-save-btn.dirty { display: inline-flex; background: var(--white); color: #090D16; border-color: var(--white); font-weight: 600; }
 
-    /* INPUTS */
+    /* INPUTS & CUSTOM SWITCHES (NO BROWSER BLUE CHECKBOX) */
     input[type="number"], input[type="password"], input[type="text"], input[type="date"], select {
-      background: #080c15; border: 1px solid var(--border); color: var(--text);
+      background: #090D16; border: 1px solid var(--border-ctrl); color: var(--text);
       padding: 5px 8px; border-radius: 7px; font-size: 12px; font-family: var(--mono);
     }
+    input[type="number"]:focus, input[type="text"]:focus, input[type="password"]:focus, select:focus, textarea:focus {
+      outline: none; border-color: #64748B;
+    }
     input.sl-tp { width: 84px; }
+
+    input[type="checkbox"] {
+      appearance: none; -webkit-appearance: none;
+      width: 32px; height: 18px; border-radius: 999px;
+      background: #1E2638; border: 1px solid var(--border-ctrl);
+      position: relative; cursor: pointer; flex-shrink: 0;
+      transition: background 0.16s, border-color 0.16s;
+      vertical-align: middle; margin: 0;
+    }
+    input[type="checkbox"]::after {
+      content: ""; position: absolute; top: 2px; left: 2px;
+      width: 12px; height: 12px; border-radius: 999px;
+      background: #94A3B8; transition: transform 0.16s, background 0.16s;
+    }
+    input[type="checkbox"]:checked {
+      background: #E2E8F0; border-color: #F8FAFC;
+    }
+    input[type="checkbox"]:checked::after {
+      transform: translateX(14px); background: #090D16;
+    }
+    input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    /* Compact pill-checkboxes for chart layer toggles */
+    .layer-toggle {
+      display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+      padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--muted); font-size: 11px; user-select: none;
+      transition: all 0.14s;
+    }
+    .layer-toggle:hover { border-color: var(--border-strong); color: var(--text); }
+    .layer-toggle input[type="checkbox"] {
+      width: 12px; height: 12px; border-radius: 3px; background: transparent; border: 1px solid #475569;
+    }
+    .layer-toggle input[type="checkbox"]::after { display: none; }
+    .layer-toggle input[type="checkbox"]:checked {
+      background: var(--white); border-color: var(--white);
+      box-shadow: inset 0 0 0 2px #090D16;
+    }
+    .layer-toggle:has(input:checked) { color: var(--text); border-color: var(--border-strong); background: var(--panel-2); }
+
     textarea.skill-editor {
       width: 100%; min-height: 290px; resize: vertical;
-      background: #080c15; border: 1px solid var(--border); border-radius: 10px; padding: 11px;
-      font-family: var(--mono); font-size: 12px; line-height: 1.5; color: #e2e8f0;
+      background: #090D16; border: 1px solid var(--border-ctrl); border-radius: 9px; padding: 12px;
+      font-family: var(--mono); font-size: 12px; line-height: 1.55; color: var(--text-dim);
     }
+    .md-preview {
+      background: #090D16; border: 1px solid var(--border); border-radius: 9px; padding: 14px 16px;
+      font-size: 12.5px; line-height: 1.6; color: var(--text-dim); min-height: 220px; max-height: 360px; overflow-y: auto;
+    }
+    .md-preview h1, .md-preview h2, .md-preview h3 {
+      margin: 12px 0 6px; color: var(--white); font-size: 13px; border-bottom: 1px solid var(--border); padding-bottom: 4px;
+    }
+    .md-preview h1:first-child, .md-preview h2:first-child { margin-top: 0; }
+    .md-preview ul { margin: 4px 0 10px 18px; padding: 0; }
+    .md-preview li { margin-bottom: 3px; }
+    .md-preview code { font-family: var(--mono); font-size: 11.5px; background: var(--panel-2); padding: 1px 5px; border-radius: 4px; color: var(--text); }
 
     /* CHART */
     .chart-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-    .tf-group { display: inline-flex; gap: 4px; }
-    .tf-btn { padding: 4px 9px; font-size: 11px; border-radius: 7px; }
-    .tf-btn.active { background: rgba(245,185,66,0.18); border-color: rgba(245,185,66,0.65); color: var(--gold); }
-    .layer-group { display: flex; flex-wrap: wrap; gap: 9px; font-size: 11px; color: var(--muted); align-items: center; }
-    .layer-group label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
-    .canvas-wrap { position: relative; width: 100%; height: 420px; background: #070b13; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    .tf-group { display: inline-flex; gap: 3px; background: var(--bg); padding: 2px; border-radius: 8px; border: 1px solid var(--border); }
+    .tf-btn { padding: 4px 9px; font-size: 11px; border-radius: 6px; border: 0; background: transparent; color: var(--muted); }
+    .tf-btn:hover { color: var(--text); background: var(--hover); }
+    .tf-btn.active { background: var(--hover); color: var(--white); font-weight: 600; box-shadow: inset 0 0 0 1px var(--border-strong); }
+    .layer-group { display: flex; flex-wrap: wrap; gap: 5px; font-size: 11px; color: var(--muted); align-items: center; }
+    .canvas-wrap { position: relative; width: 100%; height: 420px; background: #070A12; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
     #tv-chart-box { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; }
     canvas#market-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; pointer-events: none; z-index: 4; }
     .chart-hud {
       position: absolute; top: 8px; left: 10px; pointer-events: none; z-index: 6;
-      font-family: var(--mono); font-size: 11px; background: rgba(8,12,20,0.86);
-      border: 1px solid var(--border); border-radius: 7px; padding: 4px 8px; color: var(--text);
+      font-family: var(--mono); font-size: 11px; background: rgba(9,13,22,0.88);
+      border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; color: var(--text);
     }
     .chart-legend-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; font-size: 11px; color: var(--muted); }
 
-    /* SKILL WINRATE STRIP & CARDS */
-    .skill-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 9px; }
+    /* SKILL WINRATE STRIP (4 COLUMNS) & SKILL CARDS */
+    .skill-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
     .skill-mini {
-      background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
-      padding: 9px 11px;
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px;
+      padding: 9px 11px; transition: border-color 0.14s;
     }
-    .cat-list { display: flex; flex-direction: column; gap: 8px; }
+    .skill-mini:hover { border-color: var(--border-strong); }
+    .dot-btn {
+      background: transparent; border: 0; padding: 2px 4px; border-radius: 5px;
+      display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted); cursor: pointer;
+    }
+    .dot-btn:hover { background: var(--hover); color: var(--text); border-color: transparent; }
+
+    .cat-list { display: flex; flex-direction: column; gap: 7px; }
     .cat-card {
       padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
       background: var(--panel-2); cursor: pointer; transition: all 0.14s;
     }
-    .cat-card:hover { border-color: var(--border-strong); }
-    .cat-card.selected { border-color: rgba(56,189,248,0.85); background: rgba(56,189,248,0.1); }
+    .cat-card:hover { border-color: var(--border-strong); background: var(--hover); }
+    .cat-card.selected { border-color: rgba(241,245,249,0.45); background: var(--hover); }
+    .cat-meta-line { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-dim); margin-top: 5px; }
+    .cat-meta-lbl { color: var(--muted); margin-right: 3px; }
     .cat-controls {
       display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
       background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
@@ -254,7 +420,7 @@
     .cat-param-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
     .cat-param-item {
       display: flex; justify-content: space-between; align-items: center; gap: 8px;
-      background: #0b101b; border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; font-size: 11.5px;
+      background: #0B101B; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 11.5px; color: var(--text-dim);
     }
 
     /* BIAS MATRIX */
@@ -263,46 +429,46 @@
       background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px;
       padding: 8px; text-align: center;
     }
-    .bias-tf { font-size: 10.5px; color: var(--muted); font-weight: 700; margin-bottom: 4px; }
+    .bias-tf { font-size: 10.5px; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
 
     /* AGENT CARDS & CHAT */
     .agent-card {
-      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
-      padding: 12px; cursor: pointer; transition: all 0.15s; display: flex; flex-direction: column; gap: 6px;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 11px;
+      padding: 12px; cursor: pointer; transition: all 0.14s; display: flex; flex-direction: column; gap: 6px;
     }
-    .agent-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
-    .agent-card.selected { border-color: var(--accent); background: rgba(56,189,248,0.09); box-shadow: 0 0 0 1px rgba(56,189,248,0.3); }
+    .agent-card:hover { border-color: var(--border-strong); background: var(--hover); }
+    .agent-card.selected { border-color: rgba(241,245,249,0.5); background: var(--hover); }
     .agent-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .agent-title { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+    .agent-title { font-weight: 600; font-size: 12.5px; display: flex; align-items: center; gap: 7px; color: var(--white); }
     .chat-box {
-      background: #070b13; border: 1px solid var(--border); border-radius: 10px;
+      background: #070A12; border: 1px solid var(--border); border-radius: 10px;
       padding: 12px; height: 340px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
     }
     .chat-msg {
-      max-width: 88%; padding: 9px 12px; border-radius: 10px; font-size: 12.5px; white-space: pre-wrap; line-height: 1.48;
+      max-width: 88%; padding: 9px 12px; border-radius: 10px; font-size: 12.5px; white-space: pre-wrap; line-height: 1.5;
     }
     .chat-msg.user {
-      align-self: flex-end; background: rgba(56,189,248,0.18); border: 1px solid rgba(56,189,248,0.4); color: #e0f2fe;
+      align-self: flex-end; background: var(--hover); border: 1px solid var(--border-strong); color: var(--white);
     }
     .chat-msg.assistant {
       align-self: flex-start; background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
     }
     .chat-meta { font-size: 10px; color: var(--muted); margin-top: 4px; font-family: var(--mono); }
     .chat-input-row { display: flex; gap: 8px; margin-top: 10px; }
-    .chat-input-row input { flex: 1; font-family: inherit; padding: 9px 11px; }
+    .chat-input-row input { flex: 1; font-family: inherit; padding: 8px 11px; }
     .quick-prompts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
     .quick-chip {
-      font-size: 11px; padding: 4px 8px; border-radius: 999px;
-      background: #0d1422; border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+      font-size: 11px; padding: 4px 9px; border-radius: 999px;
+      background: var(--bg); border: 1px solid var(--border-ctrl); color: var(--icon); cursor: pointer;
     }
-    .quick-chip:hover { color: var(--text); border-color: var(--accent); }
+    .quick-chip:hover { color: var(--white); border-color: #475569; background: var(--hover); }
 
     /* LESSON & PROPOSAL ITEMS */
     .lesson-item {
-      background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px;
       padding: 10px 12px; margin-bottom: 8px;
     }
-    .lesson-item.applied { border-left: 3px solid var(--purple); }
+    .lesson-item.applied { border-left: 2px solid var(--green); }
 
     /* CALENDAR & BACKTEST */
     .bt-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
@@ -310,158 +476,151 @@
     .bt-field { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); }
     .bt-skills-box {
       margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
-      display: flex; flex-wrap: wrap; gap: 7px; align-items: center;
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
     }
     .bt-skill-chip {
-      display: inline-flex; align-items: center; gap: 5px;
-      padding: 4px 9px; border-radius: 8px; border: 1px solid var(--border);
-      background: #0d1422; color: var(--text); font-size: 11.5px; cursor: pointer; user-select: none;
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 9px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--muted); font-size: 11.5px; cursor: pointer; user-select: none;
     }
-    .bt-skill-chip.checked { border-color: rgba(56,189,248,0.75); background: rgba(56,189,248,0.12); color: #e0f2fe; }
+    .bt-skill-chip input[type="checkbox"] { width: 12px; height: 12px; border-radius: 3px; }
+    .bt-skill-chip input[type="checkbox"]::after { display: none; }
+    .bt-skill-chip input[type="checkbox"]:checked { background: var(--white); border-color: var(--white); box-shadow: inset 0 0 0 2px #090D16; }
+    .bt-skill-chip.checked { border-color: var(--border-strong); background: var(--panel-2); color: var(--text); }
     .bt-skill-chip.disabled { opacity: 0.45; cursor: not-allowed; }
     .cal-table { width: 100%; border-collapse: separate; border-spacing: 6px; table-layout: fixed; }
     .cal-table th { text-align: center; padding: 4px; border: 0; font-size: 11px; color: var(--muted); }
     .cal-cell {
-      height: 78px; vertical-align: top; padding: 6px 8px; border-radius: 10px;
-      border: 1px solid var(--border); background: #0d1422; cursor: pointer; transition: all 0.14s;
+      height: 76px; vertical-align: top; padding: 6px 8px; border-radius: 9px;
+      border: 1px solid var(--border); background: var(--bg); cursor: pointer; transition: all 0.14s;
     }
     .cal-cell:hover { border-color: var(--border-strong); }
-    .cal-cell.empty-day { background: transparent; border: 1px dashed rgba(34,47,70,0.45); cursor: default; }
-    .cal-cell.win-day { background: rgba(34,197,94,0.12); border-color: rgba(34,197,94,0.45); }
-    .cal-cell.loss-day { background: rgba(239,68,68,0.12); border-color: rgba(239,68,68,0.45); }
-    .cal-cell.selected-day { box-shadow: 0 0 0 2px var(--accent); }
-    .cal-day-num { font-size: 11px; font-weight: 700; color: var(--muted); margin-bottom: 3px; display: flex; justify-content: space-between; }
+    .cal-cell.empty-day { background: transparent; border: 1px dashed rgba(255,255,255,0.04); cursor: default; }
+    .cal-cell.win-day { background: rgba(16,185,129,0.09); border-color: rgba(16,185,129,0.32); }
+    .cal-cell.loss-day { background: rgba(239,68,68,0.09); border-color: rgba(239,68,68,0.32); }
+    .cal-cell.selected-day { box-shadow: 0 0 0 1.5px var(--white); }
+    .cal-day-num { font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 3px; display: flex; justify-content: space-between; }
     .cal-pnl { font-family: var(--mono); font-size: 11.5px; font-weight: 700; word-break: break-word; }
     .cal-meta { font-size: 10px; color: var(--muted); font-family: var(--mono); }
 
     .log-box {
-      background: #060911; border: 1px solid var(--border); border-radius: 10px;
+      background: #060910; border: 1px solid var(--border); border-radius: 9px;
       padding: 12px; font-family: var(--mono); font-size: 11.5px; line-height: 1.5;
-      max-height: 440px; overflow-y: auto; white-space: pre-wrap; color: #cbd5e1;
+      max-height: 440px; overflow-y: auto; white-space: pre-wrap; color: var(--text-dim);
     }
     .toast {
-      position: fixed; right: 18px; bottom: 18px; background: #1e293b; border: 1px solid var(--accent);
-      color: var(--text); padding: 10px 14px; border-radius: 10px; font-size: 12.5px; display: none; z-index: 50;
-      max-width: 440px; box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+      position: fixed; right: 18px; bottom: 18px; background: var(--panel-2); border: 1px solid var(--border-strong);
+      color: var(--text); padding: 9px 14px; border-radius: 9px; font-size: 12px; display: none; z-index: 70;
+      max-width: 440px; box-shadow: 0 12px 32px rgba(0,0,0,0.55);
     }
-    .token-bar { display: none; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .token-bar { display: none; gap: 8px; align-items: center; margin-bottom: 10px; }
     .tab-pane, .sub-pane { display: none; }
     .tab-pane.active, .sub-pane.active { display: block; }
 
-    /* ACCOUNT MODAL */
+    /* MODALS */
     .modal-backdrop {
-      position: fixed; inset: 0; background: rgba(4, 7, 13, 0.78);
+      position: fixed; inset: 0; background: rgba(4, 7, 13, 0.78); backdrop-filter: blur(2px);
       display: none; align-items: center; justify-content: center; padding: 16px; z-index: 60;
     }
     .modal-backdrop.open { display: flex; }
     .modal-card {
       width: 100%; max-width: 780px; max-height: 90vh; overflow-y: auto;
-      background: var(--panel); border: 1px solid var(--border-strong); border-radius: 14px;
-      padding: 18px 20px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+      background: var(--panel); border: 1px solid var(--border-strong); border-radius: 13px;
+      padding: 18px 20px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
     }
     .modal-head {
-      display: flex; align-items: center; justify-content: space-between;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
       padding-bottom: 10px; margin-bottom: 14px; border-bottom: 1px solid var(--border);
     }
     .acc-item {
       display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
-      padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px;
       background: var(--panel-2); margin-bottom: 8px;
     }
-    .acc-item.active { border-color: rgba(34, 197, 94, 0.65); background: rgba(34, 197, 94, 0.07); }
+    .acc-item.active { border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.06); }
     .acc-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
     .acc-form-grid label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
     .acc-form-grid input[type="text"], .acc-form-grid input[type="number"], .acc-form-grid input[type="password"] {
       width: 100%; padding: 7px 9px;
     }
 
-    @media (max-width: 1160px) {
+    @media (max-width: 1240px) {
+      .topbar { flex-wrap: wrap; }
+      .skill-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 1080px) {
       .app-shell { grid-template-columns: 1fr; }
       aside.sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
       .kpis, .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .grid-2, .grid-equal, .grid-3 { grid-template-columns: 1fr; }
     }
     @media (max-width: 640px) {
-      .kpis, .grid-4, .bias-grid { grid-template-columns: 1fr; }
+      .kpis, .grid-4, .bias-grid, .skill-strip { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
   <div class="app-shell">
-    <!-- LEFT CONTROL PANEL -->
+    <!-- PURE NAVIGATION SIDEBAR -->
     <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-icon">Au</div>
-        <div>
-          <h1>XAUUSD QUANT DESK</h1>
-          <small id="sidebar-subtitle">MT5 Multi-Agent Control Panel</small>
-        </div>
-      </div>
-
-      <div class="side-box">
-        <div class="sec-title">Karakter Trading</div>
-        <div class="mode-grid">
-          <button class="mode-btn" id="btn-mode-aggressive" onclick="setTradingMode('AGGRESSIVE')">⚡ Agresif</button>
-          <button class="mode-btn" id="btn-mode-conservative" onclick="setTradingMode('CONSERVATIVE')">🛡️ Konservatif</button>
-        </div>
-        <div class="mode-hint" id="mode-hint">Memuat karakter trading...</div>
-      </div>
-
-      <div class="side-box">
-        <div class="sec-title">Akun MT5 Tersimpan</div>
-        <select id="sidebar-account-select" style="width:100%;margin-bottom:7px;"></select>
-        <div class="mode-grid" style="margin-bottom:6px;">
-          <button class="primary" id="btn-quick-switch" onclick="quickSwitchAccount()">⇄ Switch</button>
-          <button onclick="openAccountModal()">⚙ Kelola</button>
-        </div>
-        <div class="mode-hint mono" id="sidebar-account-info">Memuat akun aktif...</div>
-      </div>
-
       <div>
-        <div class="sec-title">Menu Utama</div>
-        <nav class="nav-list">
-          <button class="nav-btn active" data-tab="dashboard" onclick="switchTab('dashboard', this)">
-            <span>📊 Dashboard</span>
-            <span class="nav-badge" id="badge-open-pos">0</span>
-          </button>
-          <button class="nav-btn" data-tab="skill" onclick="switchTab('skill', this)">
-            <span>🧠 Skill (Analyst)</span>
-            <span class="nav-badge" id="badge-skills-count">0</span>
-          </button>
-          <button class="nav-btn" data-tab="tradelog" onclick="switchTab('tradelog', this)">
-            <span>🧾 Trade Log</span>
-            <span class="nav-badge" id="badge-tradelog-count">0</span>
-          </button>
-          <button class="nav-btn" data-tab="agent" onclick="switchTab('agent', this)">
-            <span>👥 Tim Agent</span>
-            <span class="nav-badge" id="badge-agents-count">5</span>
-          </button>
-        </nav>
+        <div class="brand">
+          <div class="brand-icon">Au</div>
+          <div>
+            <h1>XAUUSD QUANT DESK</h1>
+            <small id="sidebar-subtitle">MT5 Control Panel</small>
+          </div>
+        </div>
+
+        <div style="margin-top:14px;">
+          <div class="sec-title">Navigasi</div>
+          <nav class="nav-list">
+            <button class="nav-btn active" data-tab="dashboard" onclick="switchTab('dashboard', this)">
+              <span class="nav-lbl">
+                <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+                <span>Dashboard</span>
+              </span>
+              <span class="nav-badge" id="badge-open-pos">0</span>
+            </button>
+            <button class="nav-btn" data-tab="skill" onclick="switchTab('skill', this)">
+              <span class="nav-lbl">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/><circle cx="12" cy="12" r="3"/></svg>
+                <span>Skill (Analyst)</span>
+              </span>
+              <span class="nav-badge" id="badge-skills-count">0</span>
+            </button>
+            <button class="nav-btn" data-tab="tradelog" onclick="switchTab('tradelog', this)">
+              <span class="nav-lbl">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+                <span>Trade Log</span>
+              </span>
+              <span class="nav-badge" id="badge-tradelog-count">0</span>
+            </button>
+            <button class="nav-btn" data-tab="agent" onclick="switchTab('agent', this)">
+              <span class="nav-lbl">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                <span>Tim Agent</span>
+              </span>
+              <span class="nav-badge" id="badge-agents-count">5</span>
+            </button>
+          </nav>
+        </div>
       </div>
 
-      <div class="side-box">
-        <div class="sec-title">Kontrol Cepat</div>
-        <button class="btn-block danger" id="btn-pause" onclick="togglePause()">⏸ Pause Trading</button>
-        <button class="btn-block primary" onclick="triggerAction('/api/actions/news-check', {}, 'Update News Analyst')">📰 Update News Analyst</button>
-        <button class="btn-block purple" onclick="runSelfLearningAction()">🧬 Riset &amp; Belajar Mandiri</button>
-        <button class="btn-block" onclick="triggerAction('/api/actions/run-once', {bypass_prefilter: true}, 'Siklus Analisa AI')">▶ Jalankan 1 Siklus AI</button>
-        <button class="btn-block" onclick="openLlmModal()">⚙️ Ganti Model &amp; API AI</button>
-        <div class="mode-hint mono" id="sidebar-llm-info">AI: memuat...</div>
-        <button class="btn-block" onclick="openMasterModal()">👑 Atur Master Agent</button>
-        <div class="mode-hint mono" id="sidebar-master-info">Master: memuat...</div>
-        <button class="btn-block" onclick="openCostModal()">💰 Anggaran Token AI</button>
-        <div class="mode-hint mono" id="sidebar-cost-info">Cost AI: memuat...</div>
-      </div>
-
-      <div class="side-box">
-        <div class="sec-title" style="display:flex;justify-content:space-between;align-items:center;">
-          <span>Guardrails Aktif</span>
-          <button type="button" style="padding:2px 7px;font-size:10.5px;" onclick="openGuardrailsModal()">⚙ Ubah</button>
+      <div class="side-footer">
+        <div class="side-footer-row">
+          <span style="display:inline-flex;align-items:center;gap:6px;">
+            <span class="dot" id="side-mt5-dot"></span>
+            <span id="side-mt5-status">MT5 Memuat...</span>
+          </span>
+          <span class="mono" id="side-version">v-</span>
         </div>
-        <div id="sidebar-guardrails">
-          <div class="kpi-sub">Memuat guardrail...</div>
-        </div>
-        <button type="button" class="btn-block" style="margin-top:8px;" onclick="openGuardrailsModal()">🛡️ Atur Drawdown &amp; Guardrails</button>
+        <div class="side-footer-row" id="side-session-text" style="font-size:10.5px;">Sesi: -</div>
+        <div id="sidebar-guardrails" class="mono" style="font-size:10px;color:var(--muted);">Risk - · DD - · Spread -</div>
+        <button type="button" class="side-link" onclick="openGuardrailsModal()">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>Guardrails &amp; Risk</span>
+        </button>
       </div>
     </aside>
 
@@ -473,51 +632,141 @@
         <button class="primary" onclick="saveToken()">Simpan Token</button>
       </div>
 
+      <!-- SLIM 1-LINE TOPBAR -->
       <div class="topbar">
         <div class="topbar-left">
-          <span class="pill" id="pill-status">LOADING</span>
-          <span class="pill" id="pill-mode">MODE</span>
-          <span class="pill" id="pill-mt5">MT5</span>
-          <span class="pill" id="pill-session">SESSION</span>
+          <div class="dd-wrap" id="dd-account-wrap">
+            <button type="button" class="dd-trigger" id="topbar-account-btn" onclick="toggleDropdown('dd-account-menu', event)">
+              <span class="dot" id="topbar-status-dot"></span>
+              <span id="topbar-account-label">Akun MT5</span>
+              <span class="mono" style="color:var(--muted);font-size:10.5px;" id="topbar-status-text">LOADING</span>
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="dd-menu" id="dd-account-menu">
+              <div class="dd-header">Akun MT5 Tersimpan</div>
+              <div id="topbar-accounts-dd-list">
+                <div class="dd-kv"><span>Memuat akun...</span></div>
+              </div>
+              <div class="dd-sep"></div>
+              <button type="button" class="dd-item" onclick="closeAllDropdowns();openAccountModal()">
+                <span>Kelola &amp; Tambah Akun...</span>
+                <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.8.99 1.44 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              </button>
+            </div>
+          </div>
+          <span class="mono" style="font-size:11px;color:var(--muted);display:none;" id="pill-status"></span>
         </div>
+
+        <div class="topbar-center">
+          <span id="mt5-tick-info">Quote: -</span>
+          <span style="color:var(--border-strong);">|</span>
+          <span id="last-refresh" style="color:var(--muted);">-</span>
+        </div>
+
         <div class="topbar-right">
-          <button class="pill green" id="topbar-master-btn" onclick="openMasterModal()" title="Switch &amp; Pengaturan Master Agent (CEO)" style="cursor:pointer;">👑 CEO: ...</button>
-          <button class="pill green" id="topbar-cost-btn" onclick="openCostModal()" title="Cost Governor: Biaya Token AI vs Profit Harian" style="cursor:pointer;">💰 AI: $0.00</button>
-          <button class="pill blue" id="topbar-llm-btn" onclick="openLlmModal()" title="Ganti Model &amp; API Key AI (Sumopod / Gemini)" style="cursor:pointer;">🤖 AI Model</button>
-          <span class="mono kpi-sub" id="mt5-tick-info">Quote: -</span>
-          <span class="mono kpi-sub" id="last-refresh">-</span>
-          <span class="pill blue" id="auth-user-pill" style="display:none;"></span>
-          <button class="danger" id="btn-logout" onclick="logoutDashboard()" style="display:none; padding:5px 10px; font-size:12px;">Logout</button>
+          <div class="seg-group" title="Karakter Trading">
+            <button type="button" class="seg-btn" id="btn-mode-aggressive" onclick="setTradingMode('AGGRESSIVE')">Agresif</button>
+            <button type="button" class="seg-btn" id="btn-mode-conservative" onclick="setTradingMode('CONSERVATIVE')">Konservatif</button>
+          </div>
+
+          <div class="dd-wrap">
+            <button type="button" class="dd-trigger" id="topbar-cost-btn" onclick="toggleDropdown('dd-ai-menu', event)" title="Detail CEO, Model AI &amp; Budget Token">
+              <span class="dot" id="topbar-ceo-dot"></span>
+              <span id="topbar-ai-summary">AI · Memuat...</span>
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="dd-menu right" id="dd-ai-menu" style="min-width:270px;">
+              <div class="dd-header">Status AI &amp; Supervisi CEO</div>
+              <div class="dd-kv"><span>Master Agent</span><span id="dd-ceo-status">-</span></div>
+              <div class="dd-kv"><span>Model Aktif</span><span id="dd-llm-status">-</span></div>
+              <div class="dd-kv"><span>Biaya Token</span><span id="dd-cost-status">-</span></div>
+              <div class="dd-sep"></div>
+              <button type="button" class="dd-item" id="topbar-master-btn" onclick="closeAllDropdowns();openMasterModal()">
+                <span>Atur Master Agent (CEO)...</span>
+              </button>
+              <button type="button" class="dd-item" onclick="closeAllDropdowns();openLlmModal()">
+                <span>Ganti Model &amp; API AI...</span>
+              </button>
+              <button type="button" class="dd-item" onclick="closeAllDropdowns();openCostModal()">
+                <span>Anggaran Token AI (Budget)...</span>
+              </button>
+              <button type="button" class="dd-item" onclick="closeAllDropdowns();openGuardrailsModal()">
+                <span>Atur Guardrails &amp; Drawdown...</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="dd-wrap">
+            <button type="button" class="dd-trigger" onclick="toggleDropdown('dd-actions-menu', event)">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span>Aksi AI</span>
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="dd-menu right" id="dd-actions-menu">
+              <div class="dd-header">Eksekusi Siklus &amp; Riset</div>
+              <button type="button" class="dd-item" onclick="closeAllDropdowns();triggerAction('/api/actions/run-once', {bypass_prefilter: true}, 'Siklus Analisa AI')">
+                <span>Jalankan 1 Siklus AI</span>
+              </button>
+              <button type="button" class="dd-item" onclick="closeAllDropdowns();runSelfLearningAction()">
+                <span>Riset &amp; Belajar Mandiri</span>
+              </button>
+              <button type="button" class="dd-item" onclick="closeAllDropdowns();triggerAction('/api/actions/news-check', {}, 'Update News Analyst')">
+                <span>Update News Analyst</span>
+              </button>
+            </div>
+          </div>
+
+          <button type="button" class="danger" id="btn-pause" onclick="togglePause()" style="padding:5px 10px;font-size:11.5px;white-space:nowrap;">Pause Trading</button>
+
+          <div class="dd-wrap" id="user-dd-wrap" style="display:none;">
+            <button type="button" class="dd-trigger" id="auth-user-pill" onclick="toggleDropdown('dd-user-menu', event)">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span id="auth-username-label">-</span>
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="dd-menu right" id="dd-user-menu" style="min-width:170px;">
+              <button type="button" class="dd-item" id="btn-logout" onclick="logoutDashboard()" style="color:#FCA5A5;">
+                <span>Logout</span>
+                <svg class="ico ico-sm" style="stroke:#FCA5A5;" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
+      <!-- 1-LINE COMPACT SYSTEM ALERT STRIP -->
       <div class="banner" id="readiness-banner">
-        <div id="readiness-text">Memeriksa kesiapan sistem...</div>
+        <div class="banner-main">
+          <svg class="ico ico-sm" id="readiness-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <div class="banner-text" id="readiness-text">Memeriksa kesiapan sistem...</div>
+        </div>
+        <button type="button" class="banner-detail-btn" id="readiness-detail-btn" style="display:none;" onclick="openBannerDetailModal()">Detail</button>
       </div>
 
       <!-- ================= TAB 1: DASHBOARD ================= -->
       <div class="tab-pane active" id="tab-dashboard">
         <div class="subtabs">
-          <button class="subtab-btn active" data-sub="dash-live" onclick="switchSubTab('dashboard', 'dash-live', this)">⚡ Ringkasan Live &amp; Market</button>
-          <button class="subtab-btn" data-sub="dash-recap" onclick="switchSubTab('dashboard', 'dash-recap', this)">📅 Recap, Kalender PnL &amp; Backtest</button>
+          <button class="subtab-btn active" data-sub="dash-live" onclick="switchSubTab('dashboard', 'dash-live', this)">Ringkasan Live &amp; Market</button>
+          <button class="subtab-btn" data-sub="dash-recap" onclick="switchSubTab('dashboard', 'dash-recap', this)">Recap, Kalender PnL &amp; Backtest</button>
         </div>
 
         <!-- SUB 1A: RINGKASAN LIVE -->
         <div class="sub-pane active" id="sub-dash-live">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;padding:7px 12px;background:var(--panel);border:1px solid var(--border);border-radius:11px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:0.6px;">📅 Periode Ringkasan</span>
-              <span class="pill blue" id="dash-period-meta">Harian · Hari Ini</span>
+              <span style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.6px;">Periode Ringkasan</span>
+              <span class="pill" id="dash-period-meta">Harian · Hari Ini</span>
             </div>
-            <div style="display:flex;gap:6px;align-items:center;" id="dash-period-btns">
-              <button type="button" class="subtab-btn active" data-period="daily" onclick="setDashboardPeriod('daily', this)">Harian</button>
-              <button type="button" class="subtab-btn" data-period="weekly" onclick="setDashboardPeriod('weekly', this)">Mingguan</button>
-              <button type="button" class="subtab-btn" data-period="monthly" onclick="setDashboardPeriod('monthly', this)">Bulanan</button>
+            <div class="seg-group" id="dash-period-btns">
+              <button type="button" class="seg-btn active" data-period="daily" onclick="setDashboardPeriod('daily', this)">Harian</button>
+              <button type="button" class="seg-btn" data-period="weekly" onclick="setDashboardPeriod('weekly', this)">Mingguan</button>
+              <button type="button" class="seg-btn" data-period="monthly" onclick="setDashboardPeriod('monthly', this)">Bulanan</button>
             </div>
           </div>
+
           <section class="kpis">
             <div class="card">
-              <h2>Balance &amp; Equity <span class="pill blue" id="kpi-currency">-</span></h2>
+              <h2>Balance &amp; Equity <span class="pill" id="kpi-currency">-</span></h2>
               <div class="kpi-val" id="kpi-equity">-</div>
               <div class="kpi-sub" id="kpi-balance">Balance: -</div>
             </div>
@@ -527,7 +776,12 @@
               <div class="kpi-sub" id="kpi-floating">Floating: -</div>
             </div>
             <div class="card">
-              <h2>Drawdown Harian <button type="button" class="pill amber" style="cursor:pointer;" onclick="openGuardrailsModal()" title="Ubah Batas Drawdown Harian &amp; Risk">⚙ Batas DD</button></h2>
+              <h2>
+                <span>Drawdown Harian</span>
+                <button type="button" class="icon-btn kpi-card-gear" onclick="openGuardrailsModal()" title="Pengaturan Batas Drawdown &amp; Guardrails">
+                  <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.8.99 1.44 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                </button>
+              </h2>
               <div class="kpi-val" id="kpi-dd">-</div>
               <div class="kpi-sub" id="kpi-dd-limit">Kill-switch: -</div>
               <div class="progress"><div id="dd-bar" style="width:0%"></div></div>
@@ -539,24 +793,27 @@
             </div>
           </section>
 
-          <!-- SKILL WINRATE RINGKAS -->
+          <!-- SKILL WINRATE RINGKAS (4-COL, TOP 6 + EXPAND) -->
           <section class="card">
             <h2>
               <span id="dash-skill-winrate-title">Skill Winrate (Harian &amp; Total)</span>
-              <span class="kpi-sub">Klik tab <b>Skill</b> untuk kustomisasi parameter &amp; aturan</span>
+              <span style="display:flex;align-items:center;gap:8px;">
+                <button type="button" id="btn-toggle-all-skills" style="padding:3px 9px;font-size:11px;display:none;" onclick="toggleShowAllSkills()">Lihat semua skill</button>
+                <span class="kpi-sub" style="text-transform:none;letter-spacing:0;font-weight:400;">Klik dot status untuk ON/OFF</span>
+              </span>
             </h2>
             <div class="skill-strip" id="dash-skill-winrate-strip">
               <div class="empty">Memuat performa skill...</div>
             </div>
           </section>
 
-          <!-- LIVE MARKET & SKETSA -->
+          <!-- LIVE MARKET & TRADINGVIEW -->
           <section class="card">
             <h2>
-              <span>TradingView Chart &amp; Analisa Skill (SMC · Chart Pattern · Candlestick · RBR/DBD · SNR · EMA)</span>
+              <span>TradingView Chart &amp; Overlay Skill</span>
               <span style="display:flex;gap:6px;align-items:center;">
-                <span class="pill blue" id="chart-engine-badge">TradingView</span>
-                <span class="pill blue" id="chart-struct-badge">-</span>
+                <span class="pill" id="chart-engine-badge">TradingView</span>
+                <span class="pill" id="chart-struct-badge">-</span>
               </span>
             </h2>
             <div class="chart-toolbar">
@@ -568,16 +825,16 @@
                 <button class="tf-btn" data-tf="H4" onclick="setChartTf('H4', this)">H4</button>
               </div>
               <div class="layer-group">
-                <label><input type="checkbox" id="lyr-ob" checked onchange="drawMarketChart()" /> <span style="color:#4ade80;">■</span> OB</label>
-                <label><input type="checkbox" id="lyr-fvg" checked onchange="drawMarketChart()" /> <span style="color:#38bdf8;">■</span> FVG</label>
-                <label><input type="checkbox" id="lyr-rbr" checked onchange="drawMarketChart()" /> <span style="color:#a78bfa;">⚡</span> RBR/DBD</label>
-                <label><input type="checkbox" id="lyr-cp" checked onchange="drawMarketChart()" /> <span style="color:#f5b942;">📐</span> Chart Pattern</label>
-                <label><input type="checkbox" id="lyr-cs" checked onchange="drawMarketChart()" /> <span>🕯️</span> Candlestick</label>
-                <label><input type="checkbox" id="lyr-snr" checked onchange="drawMarketChart()" /> <span style="color:#f5b942;">┈</span> SNR</label>
-                <label><input type="checkbox" id="lyr-pa" onchange="drawMarketChart()" /> PA</label>
-                <label><input type="checkbox" id="lyr-ema" checked onchange="drawMarketChart()" /> EMA</label>
-                <label><input type="checkbox" id="lyr-pos" checked onchange="drawMarketChart()" /> Posisi/SL/TP</label>
-                <button type="button" style="padding:3px 8px;font-size:11px;" onclick="fitTvChart()">⌖ Fit</button>
+                <label class="layer-toggle"><input type="checkbox" id="lyr-ob" checked onchange="drawMarketChart()" /><span>OB</span></label>
+                <label class="layer-toggle"><input type="checkbox" id="lyr-fvg" checked onchange="drawMarketChart()" /><span>FVG</span></label>
+                <label class="layer-toggle"><input type="checkbox" id="lyr-rbr" checked onchange="drawMarketChart()" /><span>RBR/DBD</span></label>
+                <label class="layer-toggle"><input type="checkbox" id="lyr-cp" checked onchange="drawMarketChart()" /><span>Chart Pattern</span></label>
+                <label class="layer-toggle"><input type="checkbox" id="lyr-cs" checked onchange="drawMarketChart()" /><span>Candlestick</span></label>
+                <label class="layer-toggle"><input type="checkbox" id="lyr-snr" checked onchange="drawMarketChart()" /><span>SNR</span></label>
+                <label class="layer-toggle"><input type="checkbox" id="lyr-pa" onchange="drawMarketChart()" /><span>PA</span></label>
+                <label class="layer-toggle"><input type="checkbox" id="lyr-ema" checked onchange="drawMarketChart()" /><span>EMA</span></label>
+                <label class="layer-toggle"><input type="checkbox" id="lyr-pos" checked onchange="drawMarketChart()" /><span>Posisi/SL/TP</span></label>
+                <button type="button" style="padding:3px 9px;font-size:11px;" onclick="fitTvChart()">Fit Chart</button>
               </div>
             </div>
             <div class="canvas-wrap">
@@ -588,11 +845,14 @@
             <div class="chart-legend-strip" id="chart-skill-summary"></div>
           </section>
 
-          <!-- TRADE AKTIF -->
+          <!-- TRADE AKTIF (DIRTY SAVE + CLOSE ALL) -->
           <section class="card">
             <h2>
               <span>Trade Aktif (Open Positions MT5)</span>
-              <span class="kpi-sub mono" id="open-pos-count">0 posisi aktif</span>
+              <span style="display:flex;align-items:center;gap:10px;">
+                <span class="kpi-sub mono" id="open-pos-count" style="text-transform:none;letter-spacing:0;">0 posisi aktif</span>
+                <button type="button" class="danger" id="btn-close-all" style="padding:3px 9px;font-size:11px;display:none;" onclick="closeAllPositions()">Close All</button>
+              </span>
             </h2>
             <div class="scroll-box">
               <table>
@@ -635,10 +895,10 @@
 
             <div class="card">
               <h2>
-                <span>News Analyst (Selalu Ter-Update)</span>
+                <span>News Analyst (Makro &amp; Jadwal USD)</span>
                 <span style="display:flex;gap:6px;align-items:center;">
                   <span class="pill" id="news-risk-pill">-</span>
-                  <button style="padding:3px 8px;font-size:11px;" onclick="triggerAction('/api/actions/news-check', {}, 'Update News Analyst')">Refresh</button>
+                  <button type="button" style="padding:3px 9px;font-size:11px;" onclick="triggerAction('/api/actions/news-check', {}, 'Update News Analyst')">Update News</button>
                 </span>
               </h2>
               <div id="news-panel" class="kpi-sub">Memuat laporan News Agent...</div>
@@ -651,14 +911,14 @@
           <section class="card">
             <h2>
               <span>Historical Backtest &amp; Filter Kalender</span>
-              <span class="kpi-sub" id="bt-last-run-info">Belum ada hasil backtest tersimpan</span>
+              <span class="kpi-sub" id="bt-last-run-info" style="text-transform:none;letter-spacing:0;">Belum ada hasil backtest tersimpan</span>
             </h2>
             <div class="bt-bar">
               <div class="bt-controls">
                 <label class="bt-field">Dari <input type="date" id="bt-date-from" /></label>
                 <label class="bt-field">Sampai <input type="date" id="bt-date-to" /></label>
                 <label class="bt-field">Spread <input type="number" id="bt-spread" value="36" min="5" max="200" style="width:62px;" /> pts</label>
-                <button class="primary" id="btn-run-backtest" onclick="runBacktestAction()">▶ Jalankan Backtest</button>
+                <button class="primary" id="btn-run-backtest" onclick="runBacktestAction()">Jalankan Backtest</button>
                 <button class="danger" onclick="clearBacktestAction()">Hapus Backtest</button>
               </div>
               <div class="bt-controls">
@@ -699,9 +959,9 @@
               <span>Kalender PnL Per Tanggal (<span id="cal-month-label">-</span>)</span>
               <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                 <span class="pill" id="cal-month-summary">-</span>
-                <button onclick="shiftCalendarMonth(-1)">◀ Prev</button>
+                <button onclick="shiftCalendarMonth(-1)">Prev</button>
                 <button onclick="shiftCalendarMonth(0)">Bulan Ini</button>
-                <button onclick="shiftCalendarMonth(1)">Next ▶</button>
+                <button onclick="shiftCalendarMonth(1)">Next</button>
               </span>
             </h2>
             <div style="overflow-x:auto;">
@@ -730,45 +990,50 @@
 
       <!-- ================= TAB 2: SKILL ================= -->
       <div class="tab-pane" id="tab-skill">
-        <div class="banner ok" style="margin-bottom:12px;justify-content:space-between;">
-          <div><b>📈 Kendali Technical Analyst Agent:</b> Seluruh skill di bawah ini adalah metode teknikal milik Technical Analyst yang bobot &amp; sinyalnya dilaporkan ke Master Agent (GM).</div>
-          <button type="button" style="white-space:nowrap;" onclick="selectAgent('technical_analyst');switchTab('agent', document.querySelector('[data-tab=agent]'))">👥 Buka Laman Analyst</button>
+        <div class="banner ok" style="margin-bottom:12px;">
+          <div class="banner-main">
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+            <span class="banner-text"><b>Kendali Technical Analyst Agent:</b> Bobot, parameter &amp; aturan skill dilaporkan langsung ke Master Agent (GM).</span>
+          </div>
+          <button type="button" style="white-space:nowrap;padding:4px 9px;font-size:11px;" onclick="selectAgent('technical_analyst');switchTab('agent', document.querySelector('[data-tab=agent]'))">Buka Laman Analyst</button>
         </div>
         <section class="grid-2" style="grid-template-columns: 0.95fr 1.45fr;">
           <div class="card">
             <h2>
               <span>Daftar Skill &amp; Performa Winrate</span>
-              <button class="primary" onclick="promptCreateCategory()">+ Tambah Skill</button>
+              <button type="button" style="padding:4px 9px;font-size:11px;" onclick="promptCreateCategory()">+ Tambah Skill</button>
             </h2>
             <div class="cat-list" id="skill-categories-list">
               <div class="empty">Memuat daftar skill...</div>
             </div>
           </div>
 
-          <div style="display:flex;flex-direction:column;gap:14px;">
+          <div style="display:flex;flex-direction:column;gap:12px;">
             <div class="card" style="margin-bottom:0;">
               <h2>
                 <span id="cat-editor-title">Kustomisasi Skill</span>
                 <span style="display:flex;gap:6px;align-items:center;">
-                  <span class="kpi-sub" id="skill-dirty-badge"></span>
-                  <button onclick="reloadSelectedCategory()">Reload</button>
-                  <button class="success" onclick="saveSelectedCategory()">💾 Simpan Perubahan</button>
+                  <span class="kpi-sub" id="skill-dirty-badge" style="text-transform:none;letter-spacing:0;"></span>
+                  <button type="button" id="btn-toggle-skill-edit" style="padding:4px 9px;font-size:11px;" onclick="toggleSkillEditMode()">Edit Aturan</button>
+                  <button type="button" style="padding:4px 9px;font-size:11px;" onclick="reloadSelectedCategory()">Reload</button>
+                  <button type="button" class="primary" style="padding:4px 10px;font-size:11px;" onclick="saveSelectedCategory()">Simpan</button>
                 </span>
               </h2>
               <div class="cat-controls" id="cat-controls-box">
-                <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="cat-enabled" onchange="markSkillDirty()" /> Aktifkan Skill Ini</label>
-                <label style="display:flex;align-items:center;gap:6px;">Bobot Prioritas (1–10): <input type="number" id="cat-weight" min="1" max="10" style="width:60px;" onchange="markSkillDirty()" /></label>
-                <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="cat-use-agg" onchange="markSkillDirty()" /> Jalankan di Mode Agresif</label>
-                <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="cat-use-cons" onchange="markSkillDirty()" /> Jalankan di Mode Konservatif (AI)</label>
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span>Aktifkan Skill Ini</span><input type="checkbox" id="cat-enabled" onchange="markSkillDirty()" /></label>
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span>Bobot Prioritas (1–10)</span><input type="number" id="cat-weight" min="1" max="10" style="width:62px;" onchange="markSkillDirty()" /></label>
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span>Mode Agresif</span><input type="checkbox" id="cat-use-agg" onchange="markSkillDirty()" /></label>
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span>Mode Konservatif (AI)</span><input type="checkbox" id="cat-use-cons" onchange="markSkillDirty()" /></label>
               </div>
               <div class="cat-param-grid" id="cat-params-grid"></div>
-              <textarea class="skill-editor" id="skill-editor" oninput="markSkillDirty()" placeholder="Aturan Markdown skill..."></textarea>
+              <div class="md-preview" id="skill-md-preview">Memuat aturan skill...</div>
+              <textarea class="skill-editor" id="skill-editor" style="display:none;" oninput="markSkillDirty()" placeholder="Aturan Markdown skill..."></textarea>
             </div>
 
             <div class="card" style="margin-bottom:0;">
               <h2>
                 <span>Pelajaran Mandiri yang Diadaptasi ke Skill Ini</span>
-                <button class="purple" style="padding:4px 9px;font-size:11px;" onclick="runSelfLearningAction()">🧬 Audit &amp; Adaptasi Sekarang</button>
+                <button type="button" style="padding:4px 9px;font-size:11px;" onclick="runSelfLearningAction()">Audit &amp; Adaptasi</button>
               </h2>
               <div id="skill-lessons-list" class="scroll-box" style="max-height:220px;">
                 <div class="empty">Belum ada adaptasi mandiri pada skill ini.</div>
@@ -781,9 +1046,9 @@
       <!-- ================= TAB 3: TRADE LOG ================= -->
       <div class="tab-pane" id="tab-tradelog">
         <div class="subtabs">
-          <button class="subtab-btn active" data-sub="log-ai" onclick="switchSubTab('tradelog', 'log-ai', this)">🤖 Order Disarankan &amp; Ditinjau AI</button>
-          <button class="subtab-btn" data-sub="log-closed" onclick="switchSubTab('tradelog', 'log-closed', this)">💰 Trade Closed &amp; PnL</button>
-          <button class="subtab-btn" data-sub="log-sys" onclick="switchSubTab('tradelog', 'log-sys', this)">📄 System Log</button>
+          <button class="subtab-btn active" data-sub="log-ai" onclick="switchSubTab('tradelog', 'log-ai', this)">Order Disarankan &amp; Ditinjau AI</button>
+          <button class="subtab-btn" data-sub="log-closed" onclick="switchSubTab('tradelog', 'log-closed', this)">Trade Closed &amp; PnL</button>
+          <button class="subtab-btn" data-sub="log-sys" onclick="switchSubTab('tradelog', 'log-sys', this)">System Log</button>
         </div>
 
         <div class="sub-pane active" id="sub-log-ai">
@@ -791,12 +1056,12 @@
             <h2>
               <span>Rekomendasi &amp; Kurasi Order oleh AI Agent</span>
               <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                <span class="pill blue" id="tradelog-daily-summary">Hari ini: 0 log</span>
+                <span class="pill" id="tradelog-daily-summary">Hari ini: 0 log</span>
                 <select id="tradelog-scope-filter" onchange="renderTradeLogFromCache()">
                   <option value="today">Hari Ini</option>
                   <option value="all" selected>Semua Riwayat</option>
                 </select>
-                <button class="primary" onclick="triggerAction('/api/actions/run-once', {bypass_prefilter: true}, 'Analisa AI Baru')">▶ Tinjau Market Sekarang</button>
+                <button class="primary" style="padding:4px 10px;font-size:11.5px;" onclick="triggerAction('/api/actions/run-once', {bypass_prefilter: true}, 'Analisa AI Baru')">Tinjau Market</button>
               </span>
             </h2>
             <div class="scroll-box" style="max-height:560px;">
@@ -823,7 +1088,7 @@
           <section class="card">
             <h2>
               <span>Trade Closed — Bot Scalp &amp; Strategi</span>
-              <span class="kpi-sub" id="closed-scalp-summary">-</span>
+              <span class="kpi-sub" id="closed-scalp-summary" style="text-transform:none;letter-spacing:0;">-</span>
             </h2>
             <div class="scroll-box">
               <table>
@@ -877,10 +1142,10 @@
         </div>
 
         <!-- DEDICATED PER-AGENT WORKSPACE & JOB FEED -->
-        <section class="grid-2" style="grid-template-columns: 1.15fr 1fr; margin-bottom:14px;">
+        <section class="grid-2" style="grid-template-columns: 1.15fr 1fr; margin-bottom:12px;">
           <div class="card" style="margin-bottom:0;">
             <h2>
-              <span id="ws-agent-title">📋 Laman Kerja Agent</span>
+              <span id="ws-agent-title">Laman Kerja Agent</span>
               <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;" id="ws-agent-actions"></span>
             </h2>
             <div id="agent-workspace-summary" style="margin-bottom:10px;"></div>
@@ -892,8 +1157,8 @@
 
           <div class="card" style="margin-bottom:0;" id="ws-side-card">
             <h2>
-              <span id="ws-side-title">👑 Notulen Rapat GM &amp; Biaya AI</span>
-              <button type="button" style="padding:3px 9px;font-size:11px;" onclick="openCostModal()">💰 Atur Budget</button>
+              <span id="ws-side-title">Notulen Rapat GM &amp; Biaya AI</span>
+              <button type="button" style="padding:3px 9px;font-size:11px;" onclick="openCostModal()">Atur Budget</button>
             </h2>
             <div id="ws-side-body" class="scroll-box" style="max-height:345px;">
               <div class="empty">Memuat ringkasan...</div>
@@ -905,10 +1170,10 @@
           <!-- INTERACTIVE CHAT WITH SELECTED AGENT -->
           <div class="card">
             <h2>
-              <span id="chat-agent-title">💬 Komunikasi dengan Agent</span>
+              <span id="chat-agent-title">Komunikasi dengan Agent</span>
               <span style="display:flex;gap:6px;align-items:center;">
-                <span class="pill blue" id="chat-agent-status">-</span>
-                <button style="padding:3px 8px;font-size:11px;" onclick="openLlmModal()">⚙️ Model AI</button>
+                <span class="pill" id="chat-agent-status">-</span>
+                <button style="padding:3px 8px;font-size:11px;" onclick="openLlmModal()">Model AI</button>
                 <button style="padding:3px 8px;font-size:11px;" onclick="clearAgentChat()">Clear Chat</button>
               </span>
             </h2>
@@ -923,14 +1188,14 @@
           </div>
 
           <!-- AUTONOMOUS SELF-LEARNING LAB & META-BRAIN -->
-          <div style="display:flex;flex-direction:column;gap:14px;">
+          <div style="display:flex;flex-direction:column;gap:12px;">
             <div class="card" style="margin-bottom:0;">
               <h2>
-                <span>🧬 Memori Belajar Mandiri (Self-Learning)</span>
-                <button class="purple" id="btn-self-learn" onclick="runSelfLearningAction()">▶ Jalankan Riset Mandiri</button>
+                <span>Memori Belajar Mandiri (Self-Learning)</span>
+                <button id="btn-self-learn" style="padding:4px 9px;font-size:11px;" onclick="runSelfLearningAction()">Jalankan Riset Mandiri</button>
               </h2>
               <p class="kpi-sub" style="margin:0 0 10px;">
-                Development Agent meriset histori order &amp; loss (misal <b>OB fakeout yang menyapu SL</b>, whipsaw, false bounce), menyimpan pelajaran, lalu mengadaptasikannya otomatis ke skill terkait.
+                Development Agent meriset histori order &amp; loss (misal OB fakeout yang menyapu SL, whipsaw, false bounce), menyimpan pelajaran, lalu mengadaptasikannya otomatis ke skill terkait.
               </p>
               <div class="scroll-box" style="max-height:240px;" id="agent-lessons-box">
                 <div class="empty">Belum ada pelajaran tersimpan. Klik "Jalankan Riset Mandiri" atau beri instruksi via chat ke Development Agent.</div>
@@ -940,7 +1205,7 @@
             <div class="card" style="margin-bottom:0;">
               <h2>
                 <span>Proposal Revisi Skill (Meta-Brain)</span>
-                <button class="primary" style="padding:4px 9px;font-size:11px;" onclick="triggerAction('/api/actions/evolve-skill', {}, 'Draft Proposal Meta-Brain')">+ Draft Proposal</button>
+                <button style="padding:4px 9px;font-size:11px;" onclick="triggerAction('/api/actions/evolve-skill', {}, 'Draft Proposal Meta-Brain')">+ Draft Proposal</button>
               </h2>
               <div class="scroll-box" style="max-height:200px;" id="proposals-list">
                 <div class="empty">Belum ada proposal pending.</div>
@@ -952,14 +1217,28 @@
     </main>
   </div>
 
+  <!-- BANNER DETAIL MODAL -->
+  <div class="modal-backdrop" id="banner-detail-modal">
+    <div class="modal-card" style="max-width:620px;">
+      <div class="modal-head">
+        <div>
+          <strong style="font-size:14.5px;">Detail Catatan Sistem</strong>
+          <div class="kpi-sub">Ringkasan kondisi sistem, blocker, &amp; peringatan berita saat ini.</div>
+        </div>
+        <button onclick="closeBannerDetailModal()">Tutup</button>
+      </div>
+      <div id="banner-detail-body" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="account-modal">
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <strong style="font-size:15px;">Kelola &amp; Switch Akun MT5</strong>
+          <strong style="font-size:14.5px;">Kelola &amp; Switch Akun MT5</strong>
           <div class="kpi-sub">Simpan beberapa akun Demo/Live secara persisten dan pindah akun dalam 1 klik.</div>
         </div>
-        <button onclick="closeAccountModal()">✕ Tutup</button>
+        <button onclick="closeAccountModal()">Tutup</button>
       </div>
 
       <div class="grid-equal" style="gap:16px;">
@@ -1004,9 +1283,9 @@
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
-            <button onclick="saveAccountProfile(false)">💾 Simpan</button>
-            <button class="primary" onclick="saveAccountProfile(true)">⇄ Simpan &amp; Aktifkan</button>
-            <button onclick="resetAccountForm()">Reset Form</button>
+            <button onclick="saveAccountProfile(false)">Simpan</button>
+            <button class="primary" onclick="saveAccountProfile(true)">Simpan &amp; Aktifkan</button>
+            <button onclick="resetAccountForm()">Reset</button>
           </div>
         </div>
       </div>
@@ -1017,10 +1296,10 @@
     <div class="modal-card" style="max-width:680px;">
       <div class="modal-head">
         <div>
-          <strong style="font-size:15px;">Pengaturan Provider &amp; Model AI</strong>
+          <strong style="font-size:14.5px;">Pengaturan Provider &amp; Model AI</strong>
           <div class="kpi-sub">Mendukung Sumopod (<code>https://ai.sumopod.com/v1</code>), Google Gemini, dan endpoint OpenAI-compatible.</div>
         </div>
-        <button onclick="closeLlmModal()">✕ Tutup</button>
+        <button onclick="closeLlmModal()">Tutup</button>
       </div>
 
       <datalist id="llm-models-datalist"></datalist>
@@ -1042,7 +1321,7 @@
           <label for="llm-api-key">API Key (Sumopod sk-... atau Google AIza...)</label>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <input type="password" id="llm-api-key" style="flex:1;min-width:220px;" placeholder="Kosongkan jika tetap memakai API key tersimpan" />
-            <button type="button" class="primary" onclick="fetchLlmModels()">🔄 Muat Daftar Model</button>
+            <button type="button" onclick="fetchLlmModels()">Muat Daftar Model</button>
           </div>
           <div class="kpi-sub" id="llm-key-status" style="margin-top:4px;">Status API key: memeriksa...</div>
         </div>
@@ -1073,13 +1352,13 @@
       </div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:14px;">
-        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);cursor:pointer;">
+        <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer;">
           <input type="checkbox" id="llm-test-conn" checked />
           <span>Tes koneksi ke model sebelum simpan</span>
         </label>
         <div style="display:flex;gap:8px;">
           <button type="button" onclick="closeLlmModal()">Batal</button>
-          <button type="button" class="primary" id="btn-save-llm" onclick="saveLlmSettings()">💾 Tes &amp; Simpan Pengaturan AI</button>
+          <button type="button" class="primary" id="btn-save-llm" onclick="saveLlmSettings()">Tes &amp; Simpan</button>
         </div>
       </div>
     </div>
@@ -1089,13 +1368,13 @@
     <div class="modal-card" style="max-width:920px;">
       <div class="modal-head">
         <div>
-          <strong style="font-size:15px;">👑 Master Agent (CEO) — Switch &amp; Pengaturan</strong>
-          <div class="kpi-sub">Gerbang keputusan akhir: menggabungkan berita makro/mikro + konsensus skill, bisa mengecilkan lot, memveto entry, dan mengubah keputusan posisi saat market tidak sesuai ekspektasi.</div>
+          <strong style="font-size:14.5px;">Master Agent (CEO) — Switch &amp; Pengaturan</strong>
+          <div class="kpi-sub">Gerbang keputusan akhir: menggabungkan berita makro/mikro + konsensus skill, bisa mengecilkan lot, memveto entry, dan mengevaluasi posisi terbuka.</div>
         </div>
-        <button onclick="closeMasterModal()">✕ Tutup</button>
+        <button onclick="closeMasterModal()">Tutup</button>
       </div>
 
-      <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;">
+      <label style="display:flex;align-items:center;gap:10px;font-size:12.5px;margin-bottom:10px;cursor:pointer;">
         <input type="checkbox" id="master-global-enabled" />
         <strong>SWITCH GLOBAL: Master Agent ON</strong>
         <span class="kpi-sub">(OFF = semua mode berjalan tanpa supervisi CEO)</span>
@@ -1104,10 +1383,10 @@
       <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:12px;" id="master-profile-grid"></div>
 
       <div class="sec-title" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span>Pengaturan Master per Skill (Opsional — kosongkan kolom angka untuk ikut default mode)</span>
-        <div style="display:flex;gap:6px;">
-          <button type="button" class="pill purple" id="ms-tab-cons" style="cursor:pointer;" onclick="switchMasterSkillMode('CONSERVATIVE')">🛡️ Mode Konservatif</button>
-          <button type="button" class="pill amber" id="ms-tab-agg" style="cursor:pointer;" onclick="switchMasterSkillMode('AGGRESSIVE')">⚡ Mode Agresif</button>
+        <span>Pengaturan Master per Skill (Opsional — kosongkan untuk ikut default mode)</span>
+        <div class="seg-group">
+          <button type="button" class="seg-btn" id="ms-tab-cons" onclick="switchMasterSkillMode('CONSERVATIVE')">Mode Konservatif</button>
+          <button type="button" class="seg-btn" id="ms-tab-agg" onclick="switchMasterSkillMode('AGGRESSIVE')">Mode Agresif</button>
         </div>
       </div>
       <div class="scroll-box" style="max-height:220px;" id="master-skill-matrix"></div>
@@ -1119,7 +1398,7 @@
 
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
         <button type="button" onclick="closeMasterModal()">Batal</button>
-        <button type="button" class="primary" id="btn-save-master" onclick="saveMasterSettings()">💾 Simpan Pengaturan Master Agent</button>
+        <button type="button" class="primary" id="btn-save-master" onclick="saveMasterSettings()">Simpan Pengaturan</button>
       </div>
     </div>
   </div>
@@ -1128,19 +1407,19 @@
     <div class="modal-card" style="max-width:860px;">
       <div class="modal-head">
         <div>
-          <strong style="font-size:15px;">🛡️ Pengaturan Batas Drawdown, Risk &amp; Guardrails</strong>
+          <strong style="font-size:14.5px;">Pengaturan Batas Drawdown, Risk &amp; Guardrails</strong>
           <div class="kpi-sub">Perubahan disimpan ke database dan langsung aktif di web maupun mesin trading (~2 detik) tanpa restart container.</div>
         </div>
-        <button onclick="closeGuardrailsModal()">✕ Tutup</button>
+        <button onclick="closeGuardrailsModal()">Tutup</button>
       </div>
 
       <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:12px;" id="guardrails-form-grid"></div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:14px;">
-        <button type="button" class="danger" onclick="resetGuardrailsSettings()">↺ Reset ke Default .env</button>
+        <button type="button" class="danger" onclick="resetGuardrailsSettings()">Reset ke Default .env</button>
         <div style="display:flex;gap:8px;">
           <button type="button" onclick="closeGuardrailsModal()">Batal</button>
-          <button type="button" class="primary" id="btn-save-guardrails" onclick="saveGuardrailsSettings()">💾 Simpan &amp; Terapkan Langsung</button>
+          <button type="button" class="primary" id="btn-save-guardrails" onclick="saveGuardrailsSettings()">Simpan &amp; Terapkan</button>
         </div>
       </div>
     </div>
@@ -1150,10 +1429,10 @@
     <div class="modal-card" style="max-width:860px;">
       <div class="modal-head">
         <div>
-          <strong style="font-size:15px;">💰 Cost Governor &amp; Anggaran Token AI</strong>
+          <strong style="font-size:14.5px;">Cost Governor &amp; Anggaran Token AI</strong>
           <div class="kpi-sub">Kendalikan biaya token terhadap profit harian. Jika budget habis, bot tetap jalan deterministik tanpa menghabiskan saldo API.</div>
         </div>
-        <button onclick="closeCostModal()">✕ Tutup</button>
+        <button onclick="closeCostModal()">Tutup</button>
       </div>
 
       <div id="cost-live-summary" class="banner ok" style="margin-bottom:12px;">Memuat biaya hari ini...</div>
@@ -1179,7 +1458,7 @@
 
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
         <button type="button" onclick="closeCostModal()">Batal</button>
-        <button type="button" class="primary" id="btn-save-cost" onclick="saveCostSettings()">💾 Simpan Budget &amp; Harga</button>
+        <button type="button" class="primary" id="btn-save-cost" onclick="saveCostSettings()">Simpan Budget</button>
       </div>
     </div>
   </div>
@@ -1189,6 +1468,8 @@
   <script>
     let currentPaused = false;
     let skillDirty = false;
+    let skillEditMode = false;
+    let showAllSkills = false;
     let latestOverview = null;
     let latestCategories = [];
     let latestSkillPerf = {};
@@ -1309,6 +1590,89 @@
       loadOverview();
     }
 
+    function svgIcon(name, cls = "ico ico-sm") {
+      const paths = {
+        master_agent: '<path d="M2 4l3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/>',
+        news_research: '<path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/>',
+        technical_analyst: '<path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/>',
+        execution_risk: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+        development: '<path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/><circle cx="12" cy="12" r="3"/>',
+      };
+      const inner = paths[name] || '<circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/>';
+      return `<svg class="${cls}" viewBox="0 0 24 24">${inner}</svg>`;
+    }
+
+    function closeAllDropdowns() {
+      document.querySelectorAll(".dd-menu.open").forEach(m => m.classList.remove("open"));
+    }
+
+    function toggleDropdown(menuId, ev) {
+      if (ev) ev.stopPropagation();
+      const target = document.getElementById(menuId);
+      const wasOpen = target && target.classList.contains("open");
+      closeAllDropdowns();
+      if (target && !wasOpen) target.classList.add("open");
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".dd-wrap")) closeAllDropdowns();
+    });
+
+    function openBannerDetailModal() {
+      const box = document.getElementById("banner-detail-body");
+      const notes = (latestOverview && latestOverview.readiness_notes) || [];
+      const news = latestOverview && latestOverview.news;
+      let html = notes.length
+        ? notes.map(n => `<div class="lesson-item"><div style="font-size:12.5px;color:var(--text);">${escapeHtml(n)}</div></div>`).join("")
+        : `<div class="lesson-item"><div style="font-size:12.5px;color:var(--green);">Semua sistem aktif dan siap trading.</div></div>`;
+      if (news) {
+        html += `
+          <div class="lesson-item">
+            <div class="sec-title" style="padding:0;margin-bottom:4px;">Ringkasan News Analyst (${escapeHtml(news.risk_level || "-")} · ${escapeHtml(news.macro_bias || "-")})</div>
+            <div style="font-size:12px;color:var(--text-dim);">${escapeHtml(news.sources_summary || "-")}</div>
+          </div>`;
+      }
+      box.innerHTML = html;
+      document.getElementById("banner-detail-modal").classList.add("open");
+    }
+
+    function closeBannerDetailModal() {
+      document.getElementById("banner-detail-modal").classList.remove("open");
+    }
+
+    function renderMarkdownSimple(mdText) {
+      const lines = String(mdText || "").split(/\r?\n/);
+      let html = "";
+      let inList = false;
+      const fmtInline = (s) => escapeHtml(s)
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong style='color:var(--white);'>$1</strong>")
+        .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+      for (const raw of lines) {
+        const line = raw.trimEnd();
+        if (/^###\s+/.test(line)) {
+          if (inList) { html += "</ul>"; inList = false; }
+          html += `<h3>${fmtInline(line.replace(/^###\s+/, ""))}</h3>`;
+        } else if (/^##\s+/.test(line)) {
+          if (inList) { html += "</ul>"; inList = false; }
+          html += `<h2>${fmtInline(line.replace(/^##\s+/, ""))}</h2>`;
+        } else if (/^#\s+/.test(line)) {
+          if (inList) { html += "</ul>"; inList = false; }
+          html += `<h1>${fmtInline(line.replace(/^#\s+/, ""))}</h1>`;
+        } else if (/^\s*[-*]\s+/.test(line)) {
+          if (!inList) { html += "<ul>"; inList = true; }
+          html += `<li>${fmtInline(line.replace(/^\s*[-*]\s+/, ""))}</li>`;
+        } else if (!line.trim()) {
+          if (inList) { html += "</ul>"; inList = false; }
+        } else {
+          if (inList) { html += "</ul>"; inList = false; }
+          html += `<p style="margin:4px 0;">${fmtInline(line)}</p>`;
+        }
+      }
+      if (inList) html += "</ul>";
+      return html || `<div class="empty">Belum ada aturan Markdown untuk skill ini.</div>`;
+    }
+
     async function loadAuthStatus() {
       try {
         const res = await fetch("/api/auth/status", { headers: getHeaders() });
@@ -1316,12 +1680,10 @@
         const st = await res.json();
         window.__passwordLoginEnabled = Boolean(st.password_login_enabled);
         if (st.password_login_enabled) {
-          document.getElementById("btn-logout").style.display = "inline-flex";
-          const pill = document.getElementById("auth-user-pill");
-          if (st.username) {
-            pill.textContent = `👤 ${st.username}`;
-            pill.style.display = "inline-flex";
-          }
+          const wrap = document.getElementById("user-dd-wrap");
+          const lbl = document.getElementById("auth-username-label");
+          if (wrap) wrap.style.display = "inline-flex";
+          if (lbl) lbl.textContent = st.username || "User";
         }
       } catch (_) {}
     }
@@ -1335,29 +1697,35 @@
     }
 
     function renderAccountsUI(accounts, activeId, cfg) {
-      const sel = document.getElementById("sidebar-account-select");
-      const infoEl = document.getElementById("sidebar-account-info");
-      if (!sel || !infoEl) return;
-
-      const prevChoice = sel.value;
-      if (!accounts.length) {
-        sel.innerHTML = `<option value="">Belum ada akun tersimpan</option>`;
-        infoEl.textContent = "Klik ⚙ Kelola untuk menambah akun MT5.";
-      } else {
-        sel.innerHTML = accounts.map(a => {
-          const modeTag = String(a.account_type || (a.demo_only ? "DEMO" : "REAL")).toUpperCase();
-          const currTag = a.currency ? ` · ${a.currency}` : "";
-          const activeTag = a.is_active ? " ★" : "";
-          return `<option value="${escapeHtml(a.account_id)}">${escapeHtml(a.label)} (#${a.login} · ${modeTag}${currTag})${activeTag}</option>`;
-        }).join("");
-        const hasPrev = accounts.some(a => a.account_id === prevChoice);
-        if (hasPrev && document.activeElement === sel) sel.value = prevChoice;
-        else if (activeId) sel.value = activeId;
-
-        const cur = accounts.find(a => a.is_active) || accounts[0];
-        const curType = String(cur.account_type || (cur.demo_only ? "DEMO" : "REAL")).toUpperCase();
-        const curCurr = cur.currency ? ` · ${cur.currency}` : "";
-        infoEl.textContent = `Aktif: #${cur.login} · ${cur.server} (${curType}${curCurr})`;
+      const ddList = document.getElementById("topbar-accounts-dd-list");
+      const topLbl = document.getElementById("topbar-account-label");
+      const activeAcc = accounts.find(a => a.is_active) || accounts[0];
+      if (topLbl) {
+        if (activeAcc) {
+          const aType = String(activeAcc.account_type || (activeAcc.demo_only ? "DEMO" : "REAL")).toUpperCase();
+          const aCurr = activeAcc.currency ? ` ${activeAcc.currency}` : "";
+          topLbl.textContent = `${activeAcc.label} · ${aType}${aCurr}`;
+        } else {
+          topLbl.textContent = "Akun MT5";
+        }
+      }
+      if (ddList) {
+        if (!accounts.length) {
+          ddList.innerHTML = `<div class="dd-kv"><span>Belum ada akun tersimpan</span></div>`;
+        } else {
+          ddList.innerHTML = accounts.map(a => {
+            const aType = String(a.account_type || (a.demo_only ? "DEMO" : "REAL")).toUpperCase();
+            const dotCls = a.is_active ? "green" : "muted";
+            return `
+              <button type="button" class="dd-item" onclick="closeAllDropdowns();activateSavedAccount('${escapeHtml(a.account_id)}')">
+                <span style="display:inline-flex;align-items:center;gap:7px;">
+                  <span class="dot ${dotCls}"></span>
+                  <span>${escapeHtml(a.label)}</span>
+                </span>
+                <span class="mono" style="font-size:10.5px;color:var(--muted);">#${a.login} · ${aType}</span>
+              </button>`;
+          }).join("");
+        }
       }
 
       const listEl = document.getElementById("saved-accounts-list");
@@ -1369,10 +1737,10 @@
       listEl.innerHTML = accounts.map(a => {
         const aType = String(a.account_type || (a.demo_only ? "DEMO" : "REAL")).toUpperCase();
         const modePill = aType === "DEMO"
-          ? `<span class="pill blue">DEMO</span>`
+          ? `<span class="pill">DEMO</span>`
           : `<span class="pill red">${escapeHtml(aType)}</span>`;
         const currPill = a.currency
-          ? ` <span class="pill ${a.is_cent ? "amber" : "blue"}">${escapeHtml(a.currency)}${a.is_cent ? " CENT" : ""}</span>`
+          ? ` <span class="pill">${escapeHtml(a.currency)}${a.is_cent ? " CENT" : ""}</span>`
           : "";
         const activePill = a.is_active
           ? `<span class="pill green">AKTIF</span>`
@@ -1629,14 +1997,14 @@
         showToast(err.message, true);
       } finally {
         btn.disabled = false;
-        btn.textContent = "💾 Tes & Simpan Pengaturan AI";
+        btn.textContent = "Tes & Simpan";
       }
     }
 
     /* ================= GUARDRAILS & DRAWDOWN MODAL ================= */
     const GUARDRAIL_GROUPS = [
       {
-        title: "💰 Batas Drawdown, Risk & Modal",
+        title: "Batas Drawdown, Risk & Modal",
         fields: [
           { k: "max_daily_loss_pct", label: "Batas Drawdown Harian / Kill-Switch (%)", t: "num", step: 0.1 },
           { k: "risk_per_trade_pct", label: "Risk per Trade (%)", t: "num", step: 0.05 },
@@ -1650,7 +2018,7 @@
         ],
       },
       {
-        title: "⚡ Proteksi Spread, Trailing, Time-Stop & Sesi",
+        title: "Proteksi Spread, Trailing, Time-Stop & Sesi",
         fields: [
           { k: "max_spread_points", label: "Maks. Spread Diizinkan (points)", t: "num", step: 1 },
           { k: "be_trigger_points", label: "Trigger Auto-BE+ (points)", t: "num", step: 1 },
@@ -1788,7 +2156,7 @@
       { k: "runner_tp_lead_points", label: "Lead Jarak TP Runner di depan harga (points)", t: "num", step: 25 },
       { k: "runner_tp_max_distance_points", label: "Jarak TP Runner Maksimal (points)", t: "num", step: 100 },
     ];
-    const MASTER_MODE_LABEL = { CONSERVATIVE: "🛡️ Profil Konservatif", AGGRESSIVE: "⚡ Profil Agresif" };
+    const MASTER_MODE_LABEL = { CONSERVATIVE: "Profil Konservatif", AGGRESSIVE: "Profil Agresif" };
     const MASTER_SKILL_COLS = [
       { k: "min_tp_points", label: "Min TP (pts)" },
       { k: "be_trigger_points", label: "BE+ (pts)" },
@@ -1807,10 +2175,10 @@
       };
       return `
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;align-items:center;">
-          <button type="button" class="pill ${m.enabled ? "green" : "red"}" style="cursor:pointer;" onclick="event.stopPropagation();toggleMasterGlobal(${!m.enabled})">⏻ MASTER: ${m.enabled ? "ON" : "OFF"}</button>
-          ${modeBtn("CONSERVATIVE", "🛡️ Konservatif")}
-          ${modeBtn("AGGRESSIVE", "⚡ Agresif")}
-          <button type="button" style="padding:2px 8px;font-size:11px;" onclick="event.stopPropagation();openMasterModal()">⚙ Atur</button>
+          <button type="button" class="pill ${m.enabled ? "green" : "red"}" style="cursor:pointer;" onclick="event.stopPropagation();toggleMasterGlobal(${!m.enabled})">MASTER: ${m.enabled ? "ON" : "OFF"}</button>
+          ${modeBtn("CONSERVATIVE", "Konservatif")}
+          ${modeBtn("AGGRESSIVE", "Agresif")}
+          <button type="button" style="padding:2px 8px;font-size:11px;" onclick="event.stopPropagation();openMasterModal()">Atur</button>
         </div>`;
     }
 
@@ -1879,8 +2247,8 @@
       const btnC = document.getElementById("ms-tab-cons");
       const btnA = document.getElementById("ms-tab-agg");
       if (btnC && btnA) {
-        btnC.style.opacity = _masterSkillTab === "CONSERVATIVE" ? "1" : "0.55";
-        btnA.style.opacity = _masterSkillTab === "AGGRESSIVE" ? "1" : "0.55";
+        btnC.className = "seg-btn" + (_masterSkillTab === "CONSERVATIVE" ? " active" : "");
+        btnA.className = "seg-btn" + (_masterSkillTab === "AGGRESSIVE" ? " active" : "");
       }
       if (!_masterCachedSettings || !_masterCachedSkills.length) {
         box.innerHTML = `<div class="empty">Memuat daftar skill...</div>`;
@@ -1907,8 +2275,8 @@
             <td>
               <select data-msid="${escapeHtml(s.id)}" data-mskey="horizon" data-mstype="sel" style="width:102px;padding:3px 4px;font-size:11px;">
                 <option value="AUTO" ${hz === "AUTO" ? "selected" : ""}>${escapeHtml(autoTag)}</option>
-                <option value="FAST" ${hz === "FAST" ? "selected" : ""}>⚡ Fast (240s)</option>
-                <option value="RUNNER" ${hz === "RUNNER" ? "selected" : ""}>🚀 Runner (Jam)</option>
+                <option value="FAST" ${hz === "FAST" ? "selected" : ""}>Fast (240s)</option>
+                <option value="RUNNER" ${hz === "RUNNER" ? "selected" : ""}>Runner (Jam)</option>
               </select>
             </td>
             ${cells}
@@ -2041,8 +2409,10 @@
         renderAll(data);
         document.getElementById("last-refresh").textContent = "Sync: " + new Date().toLocaleTimeString("id-ID");
       } catch (err) {
-        document.getElementById("pill-status").textContent = "ERROR";
-        document.getElementById("pill-status").className = "pill red";
+        const stTxt = document.getElementById("topbar-status-text");
+        const stDot = document.getElementById("topbar-status-dot");
+        if (stTxt) stTxt.textContent = "ERROR";
+        if (stDot) stDot.className = "dot red";
         showToast(err.message, true);
       }
     }
@@ -2061,14 +2431,9 @@
       const llmInfo = cfg.llm || {};
       const provLabel = String(llmInfo.resolved_provider || llmInfo.provider || "google").toUpperCase();
       const modLabel = llmInfo.news_model || (cfg.models && cfg.models.news) || "-";
-      const llmEl = document.getElementById("sidebar-llm-info");
-      if (llmEl) {
-        llmEl.textContent = `AI: ${provLabel} · ${modLabel}`;
-      }
-      const topLlmBtn = document.getElementById("topbar-llm-btn");
-      if (topLlmBtn) {
-        topLlmBtn.textContent = `🤖 ${provLabel}: ${modLabel}`;
-      }
+      const ddLlm = document.getElementById("dd-llm-status");
+      if (ddLlm) ddLlm.textContent = `${provLabel}: ${modLabel}`;
+
       accountCurrency = String(cfg.currency || (mt5.account && mt5.account.currency) || "USD").toUpperCase();
       accountIsCent = Boolean(cfg.is_cent || (mt5.account && mt5.account.is_cent));
       accountType = String(cfg.account_type || (mt5.account && mt5.account.account_type) || (cfg.demo_only ? "DEMO" : "REAL")).toUpperCase();
@@ -2076,40 +2441,44 @@
 
       currentPaused = !!cfg.paused;
       const tMode = String(cfg.trading_mode || "AGGRESSIVE").toUpperCase();
-      document.getElementById("sidebar-subtitle").textContent =
-        `MT5 Control Panel · v${cfg.version || "1.0.0"}`;
+      document.getElementById("sidebar-subtitle").textContent = "Quant Trading Desk";
+      const sideVer = document.getElementById("side-version");
+      if (sideVer) sideVer.textContent = `v${cfg.version || "1.0.0"}`;
 
-      // Sidebar mode buttons
-      document.getElementById("btn-mode-aggressive").className = "mode-btn" + (tMode === "AGGRESSIVE" ? " active-agg" : "");
-      document.getElementById("btn-mode-conservative").className = "mode-btn" + (tMode === "CONSERVATIVE" ? " active-cons" : "");
-      document.getElementById("mode-hint").textContent = tMode === "AGGRESSIVE"
-        ? "Eksekusi langsung sub-detik berdasarkan skill teknikal aktif tanpa menunggu LLM."
-        : "Setiap order dikurasi terlebih dahulu oleh Gemini Analyst Agent + Risk Manager.";
+      // Topbar single segmented trading mode toggle
+      document.getElementById("btn-mode-aggressive").className = "seg-btn" + (tMode === "AGGRESSIVE" ? " active-agg" : "");
+      document.getElementById("btn-mode-conservative").className = "seg-btn" + (tMode === "CONSERVATIVE" ? " active-cons" : "");
 
-      // Topbar pills
-      const stEl = document.getElementById("pill-status");
-      if (currentPaused) { stEl.textContent = "PAUSED"; stEl.className = "pill amber"; }
-      else if (sched.online) { stEl.textContent = "ONLINE"; stEl.className = "pill green"; }
-      else { stEl.textContent = "SCHEDULER OFF"; stEl.className = "pill red"; }
+      // Topbar status dot + sidebar footer MT5 status
+      const stDot = document.getElementById("topbar-status-dot");
+      const stTxt = document.getElementById("topbar-status-text");
+      if (currentPaused) {
+        if (stDot) stDot.className = "dot amber";
+        if (stTxt) stTxt.textContent = "PAUSED";
+      } else if (sched.online) {
+        if (stDot) stDot.className = "dot green";
+        if (stTxt) stTxt.textContent = "ONLINE";
+      } else {
+        if (stDot) stDot.className = "dot red";
+        if (stTxt) stTxt.textContent = "OFF";
+      }
 
-      const modeEl = document.getElementById("pill-mode");
-      modeEl.textContent = tMode === "AGGRESSIVE" ? "⚡ AGRESIF" : "🛡️ KONSERVATIF";
-      modeEl.className = "pill " + (tMode === "AGGRESSIVE" ? "amber" : "blue");
-
-      const mt5El = document.getElementById("pill-mt5");
       const currBadge = accountIsCent ? `${accountCurrency} CENT` : accountCurrency;
-      mt5El.textContent = mt5.connected ? `MT5 ${accountType} (${currBadge})` : "MT5 OFFLINE";
-      mt5El.className = "pill " + (mt5.connected ? (accountType === "REAL" ? "amber" : "green") : "red");
+      const sideMt5Dot = document.getElementById("side-mt5-dot");
+      const sideMt5Txt = document.getElementById("side-mt5-status");
+      if (sideMt5Dot) sideMt5Dot.className = "dot " + (mt5.connected ? "green" : "red");
+      if (sideMt5Txt) sideMt5Txt.textContent = mt5.connected ? `MT5 ${accountType} (${currBadge})` : "MT5 Offline";
 
-      const sessEl = document.getElementById("pill-session");
       const sessLabel = cfg.session_wib || cfg.session_utc;
-      sessEl.textContent = cfg.in_session ? `SESI AKTIF (${sessLabel})` : `MARKET TUTUP (${sessLabel})`;
-      sessEl.className = "pill " + (cfg.in_session ? "blue" : "amber");
+      const sideSess = document.getElementById("side-session-text");
+      if (sideSess) sideSess.textContent = cfg.in_session ? `Sesi Aktif · ${sessLabel}` : `Tutup · ${sessLabel}`;
+      const sideGuard = document.getElementById("sidebar-guardrails");
+      if (sideGuard) sideGuard.textContent = `Risk ${cfg.risk_per_trade_pct}% · DD ${cfg.max_daily_loss_pct}% · Spread ${cfg.max_spread_points}p`;
 
-      // Sidebar pause btn + badges + guardrails
+      // Topbar permanent Kill-Switch + sidebar nav badges
       const btnPause = document.getElementById("btn-pause");
-      btnPause.textContent = currentPaused ? "▶ Resume Trading" : "⏸ Pause Trading";
-      btnPause.className = "btn-block " + (currentPaused ? "success" : "danger");
+      btnPause.textContent = currentPaused ? "Resume Trading" : "Pause Trading";
+      btnPause.className = currentPaused ? "success" : "danger";
 
       const openPositions = mt5.open_positions || [];
       document.getElementById("badge-open-pos").textContent = openPositions.length;
@@ -2123,31 +2492,27 @@
       }
       document.getElementById("badge-agents-count").textContent = latestAgents.length;
 
-      document.getElementById("sidebar-guardrails").innerHTML = `
-        <div class="kv-row"><span>Symbol / Curr</span><span>${escapeHtml(cfg.symbol)} · ${escapeHtml(accountCurrency)}${accountIsCent ? " (CENT)" : ""}</span></div>
-        <div class="kv-row"><span>Tipe Akun</span><span>${escapeHtml(accountType)}${cfg.account_login ? ` · #${cfg.account_login}` : ""}</span></div>
-        <div class="kv-row"><span>Risk / Trade</span><span>${cfg.risk_per_trade_pct}%</span></div>
-        <div class="kv-row"><span>Max Drawdown</span><span>${cfg.max_daily_loss_pct}%</span></div>
-        <div class="kv-row"><span>Max Spread</span><span>${cfg.max_spread_points} pts</span></div>
-        <div class="kv-row"><span>Auto-BE+ / Trail</span><span>+${cfg.be_trigger_points} / ${cfg.trailing_distance_points}p</span></div>
-        <div class="kv-row"><span>Eksekusi</span><span>${cfg.dry_run ? "SIMULASI" : (accountType === "REAL" ? "LIVE REAL" : "LIVE DEMO")}</span></div>
-      `;
-
-      // Readiness banner
+      // 1-line Alert Strip + Detail trigger
       const notes = data.readiness_notes || [];
       const banner = document.getElementById("readiness-banner");
+      const detailBtn = document.getElementById("readiness-detail-btn");
+      const bIcon = document.getElementById("readiness-icon");
       if (notes.length) {
         banner.className = "banner warn";
-        document.getElementById("readiness-text").innerHTML = `<b>Catatan Sistem:</b> ${notes.map(escapeHtml).join(" &nbsp;|&nbsp; ")}`;
+        if (bIcon) bIcon.style.stroke = "var(--amber)";
+        document.getElementById("readiness-text").innerHTML = `<b style="color:var(--white);">Catatan Sistem:</b> ${escapeHtml(notes[0])}${notes.length > 1 ? ` (+${notes.length - 1} lainnya)` : ""}`;
+        if (detailBtn) detailBtn.style.display = "inline-flex";
       } else {
         banner.className = "banner ok";
-        document.getElementById("readiness-text").innerHTML = `<b>SYSTEM READY:</b> Semua agent aktif &amp; siap menjalankan mode <b>${tMode}</b> pada ${escapeHtml(cfg.symbol)}.`;
+        if (bIcon) bIcon.style.stroke = "var(--green)";
+        document.getElementById("readiness-text").innerHTML = `<b style="color:var(--white);">System Ready:</b> Semua agent aktif pada ${escapeHtml(cfg.symbol)}.`;
+        if (detailBtn) detailBtn.style.display = data.news ? "inline-flex" : "none";
       }
 
       if (mt5.connected && mt5.market) {
         const m = mt5.market;
         document.getElementById("mt5-tick-info").innerHTML =
-          `<b>${escapeHtml(m.symbol)}</b> Bid <span class="pos">${m.bid}</span> / Ask <span class="neg">${m.ask}</span> (${m.spread_points} pts)`;
+          `<b>${escapeHtml(m.symbol)}</b> Bid <span class="pos">${m.bid}</span> / Ask <span class="neg">${m.ask}</span> <span style="color:var(--muted);">(${m.spread_points}p)</span>`;
       } else {
         document.getElementById("mt5-tick-info").textContent = "Quote: MT5 Offline";
       }
@@ -2261,36 +2626,70 @@
       }
     }
 
+    const SKILL_SHORT_NAMES = {
+      strict_execution_rules: "Strict Rules",
+      smc: "SMC",
+      snr: "SNR",
+      price_action: "Price Action",
+      momentum_ema: "Momentum EMA",
+      arbitrade: "Arbitrade",
+      aggressive_take_order: "Aggressive TO",
+      chart_patterns: "Chart Patterns",
+      candlestick_patterns: "Candlestick",
+      rbr_dbd: "RBR / DBD",
+      tp_trailing: "TP Trailing",
+      layering: "Smart Layering",
+    };
+
     function setDashboardPeriod(period, btnEl) {
       if (!["daily", "weekly", "monthly"].includes(period)) return;
       selectedDashboardPeriod = period;
-      document.querySelectorAll("#dash-period-btns .subtab-btn").forEach(b => {
+      document.querySelectorAll("#dash-period-btns .seg-btn").forEach(b => {
         b.classList.toggle("active", b.getAttribute("data-period") === period);
       });
-      if (latestOverview) renderOverview(latestOverview);
+      if (latestOverview) renderAll(latestOverview);
+    }
+
+    function toggleShowAllSkills() {
+      showAllSkills = !showAllSkills;
+      if (latestOverview) renderDashboardSkillStrip(latestOverview.skill_categories || [], latestSkillPerf);
     }
 
     function renderDashboardSkillStrip(categories, perfMap) {
       const el = document.getElementById("dash-skill-winrate-strip");
+      const moreBtn = document.getElementById("btn-toggle-all-skills");
       if (!categories.length) {
         el.innerHTML = `<div class="empty">Belum ada skill terdaftar.</div>`;
+        if (moreBtn) moreBtn.style.display = "none";
         return;
+      }
+      const ordered = [...categories].sort((a, b) => Number(b.enabled) - Number(a.enabled));
+      const limit = 6;
+      const visible = showAllSkills ? ordered : ordered.slice(0, limit);
+      if (moreBtn) {
+        if (ordered.length > limit) {
+          moreBtn.style.display = "inline-flex";
+          moreBtn.textContent = showAllSkills ? "Ringkas (6)" : `Lihat semua ${ordered.length} skill`;
+        } else {
+          moreBtn.style.display = "none";
+        }
       }
       const pKey = selectedDashboardPeriod === "weekly" ? "weekly" : (selectedDashboardPeriod === "monthly" ? "monthly" : "daily");
       const pLbl = selectedDashboardPeriod === "weekly" ? "WR Mingguan" : (selectedDashboardPeriod === "monthly" ? "WR Bulanan" : "WR Harian");
-      el.innerHTML = categories.map(c => {
-        const toggleBtn = `<button type="button" class="pill ${c.enabled ? "green" : "red"}" style="padding:1px 6px;font-size:10px;cursor:pointer;" onclick="event.stopPropagation();toggleCategoryEnabled('${escapeHtml(c.id)}', ${!c.enabled})" title="Klik untuk 1-klik ON/OFF skill ini">${c.enabled ? "ON" : "OFF"}</button>`;
+      el.innerHTML = visible.map(c => {
+        const shortName = SKILL_SHORT_NAMES[c.id] || c.name;
+        const dotBtn = `<button type="button" class="dot-btn" onclick="event.stopPropagation();toggleCategoryEnabled('${escapeHtml(c.id)}', ${!c.enabled})" title="Klik untuk 1-klik ${c.enabled ? "matikan" : "aktifkan"} ${escapeHtml(c.name)}"><span class="dot ${c.enabled ? "green" : "muted"}"></span><span>${c.enabled ? "ON" : "OFF"}</span></button>`;
         if (c.id === "tp_trailing" || c.id === "layering") {
-          const modes = [c.use_in_aggressive ? "Agresif" : "", c.use_in_conservative ? "Konservatif" : ""].filter(Boolean).join(" · ") || "-";
-          const roleLabel = c.id === "tp_trailing" ? "Manajemen TP" : "Pyramiding Searah";
+          const modes = [c.use_in_aggressive ? "Agresif" : "", c.use_in_conservative ? "AI" : ""].filter(Boolean).join(" · ") || "-";
+          const roleLabel = c.id === "tp_trailing" ? "Manajemen TP" : "Pyramiding";
           return `
           <div class="skill-mini">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:5px;">
-              <strong style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</strong>
-              ${toggleBtn}
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
+              <strong style="font-size:12px;color:var(--text);" title="${escapeHtml(c.name)}">${escapeHtml(shortName)}</strong>
+              ${dotBtn}
             </div>
             <div class="kv-row"><span>Fungsi</span><span>${escapeHtml(roleLabel)}</span></div>
-            <div class="kv-row"><span>Ritme</span><span>${escapeHtml(modes)}</span></div>
+            <div class="kv-row"><span>Mode</span><span>${escapeHtml(modes)}</span></div>
           </div>`;
         }
         const p = perfMap[c.id] || {};
@@ -2302,9 +2701,9 @@
         const tWr = tTrades ? `${p.total_win_rate_pct}% (${tTrades}t)` : (btTrades ? `BT ${p.bt_win_rate_pct}% (${btTrades}t)` : "0% (0t)");
         return `
           <div class="skill-mini">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:5px;">
-              <strong style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</strong>
-              ${toggleBtn}
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
+              <strong style="font-size:12px;color:var(--text);" title="${escapeHtml(c.name)}">${escapeHtml(shortName)}</strong>
+              ${dotBtn}
             </div>
             <div class="kv-row"><span>${escapeHtml(pLbl)}</span><span>${escapeHtml(pWr)}</span></div>
             <div class="kv-row"><span>WR Total</span><span>${escapeHtml(tWr)}</span></div>
@@ -2312,8 +2711,19 @@
       }).join("");
     }
 
+    function markPosDirty(ticket) {
+      const btn = document.getElementById(`pos-save-${ticket}`);
+      const slEl = document.getElementById(`sl-${ticket}`);
+      const tpEl = document.getElementById(`tp-${ticket}`);
+      if (!btn || !slEl || !tpEl) return;
+      const changed = (slEl.value !== slEl.dataset.orig) || (tpEl.value !== tpEl.dataset.orig);
+      btn.classList.toggle("dirty", changed);
+    }
+
     function renderOpenPositions(positions) {
       document.getElementById("open-pos-count").textContent = `${positions.length} posisi aktif`;
+      const closeAllBtn = document.getElementById("btn-close-all");
+      if (closeAllBtn) closeAllBtn.style.display = positions.length > 0 ? "inline-flex" : "none";
       const tbody = document.getElementById("open-positions-body");
       if (!positions.length) {
         tbody.innerHTML = `<tr><td colspan="9" class="empty">Tidak ada posisi terbuka saat ini.</td></tr>`;
@@ -2321,6 +2731,8 @@
       }
       tbody.innerHTML = positions.map(p => {
         const pnlVal = Number(p.profit || 0) + Number(p.swap || 0);
+        const slVal = Number(p.sl || 0).toFixed(2);
+        const tpVal = Number(p.tp || 0).toFixed(2);
         return `
           <tr>
             <td class="mono">#${p.ticket}</td>
@@ -2328,15 +2740,38 @@
             <td class="mono">${Number(p.volume).toFixed(2)}</td>
             <td class="mono">${Number(p.price_open).toFixed(2)}</td>
             <td class="mono">${Number(p.price_current || p.price_open).toFixed(2)}</td>
-            <td><input class="sl-tp" type="number" step="0.01" id="sl-${p.ticket}" value="${Number(p.sl || 0).toFixed(2)}" /></td>
-            <td><input class="sl-tp" type="number" step="0.01" id="tp-${p.ticket}" value="${Number(p.tp || 0).toFixed(2)}" /></td>
+            <td><input class="sl-tp" type="number" step="0.01" id="sl-${p.ticket}" data-orig="${slVal}" value="${slVal}" oninput="markPosDirty(${p.ticket})" /></td>
+            <td><input class="sl-tp" type="number" step="0.01" id="tp-${p.ticket}" data-orig="${tpVal}" value="${tpVal}" oninput="markPosDirty(${p.ticket})" /></td>
             <td class="mono ${pnlVal >= 0 ? "pos" : "neg"}">${fmtMoney(pnlVal, true)}</td>
-            <td style="white-space:nowrap;">
-              <button style="padding:4px 7px;" onclick="modifyPosition(${p.ticket})">Save</button>
-              <button class="danger" style="padding:4px 7px;" onclick="closePosition(${p.ticket})">Close</button>
+            <td>
+              <div class="pos-actions-cell">
+                <button class="pos-save-btn" id="pos-save-${p.ticket}" onclick="modifyPosition(${p.ticket})">Save</button>
+                <button class="danger" style="padding:4px 9px;font-size:11px;" onclick="closePosition(${p.ticket})">Close</button>
+              </div>
             </td>
           </tr>`;
       }).join("");
+    }
+
+    async function closeAllPositions() {
+      const positions = (latestOverview && latestOverview.mt5_live && latestOverview.mt5_live.open_positions) || [];
+      if (!positions.length) return;
+      if (!confirm(`Tutup SEMUA (${positions.length}) posisi terbuka pada harga market sekarang?`)) return;
+      const btn = document.getElementById("btn-close-all");
+      if (btn) { btn.disabled = true; btn.textContent = "Menutup..."; }
+      let okCount = 0;
+      let errMsg = "";
+      for (const p of positions) {
+        try {
+          await apiFetch(`/api/positions/${p.ticket}/close`, { method: "POST" });
+          okCount += 1;
+        } catch (err) {
+          errMsg = err.message;
+        }
+      }
+      if (btn) { btn.disabled = false; btn.textContent = "Close All"; }
+      showToast(errMsg ? `${okCount}/${positions.length} ditutup (error: ${errMsg})` : `Semua (${okCount}) posisi berhasil ditutup.`, Boolean(errMsg));
+      await loadOverview();
     }
 
     function renderMarketBias(market, smc) {
@@ -2387,6 +2822,19 @@
     }
 
     /* ================= TAB 2: SKILL ================= */
+    function toggleSkillEditMode(forceState = null) {
+      skillEditMode = (forceState !== null) ? !!forceState : !skillEditMode;
+      const prevEl = document.getElementById("skill-md-preview");
+      const editEl = document.getElementById("skill-editor");
+      const btn = document.getElementById("btn-toggle-skill-edit");
+      if (prevEl) prevEl.style.display = skillEditMode ? "none" : "block";
+      if (editEl) editEl.style.display = skillEditMode ? "block" : "none";
+      if (btn) btn.textContent = skillEditMode ? "Pratinjau" : "Edit Aturan";
+      if (!skillEditMode && prevEl && editEl) {
+        prevEl.innerHTML = renderMarkdownSimple(editEl.value);
+      }
+    }
+
     function markSkillDirty() {
       skillDirty = true;
       document.getElementById("skill-dirty-badge").textContent = "Belum disimpan*";
@@ -2398,6 +2846,7 @@
       localStorage.setItem("mt5_selected_category", catId);
       skillDirty = false;
       document.getElementById("skill-dirty-badge").textContent = "";
+      toggleSkillEditMode(false);
       renderSkillCategories(latestCategories, true);
     }
 
@@ -2425,24 +2874,24 @@
         const dWr = p.daily_trades ? `${p.daily_win_rate_pct}% (${p.daily_wins}W/${p.daily_trades}t)` : "0% (0t)";
         const tWr = p.total_trades ? `${p.total_win_rate_pct}% (${p.total_wins}W/${p.total_trades}t)` : "0% (0t)";
         const btNote = p.bt_trades ? ` · BT ${p.bt_win_rate_pct}% (${p.bt_trades}t)` : "";
+        const modesTxt = [c.use_in_aggressive ? "Agresif" : "", c.use_in_conservative ? "AI" : ""].filter(Boolean).join(", ") || "Off";
+        const isMgmt = (c.id === "tp_trailing" || c.id === "layering");
+        const statusDot = `<button type="button" class="dot-btn" onclick="event.stopPropagation();toggleCategoryEnabled('${escapeHtml(c.id)}', ${!c.enabled})" title="Klik untuk ${c.enabled ? "nonaktifkan" : "aktifkan"} skill"><span class="dot ${c.enabled ? "green" : "red"}"></span><span>${c.enabled ? "Aktif" : "Off"}</span></button>`;
         return `
           <div class="cat-card ${isSel ? "selected" : ""}" onclick="selectCategory('${escapeHtml(c.id)}', false)">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
-              <strong style="font-size:13px;">${escapeHtml(c.name)}</strong>
-              <button type="button" class="pill ${c.enabled ? "green" : "red"}" style="cursor:pointer;" onclick="event.stopPropagation();toggleCategoryEnabled('${escapeHtml(c.id)}', ${!c.enabled})" title="Klik untuk aktif/nonaktifkan skill langsung">${c.enabled ? "AKTIF" : "OFF"}</button>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;">
+              <strong style="font-size:12.5px;color:var(--white);">${escapeHtml(c.name)}</strong>
+              ${statusDot}
             </div>
-            <div class="kpi-sub" style="margin-bottom:6px;">${escapeHtml(c.description || "")}</div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
-              ${(c.id === "tp_trailing" || c.id === "layering")
-                ? `<span class="pill purple">🎯 Skill Manajemen Posisi (bukan sinyal entry)</span>`
-                : `<span class="pill blue">WR Harian: ${escapeHtml(dWr)}</span>
-              <span class="pill green">WR Total: ${escapeHtml(tWr)}</span>`}
+            <div class="kpi-sub" style="margin-bottom:4px;">${escapeHtml(c.description || "")}</div>
+            <div class="cat-meta-line mono">
+              ${isMgmt
+                ? `<span><span class="cat-meta-lbl">Peran:</span>Manajemen Posisi</span>`
+                : `<span><span class="cat-meta-lbl">WR Harian:</span>${escapeHtml(dWr)}</span><span><span class="cat-meta-lbl">WR Total:</span>${escapeHtml(tWr)}</span>`}
             </div>
-            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
-              <span class="pill gold">Bobot ${c.weight}/10</span>
-              ${c.use_in_aggressive ? `<span class="pill amber">⚡ Agresif</span>` : ""}
-              ${c.use_in_conservative ? `<span class="pill purple">🛡️ AI</span>` : ""}
-              <span class="kpi-sub mono">${escapeHtml(btNote)}</span>
+            <div class="cat-meta-line mono" style="font-size:11px;color:var(--muted);">
+              <span><span class="cat-meta-lbl">Bobot:</span>${c.weight}/10</span>
+              <span><span class="cat-meta-lbl">Mode:</span>${escapeHtml(modesTxt)}${escapeHtml(btNote)}</span>
             </div>
           </div>`;
       }).join("");
@@ -2455,6 +2904,8 @@
         document.getElementById("cat-use-agg").checked = !!active.use_in_aggressive;
         document.getElementById("cat-use-cons").checked = !!active.use_in_conservative;
         document.getElementById("skill-editor").value = active.markdown || "";
+        const prevEl = document.getElementById("skill-md-preview");
+        if (prevEl) prevEl.innerHTML = renderMarkdownSimple(active.markdown || "");
 
         const params = active.params || {};
         const pGrid = document.getElementById("cat-params-grid");
@@ -2482,7 +2933,7 @@
           <div class="lesson-item applied">
             <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
               <strong style="font-size:12px;">${escapeHtml(l.title)}</strong>
-              <span class="pill purple">${escapeHtml(l.pattern_type)}</span>
+              <span class="pill">${escapeHtml(l.pattern_type)}</span>
             </div>
             <div class="kpi-sub" style="color:var(--text);margin-bottom:3px;">${escapeHtml(l.rule_adjustment)}</div>
             <div class="kpi-sub">${escapeHtml(l.evidence_summary)} · <span class="mono">${fmtTimeLocal(l.created_at_utc)}</span></div>
@@ -2611,11 +3062,11 @@
           if (execOk) {
             statusBadge = `<span class="pill green">EXECUTED</span>`;
           } else if (isDry && okRisk) {
-            statusBadge = `<span class="pill blue">DRY RUN</span>`;
+            statusBadge = `<span class="pill">DRY RUN</span>`;
           } else if ((act === "BUY" || act === "SELL") && okRisk && c.execution) {
             statusBadge = `<span class="pill red">EXEC FAILED</span>`;
           } else if (okRisk) {
-            statusBadge = `<span class="pill blue">APPROVED</span>`;
+            statusBadge = `<span class="pill green">APPROVED</span>`;
           } else if (act === "WAIT") {
             statusBadge = `<span class="pill amber">WAIT</span>`;
           }
@@ -2658,7 +3109,7 @@
             <tr>
               <td class="mono">${fmtTimeLocal(r.closed_at_utc || r.opened_at_utc)}</td>
               <td class="mono">#${r.ticket}</td>
-              <td><span class="pill blue">${escapeHtml(r.strategy_category || "smc")}</span></td>
+              <td><span class="pill">${escapeHtml(r.strategy_category || "smc")}</span></td>
               <td><span class="pill ${r.side === "BUY" ? "green" : "red"}">${escapeHtml(r.side)}</span></td>
               <td class="mono">${Number(r.volume || 0).toFixed(2)}</td>
               <td class="mono">${Number(r.entry_price || 0).toFixed(2)} → ${Number(r.close_price || 0).toFixed(2)}</td>
@@ -2694,16 +3145,15 @@
       const spent = Number(cost.spent_usd || 0);
       const budget = Number(cost.budget_usd || 2);
       const lvl = String(cost.level || "NORMAL");
-      const cls = lvl === "STOP" ? "red" : (lvl === "HEMAT" ? "amber" : "green");
-      const topBtn = document.getElementById("topbar-cost-btn");
-      if (topBtn) {
-        topBtn.className = `pill ${cls}`;
-        topBtn.textContent = `💰 AI: $${spent.toFixed(3)} / $${budget.toFixed(2)} (${lvl})`;
-      }
-      const sideInfo = document.getElementById("sidebar-cost-info");
-      if (sideInfo) {
-        sideInfo.textContent = `${lvl} · $${spent.toFixed(3)}/$${budget.toFixed(2)} · Net $${Number(cost.net_after_ai_usd || 0).toFixed(2)}`;
-      }
+      const summary = document.getElementById("topbar-ai-summary");
+      const ddCost = document.getElementById("dd-cost-status");
+      const ceoDot = document.getElementById("topbar-ceo-dot");
+      const ovCfg = (latestOverview && latestOverview.config) || {};
+      const llmInf = ovCfg.llm || {};
+      const modName = llmInf.news_model || (ovCfg.models && ovCfg.models.news) || "AI";
+      if (summary) summary.textContent = `${modName} · $${spent.toFixed(3)}/$${budget.toFixed(2)}`;
+      if (ddCost) ddCost.textContent = `$${spent.toFixed(4)} / $${budget.toFixed(2)} (${lvl})`;
+      if (ceoDot && lvl === "STOP") ceoDot.className = "dot red";
     }
 
     let _costCachedPrices = {};
@@ -2789,12 +3239,12 @@
 
       grid.innerHTML = agents.map(a => {
         const isSel = a.id === selectedAgentId;
-        const stCls = a.status === "WORKING" ? "purple" : (a.status === "ACTIVE" ? "green" : (a.status === "PAUSED" ? "amber" : (a.status === "OFF" ? "red" : "blue")));
+        const stCls = a.status === "ACTIVE" ? "green" : (a.status === "PAUSED" ? "amber" : (a.status === "OFF" ? "red" : ""));
         const u = a.usage_today || { calls: 0, cost_usd: 0 };
         return `
           <div class="agent-card ${isSel ? "selected" : ""}" onclick="selectAgent('${escapeHtml(a.id)}')">
             <div class="agent-head">
-              <div class="agent-title">${a.icon || "🤖"} ${escapeHtml(a.name)}</div>
+              <div class="agent-title">${svgIcon(a.id)} <span>${escapeHtml(a.name)}</span></div>
               <span class="pill ${stCls}">${escapeHtml(a.status)}</span>
             </div>
             <div class="kpi-sub" style="color:var(--text);">${escapeHtml(a.current_task)}</div>
@@ -2805,28 +3255,30 @@
       }).join("");
 
       const masterAgent = agents.find(a => a.id === "master_agent");
-      const masterInfoEl = document.getElementById("sidebar-master-info");
       const topMasterBtn = document.getElementById("topbar-master-btn");
+      const ddCeoStatus = document.getElementById("dd-ceo-status");
+      const ceoDot = document.getElementById("topbar-ceo-dot");
       if (masterAgent && masterAgent.master) {
         const mm = masterAgent.master;
         const mLabel = mm.mode === "CONSERVATIVE" ? "Konservatif" : "Agresif";
-        if (masterInfoEl) {
-          masterInfoEl.textContent = !mm.enabled
-            ? "Master: OFF (global)"
-            : `Master: ${mm.active_for_mode ? "ON" : "OFF"} · mode ${mLabel}`;
+        const statusTxt = !mm.enabled
+          ? "OFF (Global)"
+          : `CEO ${mm.active_for_mode ? "ON" : "OFF"} (${mLabel})`;
+        if (ddCeoStatus) ddCeoStatus.textContent = statusTxt;
+        if (ceoDot && ceoDot.className !== "dot red") {
+          ceoDot.className = "dot " + (mm.active_for_mode ? "green" : "amber");
         }
         if (topMasterBtn) {
-          topMasterBtn.textContent = mm.active_for_mode ? `👑 CEO: ON (${mLabel})` : "👑 CEO: OFF";
-          topMasterBtn.className = `pill ${mm.active_for_mode ? "green" : "red"}`;
+          topMasterBtn.innerHTML = `<span>Atur Master Agent (${escapeHtml(mm.active_for_mode ? "ON" : "OFF")})...</span>`;
         }
       }
 
       const active = agents.find(a => a.id === selectedAgentId);
       if (active) {
-        document.getElementById("chat-agent-title").textContent = `💬 Chat: ${active.icon} ${active.name}`;
+        document.getElementById("chat-agent-title").textContent = `Chat: ${active.name}`;
         const pill = document.getElementById("chat-agent-status");
         pill.textContent = active.status;
-        pill.className = "pill " + (active.status === "ACTIVE" ? "green" : active.status === "WORKING" ? "purple" : "amber");
+        pill.className = "pill " + (active.status === "ACTIVE" ? "green" : active.status === "OFF" ? "red" : "amber");
 
         const qp = QUICK_PROMPTS[active.id] || [];
         document.getElementById("agent-quick-prompts").innerHTML = qp.map(q =>
@@ -2849,8 +3301,8 @@
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
               <strong style="font-size:12px;">${escapeHtml(l.title)}</strong>
               <span style="display:flex;gap:4px;">
-                <span class="pill blue">${escapeHtml(l.target_skill_id)}</span>
-                <span class="pill purple">${escapeHtml(l.pattern_type)}</span>
+                <span class="pill">${escapeHtml(l.target_skill_id)}</span>
+                <span class="pill">${escapeHtml(l.pattern_type)}</span>
                 ${l.auto_applied ? `<span class="pill green">ADAPTED</span>` : ""}
               </span>
             </div>
@@ -2881,20 +3333,20 @@
     }
 
     function renderSelectedAgentHeader(active) {
-      document.getElementById("ws-agent-title").textContent = `${active.icon || "🤖"} Laman ${active.name}`;
+      document.getElementById("ws-agent-title").innerHTML = `${svgIcon(active.id)} <span>Laman ${escapeHtml(active.name)}</span>`;
       const actEl = document.getElementById("ws-agent-actions");
       const u = active.usage_today || { calls: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 };
-      let btnHtml = `<span class="pill blue mono">${u.calls || 0} calls · $${Number(u.cost_usd || 0).toFixed(4)}</span>`;
+      let btnHtml = `<span class="pill mono">${u.calls || 0} calls · $${Number(u.cost_usd || 0).toFixed(4)}</span>`;
       if (active.id === "technical_analyst") {
-        btnHtml += `<button type="button" class="primary" style="padding:3px 9px;font-size:11px;" onclick="switchTab('skill', document.querySelector('[data-tab=skill]'))">🧠 Kelola Skill Analyst</button>`;
+        btnHtml += `<button type="button" style="padding:3px 9px;font-size:11px;" onclick="switchTab('skill', document.querySelector('[data-tab=skill]'))">Kelola Skill Analyst</button>`;
       } else if (active.id === "master_agent") {
-        btnHtml += `<button type="button" class="primary" style="padding:3px 9px;font-size:11px;" onclick="openMasterModal()">👑 Bobot &amp; Ambang GM</button>`;
+        btnHtml += `<button type="button" style="padding:3px 9px;font-size:11px;" onclick="openMasterModal()">Bobot &amp; Ambang GM</button>`;
       } else if (active.id === "news_research") {
-        btnHtml += `<button type="button" class="primary" style="padding:3px 9px;font-size:11px;" onclick="triggerAction('/api/actions/news-check', {}, 'Scan News Analyst')">📰 Scan Berita</button>`;
+        btnHtml += `<button type="button" style="padding:3px 9px;font-size:11px;" onclick="triggerAction('/api/actions/news-check', {}, 'Scan News Analyst')">Scan Berita</button>`;
       } else if (active.id === "execution_risk") {
-        btnHtml += `<button type="button" class="primary" style="padding:3px 9px;font-size:11px;" onclick="openGuardrailsModal()">🛡️ Atur Guardrails</button>`;
+        btnHtml += `<button type="button" style="padding:3px 9px;font-size:11px;" onclick="openGuardrailsModal()">Atur Guardrails</button>`;
       } else if (active.id === "development") {
-        btnHtml += `<button type="button" class="purple" style="padding:3px 9px;font-size:11px;" onclick="runSelfLearningAction()">🧬 Riset Mandiri</button>`;
+        btnHtml += `<button type="button" style="padding:3px 9px;font-size:11px;" onclick="runSelfLearningAction()">Riset Mandiri</button>`;
       }
       actEl.innerHTML = btnHtml;
 
@@ -2927,14 +3379,14 @@
           feedEl.innerHTML = `<div class="empty">Belum ada laporan job tercatat untuk agent ini. Jalankan siklus analisa atau news check.</div>`;
         } else {
           feedEl.innerHTML = reps.map(r => {
-            const stCls = r.veto ? "red" : (r.stance === "BUY" ? "green" : (r.stance === "SELL" ? "red" : "blue"));
+            const stCls = r.veto ? "red" : (r.stance === "BUY" ? "green" : (r.stance === "SELL" ? "red" : ""));
             const flags = (r.payload && r.payload.flags) || [];
             return `
               <div class="lesson-item">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;">
                   <span style="display:flex;gap:5px;align-items:center;">
                     <span class="pill ${stCls}">${escapeHtml(r.veto ? "VETO" : r.stance)}</span>
-                    <span class="pill blue">${escapeHtml(r.kind)}</span>
+                    <span class="pill">${escapeHtml(r.kind)}</span>
                     ${r.conviction ? `<span class="kpi-sub mono">${Math.round(Number(r.conviction) * 100)}%</span>` : ""}
                   </span>
                   <span class="mono kpi-sub">${fmtTimeLocal(r.created_at_utc)}${r.cost_usd ? ` · $${Number(r.cost_usd).toFixed(4)}` : ""}</span>
@@ -2948,7 +3400,7 @@
         const cost = d.cost_overview || (latestOverview && latestOverview.cost) || {};
         const perA = (cost.usage && cost.usage.per_agent) || {};
         if (agentId === "master_agent") {
-          sideTitle.textContent = "👑 Notulen Rapat GM & Order Pending";
+          sideTitle.textContent = "Notulen Rapat GM & Order Pending";
           const pending = d.pending_order || (latestOverview && latestOverview.pending_gm_order);
           const meetings = d.meetings || (latestOverview && latestOverview.master_decisions) || [];
           let html = "";
@@ -2956,8 +3408,8 @@
             html += `<div class="banner warn" style="margin-bottom:8px;flex-direction:column;align-items:flex-start;gap:6px;">
               <div><b>Order Menunggu Konfirmasi Real:</b> ${escapeHtml(pending.action)} ${pending.lot_size} lot · ${escapeHtml(pending.setup_name || "")}</div>
               <div style="display:flex;gap:6px;">
-                <button class="success" style="padding:4px 10px;font-size:11px;" onclick="confirmGmOrder(true)">✓ Eksekusi Sekarang</button>
-                <button class="danger" style="padding:4px 10px;font-size:11px;" onclick="confirmGmOrder(false)">✕ Batalkan</button>
+                <button class="success" style="padding:4px 10px;font-size:11px;" onclick="confirmGmOrder(true)">Eksekusi Sekarang</button>
+                <button class="danger" style="padding:4px 10px;font-size:11px;" onclick="confirmGmOrder(false)">Batalkan</button>
               </div>
             </div>`;
           }
@@ -2975,7 +3427,7 @@
           }
           sideBody.innerHTML = html;
         } else {
-          sideTitle.textContent = "💰 Ringkasan Token & Money Management AI";
+          sideTitle.textContent = "Ringkasan Token & Money Management AI";
           const rows = Object.entries(perA).map(([k, v]) =>
             `<div class="kv-row"><span>${escapeHtml(k)}</span><span class="mono">${v.calls} calls · ${(v.input_tokens + v.output_tokens)} tok · $${Number(v.cost_usd || 0).toFixed(4)}</span></div>`
           ).join("") || `<div class="kpi-sub">Belum ada pemakaian token hari ini.</div>`;
@@ -3117,7 +3569,7 @@
       } catch (err) {
         showToast(`Riset mandiri gagal: ${err.message}`, true);
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = "▶ Jalankan Riset Mandiri"; }
+        if (btn) { btn.disabled = false; btn.textContent = "Jalankan Riset Mandiri"; }
       }
     }
 
@@ -3296,7 +3748,7 @@
         showToast(`Backtest gagal: ${err.message}`, true);
       } finally {
         btn.disabled = false;
-        btn.textContent = "▶ Jalankan Backtest";
+        btn.textContent = "Jalankan Backtest";
       }
     }
 
@@ -3475,15 +3927,15 @@
       });
 
       tvCandleSeries = tvChart.addCandlestickSeries({
-        upColor: "#22c55e",
-        downColor: "#ef4444",
-        borderUpColor: "#22c55e",
-        borderDownColor: "#ef4444",
-        wickUpColor: "#22c55e",
-        wickDownColor: "#ef4444",
+        upColor: "#10B981",
+        downColor: "#EF4444",
+        borderUpColor: "#10B981",
+        borderDownColor: "#EF4444",
+        wickUpColor: "#10B981",
+        wickDownColor: "#EF4444",
       });
-      tvEmaFastSeries = tvChart.addLineSeries({ color: "#38bdf8", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
-      tvEmaSlowSeries = tvChart.addLineSeries({ color: "#f59e0b", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+      tvEmaFastSeries = tvChart.addLineSeries({ color: "#94A3B8", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+      tvEmaSlowSeries = tvChart.addLineSeries({ color: "#D97706", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
 
       tvChart.timeScale().subscribeVisibleLogicalRangeChange(() => {
         requestAnimationFrame(_drawTvZoneBoxes);
@@ -3546,18 +3998,18 @@
       const pills = [];
       (d.chart_patterns || []).slice(-3).forEach(p => {
         const cls = p.side === "BUY" ? "green" : "red";
-        pills.push(`<span class="pill ${cls}">📐 ${escapeHtml(p.name)}</span>`);
+        pills.push(`<span class="pill ${cls}">${escapeHtml(p.name)}</span>`);
       });
       (d.candlestick_patterns || []).slice(-3).forEach(p => {
         const cls = p.side === "BUY" ? "green" : "red";
-        pills.push(`<span class="pill ${cls}">🕯️ ${escapeHtml(p.name)}</span>`);
+        pills.push(`<span class="pill ${cls}">${escapeHtml(p.name)}</span>`);
       });
       (d.rbr_dbd || []).slice(-3).forEach(z => {
         const cls = z.side === "BUY" ? "green" : "red";
-        pills.push(`<span class="pill ${cls}">⚡ ${escapeHtml(z.kind)} ${z.low}–${z.high}</span>`);
+        pills.push(`<span class="pill ${cls}">${escapeHtml(z.kind)} ${z.low}–${z.high}</span>`);
       });
-      if ((d.obs || []).length) pills.push(`<span class="pill blue">OB: ${d.obs.length}</span>`);
-      if ((d.fvgs || []).length) pills.push(`<span class="pill blue">FVG: ${d.fvgs.length}</span>`);
+      if ((d.obs || []).length) pills.push(`<span class="pill">OB: ${d.obs.length}</span>`);
+      if ((d.fvgs || []).length) pills.push(`<span class="pill">FVG: ${d.fvgs.length}</span>`);
       strip.innerHTML = pills.length
         ? pills.join("")
         : `<span>Belum ada pola Candlestick/Chart Pattern/RBR-DBD terdeteksi pada window ${escapeHtml(d.timeframe)} ini.</span>`;
@@ -3639,10 +4091,10 @@
           const bull = z.side === "BUY";
           drawZone(
             z.time, z.low, z.high,
-            bull ? "rgba(167,139,250,0.16)" : "rgba(244,114,182,0.16)",
-            bull ? "rgba(167,139,250,0.72)" : "rgba(244,114,182,0.72)",
-            bull ? "#ddd6fe" : "#fbcfe8",
-            `⚡ ${z.kind}`, false
+            bull ? "rgba(16,185,129,0.12)" : "rgba(239,68,68,0.12)",
+            bull ? "rgba(16,185,129,0.55)" : "rgba(239,68,68,0.55)",
+            bull ? "#6EE7B7" : "#FCA5A5",
+            `${z.kind}`, false
           );
         });
       }
@@ -3651,10 +4103,10 @@
           const bull = cp.side === "BUY";
           drawZone(
             cp.time, cp.low, cp.high,
-            "rgba(245,185,66,0.10)",
-            bull ? "rgba(34,197,94,0.70)" : "rgba(245,185,66,0.75)",
-            "#fde68a",
-            `📐 ${cp.name}`, true
+            "rgba(217,119,6,0.10)",
+            bull ? "rgba(16,185,129,0.65)" : "rgba(217,119,6,0.65)",
+            "#FCD34D",
+            `${cp.name}`, true
           );
         });
       }
@@ -3778,9 +4230,9 @@
           markers.push({
             time: t,
             position: bull ? "belowBar" : "aboveBar",
-            color: "#f5b942",
+            color: "#D97706",
             shape: "circle",
-            text: `📐 ${m.name.slice(0, 16)}`,
+            text: `${m.name.slice(0, 16)}`,
           });
         });
       }
