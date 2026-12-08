@@ -5,13 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from agents.master_agent import merge_master_settings
+from agents.master_agent import apply_master_update, merge_master_settings
 from agents.meta_brain_agent import MetaBrainAgent
 from agents.risk_agent import MoneyManagementAgent
-from config import Settings
+from config import Settings, sanitize_guardrails_payload
 from cost_governor import CostGovernor
 from gemini_client import GeminiStructuredClient, llm_agent
 from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
@@ -20,13 +21,63 @@ from storage import BotStorage
 logger = logging.getLogger("xauusd_bot.agent_hub")
 
 CONVERSATION_GUIDELINES = (
-    "\n\nAturan Komunikasi 2 Arah:\n"
-    "1. Jawab langsung maksud/pertanyaan user terlebih dahulu secara natural dan interaktif dalam Bahasa Indonesia.\n"
-    "2. Ingat dan lanjutkan konteks percakapan sebelumnya; jangan mengulang template laporan yang sama di setiap balasan.\n"
-    "3. Gunakan HANYA data dari KONTEKS LIVE AGENT (jangan mengarang harga, posisi, atau order yang tidak ada di data).\n"
-    "4. Jika user bertanya kenapa belum ada order / kenapa status WAIT / kenapa mode agresif tidak jalan, "
-    "jelaskan secara jujur dan spesifik berdasarkan `readiness_blockers`, `aggressive_diagnostics`, `skills_summary`, dan `recent_cycles`.\n"
-    "5. Jika pertanyaan user masih ambigu atau ada beberapa opsi tindakan, ajukan pertanyaan klarifikasi singkat di akhir jawaban."
+    "\n\nAturan Komunikasi & Otoritas Eksekusi:\n"
+    "1. Jawab langsung maksud/pertanyaan user secara natural dan interaktif dalam Bahasa Indonesia.\n"
+    "2. Ingat dan lanjutkan konteks percakapan sebelumnya; jangan mengulang template laporan yang sama.\n"
+    "3. Gunakan HANYA data dari KONTEKS LIVE AGENT (jangan mengarang angka, posisi, atau order yang tidak ada).\n"
+    "4. Anda BUKAN chatbot pasif. Sesuai otoritas agent Anda, JANGAN PERNAH berkata 'saya tidak punya akses mengubah skill' atau 'hanya bisa menyarankan' jika perintah user masih di dalam wewenang Anda — langsung eksekusi perubahannya lewat blok `<AGENT_ACTIONS>`!\n"
+    "5. Jika permintaan user ambigu atau berdampak besar pada modal, minta konfirmasi singkat sebelum mengeksekusi."
+)
+
+AGENT_CAPABILITIES: dict[str, set[str]] = {
+    "master_agent": {
+        "update_skill",
+        "update_master",
+        "update_guardrails",
+        "set_trading_mode",
+        "set_paused",
+        "run_self_learning",
+        "save_lesson",
+    },
+    "technical_analyst": {
+        "update_skill",
+        "update_master",
+        "run_self_learning",
+        "save_lesson",
+    },
+    "execution_risk": {
+        "update_guardrails",
+        "set_paused",
+    },
+    "development": {
+        "update_skill",
+        "run_self_learning",
+        "save_lesson",
+    },
+    "news_research": set(),
+}
+
+ACTION_PROTOCOL_GUIDE = (
+    "\n\n### PROTOKOL EKSEKUSI LANGSUNG (<AGENT_ACTIONS>) ###\n"
+    "Jika user menginstruksikan revisi skill, perubahan parameter, pergantian mode, atau riset self-learning "
+    "(atau jika Anda perlu menerapkan perbaikan nyata sesuai wewenang Anda: {caps}), "
+    "tambahkan PERSIS di bagian paling akhir jawaban Anda:\n"
+    "<AGENT_ACTIONS>\n"
+    "[\n"
+    "  {{\"type\": \"update_skill\", \"skill_id\": \"smc\", \"enabled\": true, \"weight\": 9, "
+    "\"use_in_aggressive\": true, \"use_in_conservative\": true, "
+    "\"params\": {{\"poi_tolerance_points\": 35}}, \"append_rule\": \"- Aturan revisi...\", \"horizon\": \"RUNNER\"}},\n"
+    "  {{\"type\": \"update_master\", \"mode\": \"AGGRESSIVE\", \"fields\": {{\"runner_dual_entry\": true, \"loss_streak_limit\": 0}}}},\n"
+    "  {{\"type\": \"update_guardrails\", \"fields\": {{\"max_daily_loss_pct\": 10.0, \"risk_per_trade_pct\": 0.5}}}},\n"
+    "  {{\"type\": \"set_trading_mode\", \"mode\": \"CONSERVATIVE\"}},\n"
+    "  {{\"type\": \"set_paused\", \"paused\": false}},\n"
+    "  {{\"type\": \"run_self_learning\", \"auto_apply\": true}},\n"
+    "  {{\"type\": \"save_lesson\", \"target_skill_id\": \"smc\", \"pattern_type\": \"USER_DIRECTIVE\", "
+    "\"title\": \"Judul singkat\", \"evidence_summary\": \"Alasan/evaluasi\", \"rule_adjustment\": \"Aturan konkret\"}}\n"
+    "]\n"
+    "</AGENT_ACTIONS>\n"
+    "Sertakan HANYA aksi yang relevan dengan instruksi user (jangan ubah hal yang tidak diminta). "
+    "Catatan skala: `weight` skill bernilai integer 1 s/d 10."
 )
 
 
@@ -34,17 +85,17 @@ AGENT_PROFILES: dict[str, dict[str, str]] = {
     "master_agent": {
         "id": "master_agent",
         "name": "Master Agent (CEO)",
-        "role": "Pemimpin Tim Agent: Gerbang Keputusan Akhir Entry & Supervisor Posisi Terbuka",
+        "role": "General Manager: Otoritas Penuh Revisi Skill, Pengaturan Mode, Guardrails & Keputusan Entry",
         "icon": "👑",
         "default_task": (
-            "Menggabungkan berita makro/mikro, bias multi-timeframe, konsensus seluruh skill, spread "
-            "dan performa terbaru untuk menyetujui, mengecilkan lot, atau memveto entry; serta mengubah "
-            "keputusan trade saat market tidak sesuai ekspektasi."
+            "Menggabungkan laporan News, Analyst & Risk, memutuskan eksekusi entry, serta berwenang "
+            "merevisi aturan/parameter skill, bobot GM, Runner, dan guardrails atas arahan user."
         ),
         "system_prompt": (
-            "Anda adalah Master Agent (CEO) dari tim agent trading XAUUSD. Anda berperan sebagai mitra diskusi 2 arah "
-            "untuk membantu user memahami keputusan entry (APPROVE/REDUCE/VETO), supervisi posisi (HOLD/TIGHTEN/CLOSE), "
-            "blocker sistem, dan pengaturan mode agresif/konservatif berdasarkan data live." + CONVERSATION_GUIDELINES
+            "Anda adalah Master Agent (General Manager) dengan otoritas penuh atas seluruh ekosistem bot XAUUSD. "
+            "Anda MEMILIKI AKSES LANGSUNG untuk mengaktifkan/menonaktifkan & merevisi aturan/parameter skill, "
+            "mengubah pengaturan Master/Runner (termasuk horizon FAST/RUNNER), mengubah mode trading, mengatur guardrails, "
+            "dan memicu Self-Learning." + CONVERSATION_GUIDELINES
         ),
     },
     "news_research": {
@@ -66,9 +117,12 @@ AGENT_PROFILES: dict[str, dict[str, str]] = {
         "icon": "📈",
         "default_task": "Menganalisis bias market H4/H1/M5/M1, struktur SMC (BOS/CHoCH), OB, FVG, SNR & Strict Rules.",
         "system_prompt": (
-            "Anda adalah Technical Analyst Agent untuk XAUUSD. Berkomunikasilah secara interaktif 2 arah dalam Bahasa Indonesia "
-            "berdasarkan data market LIVE, bias H4/H1/M5/M1, zona OB/FVG/POI aktif, skill teknikal yang ON/OFF, "
-            "serta diagnosa mode Agresif & recent_cycles." + CONVERSATION_GUIDELINES
+            "Anda adalah Technical Analyst Agent & Pemegang Kontrol Panel Skill untuk XAUUSD. "
+            "Berkomunikasilah secara interaktif 2 arah dalam Bahasa Indonesia berdasarkan data market LIVE, "
+            "bias H4/H1/M5/M1, zona OB/FVG/POI aktif, skill teknikal yang ON/OFF, skill_performance, "
+            "serta diagnosa mode Agresif & recent_cycles. Anda MEMILIKI WEWENANG LANGSUNG untuk merevisi "
+            "aturan Markdown, bobot (skala 1-10), parameter, ON/OFF, dan horizon skill teknikal."
+            + CONVERSATION_GUIDELINES
         ),
     },
     "execution_risk": {
@@ -320,8 +374,27 @@ def _build_agent_context(
         base["smc_state"] = smc_state
         base["open_positions"] = mt5_live.get("open_positions")
         base["effectiveness"] = storage.get_effectiveness_metrics(limit=10)
+        base["skill_performance"] = storage.get_skill_performance(settings.account_tz_offset_hours)
+        base["guardrails"] = {
+            "risk_per_trade_pct": settings.risk_per_trade_pct,
+            "max_daily_loss_pct": settings.max_daily_loss_pct,
+            "max_spread_points": settings.max_spread_points,
+            "min_rr_ratio": settings.min_rr_ratio,
+            "max_open_positions": settings.max_open_positions,
+            "min_lot": settings.min_lot,
+            "max_lot": settings.max_lot,
+        }
         base["skills"] = [
-            {"id": c["id"], "name": c["name"], "enabled": c["enabled"], "use_in_aggressive": c.get("use_in_aggressive"), "weight": c["weight"]}
+            {
+                "id": c["id"],
+                "name": c["name"],
+                "enabled": c["enabled"],
+                "use_in_aggressive": c.get("use_in_aggressive"),
+                "use_in_conservative": c.get("use_in_conservative"),
+                "weight": c["weight"],
+                "params": c.get("params") or {},
+                "rules_excerpt": str(c.get("markdown") or "")[:360],
+            }
             for c in skills
         ]
     elif agent_id == "news_research":
@@ -330,8 +403,18 @@ def _build_agent_context(
     elif agent_id == "technical_analyst":
         base["market"] = mt5_live.get("market")
         base["smc_state"] = smc_state
+        base["skill_performance"] = storage.get_skill_performance(settings.account_tz_offset_hours)
         base["skills"] = [
-            {"id": c["id"], "name": c["name"], "enabled": c["enabled"], "use_in_aggressive": c.get("use_in_aggressive"), "weight": c["weight"]}
+            {
+                "id": c["id"],
+                "name": c["name"],
+                "enabled": c["enabled"],
+                "use_in_aggressive": c.get("use_in_aggressive"),
+                "use_in_conservative": c.get("use_in_conservative"),
+                "weight": c["weight"],
+                "params": c.get("params") or {},
+                "rules_excerpt": str(c.get("markdown") or "")[:360],
+            }
             for c in skills
         ]
     elif agent_id == "execution_risk":
@@ -490,6 +573,204 @@ def _fallback_agent_reply(
     return "\n".join(lines)
 
 
+_ACTIONS_BLOCK_RE = re.compile(r"<AGENT_ACTIONS>\s*(.*?)\s*</AGENT_ACTIONS>", re.DOTALL | re.IGNORECASE)
+
+
+def _execute_single_action(
+    *,
+    agent_id: str,
+    act: dict[str, Any],
+    settings: Settings,
+    storage: BotStorage,
+    mt5_live: dict[str, Any],
+    gemini: Optional[GeminiStructuredClient],
+) -> Optional[str]:
+    atype = str(act.get("type") or "").strip().lower()
+    allowed = AGENT_CAPABILITIES.get(agent_id, set())
+    if atype not in allowed:
+        return None
+
+    skill_mgr = SkillManager(settings)
+    if atype == "update_skill":
+        sid = str(act.get("skill_id") or "").strip().lower()
+        valid = {c["id"] for c in skill_mgr.list_categories()}
+        if sid not in valid:
+            return f"Skill '{sid}' tidak ditemukan."
+        cat = skill_mgr.get_category(sid)
+        new_md: Optional[str] = None
+        if isinstance(act.get("replace_markdown"), str) and act["replace_markdown"].strip():
+            new_md = act["replace_markdown"].strip() + "\n"
+        elif isinstance(act.get("append_rule"), str) and act["append_rule"].strip():
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            rule_txt = act["append_rule"].strip()
+            if not rule_txt.startswith("-"):
+                rule_txt = f"- {rule_txt}"
+            header = f"## Revisi Langsung ({agent_id.upper()})"
+            cur_md = str(cat.get("markdown") or "").rstrip()
+            line = f"{rule_txt} *({stamp})*"
+            new_md = f"{cur_md}\n{line}\n" if header in cur_md else f"{cur_md}\n\n{header}\n{line}\n"
+
+        params = act.get("params") if isinstance(act.get("params"), dict) else None
+        skill_mgr.update_category(
+            sid,
+            enabled=act.get("enabled") if isinstance(act.get("enabled"), bool) else None,
+            use_in_aggressive=act.get("use_in_aggressive") if isinstance(act.get("use_in_aggressive"), bool) else None,
+            use_in_conservative=act.get("use_in_conservative") if isinstance(act.get("use_in_conservative"), bool) else None,
+            weight=int(act["weight"]) if act.get("weight") is not None else None,
+            params=params,
+            markdown=new_md,
+        )
+        notes = [f"Skill `{sid}` diperbarui"]
+        if isinstance(act.get("enabled"), bool):
+            notes.append(f"enabled={act['enabled']}")
+        if act.get("weight") is not None:
+            notes.append(f"weight={act['weight']}")
+        if params:
+            notes.append(f"params={params}")
+        if new_md is not None:
+            notes.append("aturan Markdown direvisi")
+
+        horizon = str(act.get("horizon") or "").strip().upper()
+        if horizon in {"AUTO", "FAST", "RUNNER"} and "update_master" in allowed:
+            cur_m = merge_master_settings(storage.get_master_settings_raw())
+            ov_patch = {"skill_overrides": {sid: {"horizon": horizon}}}
+            updated = apply_master_update(cur_m, {"modes": {"AGGRESSIVE": ov_patch}})
+            storage.save_master_settings_raw(updated)
+            notes.append(f"horizon={horizon}")
+        return " · ".join(notes)
+
+    if atype == "update_master":
+        cur_m = merge_master_settings(storage.get_master_settings_raw())
+        patch: dict[str, Any] = {}
+        if isinstance(act.get("enabled"), bool):
+            patch["enabled"] = act["enabled"]
+        mode = str(act.get("mode") or "").strip().upper()
+        fields = act.get("fields") if isinstance(act.get("fields"), dict) else None
+        if mode in {"CONSERVATIVE", "AGGRESSIVE"} and fields:
+            patch["modes"] = {mode: fields}
+        if isinstance(act.get("modes"), dict):
+            patch["modes"] = act["modes"]
+        if not patch:
+            return None
+        updated = apply_master_update(cur_m, patch)
+        storage.save_master_settings_raw(updated)
+        return f"Master Agent settings diperbarui ({json.dumps(patch, default=str)[:140]})"
+
+    if atype == "update_guardrails":
+        fields = act.get("fields") if isinstance(act.get("fields"), dict) else act
+        cleaned = sanitize_guardrails_payload(fields)
+        if not cleaned:
+            return None
+        storage.save_guardrails_settings(cleaned)
+        return f"Guardrails diperbarui ({json.dumps(cleaned, default=str)})"
+
+    if atype == "set_trading_mode":
+        mode = str(act.get("mode") or "").strip().upper()
+        if mode in {"AGGRESSIVE", "CONSERVATIVE"}:
+            storage.set_trading_mode(mode)
+            return f"Mode trading diubah ke **{mode}**"
+        return None
+
+    if atype == "set_paused":
+        if isinstance(act.get("paused"), bool):
+            storage.set_bot_paused(bool(act["paused"]))
+            return f"Bot {'di-PAUSE' if act['paused'] else 'di-RESUME (AKTIF)'}"
+        return None
+
+    if atype == "run_self_learning":
+        auto_apply = bool(act.get("auto_apply", True))
+        brain = MetaBrainAgent(settings, gemini, storage)
+        res = brain.run_self_learning(
+            auto_apply=auto_apply,
+            use_llm=gemini is not None,
+            external_trades=mt5_live.get("closed_trades") or None,
+        )
+        return f"Self-Learning dijalankan: {res.get('summary', 'selesai')}"
+
+    if atype == "save_lesson":
+        sid = str(act.get("target_skill_id") or "smc").strip().lower()
+        title = str(act.get("title") or "Revisi Skill").strip()
+        adj = str(act.get("rule_adjustment") or "").strip()
+        if not adj:
+            return None
+        digest = hashlib.sha1(f"{sid}:{title}:{adj}".encode("utf-8")).hexdigest()[:8]
+        lesson_obj = {
+            "lesson_id": f"lsn_{sid}_{digest}",
+            "target_skill_id": sid,
+            "pattern_type": str(act.get("pattern_type") or "USER_DIRECTIVE").upper()[:28],
+            "title": title,
+            "evidence_summary": str(act.get("evidence_summary") or "Arahan user via Agent Chat"),
+            "rule_adjustment": adj,
+            "auto_applied": True,
+            "source_tickets": [],
+        }
+        brain = MetaBrainAgent(settings, gemini, storage)
+        applied = brain.apply_lesson_to_skill(lesson_obj)
+        storage.save_agent_lesson(lesson_obj)
+        return f"Pelajaran disimpan & diterapkan ke skill `{sid}` (md updated={applied})"
+
+    return None
+
+
+def _extract_and_run_chat_actions(
+    *,
+    agent_id: str,
+    reply_text: str,
+    settings: Settings,
+    storage: BotStorage,
+    mt5_live: dict[str, Any],
+    gemini: Optional[GeminiStructuredClient],
+) -> tuple[str, list[str]]:
+    matches = _ACTIONS_BLOCK_RE.findall(reply_text or "")
+    if not matches:
+        return reply_text, []
+
+    cleaned_text = _ACTIONS_BLOCK_RE.sub("", reply_text).strip()
+    executed_notes: list[str] = []
+    for raw_block in matches:
+        body = raw_block.strip()
+        if body.startswith("```"):
+            body = re.sub(r"^```(?:json)?\s*|\s*```$", "", body, flags=re.DOTALL).strip()
+        try:
+            parsed = json.loads(body)
+        except Exception as exc:
+            logger.warning("[AgentHub:%s] Gagal parse AGENT_ACTIONS JSON: %s", agent_id, exc)
+            continue
+        items = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+        for act in items[:8]:
+            if not isinstance(act, dict):
+                continue
+            try:
+                note = _execute_single_action(
+                    agent_id=agent_id,
+                    act=act,
+                    settings=settings,
+                    storage=storage,
+                    mt5_live=mt5_live,
+                    gemini=gemini,
+                )
+                if note:
+                    executed_notes.append(note)
+            except Exception as exc:
+                logger.warning("[AgentHub:%s] Action %s error: %s", agent_id, act.get("type"), exc)
+
+    if executed_notes:
+        try:
+            storage.save_agent_report(
+                agent_id=agent_id,
+                kind="ACTION",
+                stance="NEUTRAL",
+                conviction=1.0,
+                headline=" | ".join(executed_notes)[:300],
+                payload={"actions": executed_notes},
+            )
+        except Exception:
+            pass
+        summary_block = "✅ **Perubahan Diterapkan Langsung:**\n" + "\n".join(f"- {n}" for n in executed_notes)
+        cleaned_text = f"{cleaned_text}\n\n{summary_block}".strip()
+    return cleaned_text, executed_notes
+
+
 def chat_with_agent(
     *,
     agent_id: str,
@@ -581,6 +862,17 @@ def chat_with_agent(
             )
             action_meta["self_learning"] = learn_res
             action_note = learn_res["summary"]
+    elif agent_id in ("master_agent", "technical_analyst") and any(
+        kw in low for kw in ("riset mandiri", "self learning", "audit order", "analisa order lampau")
+    ):
+        brain = MetaBrainAgent(settings, gemini, storage)
+        learn_res = brain.run_self_learning(
+            auto_apply=True,
+            use_llm=gemini is not None,
+            external_trades=mt5_live.get("closed_trades") or None,
+        )
+        action_meta["self_learning"] = learn_res
+        action_note = learn_res["summary"]
 
     ctx = _build_agent_context(
         agent_id,
@@ -601,6 +893,8 @@ def chat_with_agent(
     reply_text = ""
     used_llm = False
     llm_error: Optional[str] = None
+    caps = sorted(AGENT_CAPABILITIES.get(agent_id, set()))
+    caps_guide = ACTION_PROTOCOL_GUIDE.format(caps=", ".join(caps)) if caps else ""
     if gemini is not None:
         try:
             action_block = (
@@ -609,7 +903,8 @@ def chat_with_agent(
                 else ""
             )
             full_system = (
-                f"{prof['system_prompt']}\n\n"
+                f"{prof['system_prompt']}"
+                f"{caps_guide}\n\n"
                 f"### KONTEKS LIVE AGENT ({prof['name']}) ###\n"
                 f"{json.dumps(ctx, indent=2, default=str)}"
                 f"{action_block}"
@@ -647,6 +942,16 @@ def chat_with_agent(
                         temperature=0.4,
                     )
             used_llm = True
+            reply_text, applied_actions = _extract_and_run_chat_actions(
+                agent_id=agent_id,
+                reply_text=reply_text,
+                settings=settings,
+                storage=storage,
+                mt5_live=mt5_live,
+                gemini=gemini,
+            )
+            if applied_actions:
+                action_meta["actions_applied"] = applied_actions
         except Exception as exc:
             llm_error = f"{type(exc).__name__}: {str(exc)[:160]}"
             logger.warning("[AgentHub:%s] LLM chat fallback (%s)", agent_id, llm_error)

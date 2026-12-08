@@ -1206,9 +1206,9 @@
 
     const QUICK_PROMPTS = {
       master_agent: [
-        "Apa keputusan terakhir Master Agent dan kenapa?",
-        "Apakah Master Agent aktif di mode saya sekarang?",
-        "Rangkum konsensus skill & risiko berita untuk entry berikutnya"
+        "Evaluasi skill dengan winrate terendah lalu revisi bobot & parameternya agar lebih selektif",
+        "Aktifkan DUAL ENTRY (Scalp + Hold) dengan mode agresif dan atur hold SL/TP optimal",
+        "Audit order lampau, matikan skill yang merugi, dan rangkum keputusanmu"
       ],
       news_research: [
         "Apa risiko berita USD & XAUUSD hari ini?",
@@ -1216,9 +1216,9 @@
         "Bagaimana macro bias emas saat ini?"
       ],
       technical_analyst: [
-        "Jelaskan bias market H4, H1, M5 dan M1 sekarang",
-        "Apakah ada zona OB atau FVG fresh yang valid?",
-        "Apakah setup STRICT EXECUTION RULES terpenuhi?"
+        "Perbaiki aturan dan parameter skill Chart Patterns / Candlestick berdasarkan winrate terakhir",
+        "Jelaskan bias market H4, H1, M5 dan M1 serta zona OB/FVG fresh saat ini",
+        "Tingkatkan selectivity score minimal setup & terapkan langsung ke skill yang relevan"
       ],
       execution_risk: [
         "Bagaimana status posisi aktif, spread, dan drawdown sekarang?",
@@ -3011,9 +3011,14 @@
         if (res.meta && res.meta.llm_error && !res.meta.used_llm) {
           showToast(`Peringatan AI fallback lokal: ${res.meta.llm_error}`, true);
         }
-        if (res.meta && (res.meta.lesson_saved || res.meta.self_learning)) {
-          showToast("Development Agent mencatat pelajaran baru & mengadaptasikan ke skill!");
+        if (res.meta && Array.isArray(res.meta.actions_applied) && res.meta.actions_applied.length) {
+          showToast(`Agent menerapkan ${res.meta.actions_applied.length} perubahan langsung ke sistem/skill!`);
           await loadOverview();
+          await loadAgentWorkspace(selectedAgentId);
+        } else if (res.meta && (res.meta.lesson_saved || res.meta.self_learning)) {
+          showToast("Agent mencatat pelajaran baru & mengadaptasikan ke skill!");
+          await loadOverview();
+          await loadAgentWorkspace(selectedAgentId);
         }
       } catch (err) {
         const tmp = document.getElementById("chat-typing-tmp");
