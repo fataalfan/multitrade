@@ -146,10 +146,11 @@
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: nowrap;
       min-height: 44px; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border);
     }
-    .topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 1; }
+    .topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
     .topbar-center {
       display: flex; align-items: center; gap: 10px; justify-content: center;
       font-family: var(--mono); font-size: 11.5px; color: var(--text-dim); white-space: nowrap;
+      min-width: 0;
     }
     .topbar-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
@@ -573,13 +574,82 @@
     }
     .mobile-bottom-nav { display: none; }
 
+    /* ================= STATISTIK CONTROL PANEL ================= */
+    .stats-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+    .stats-kpis .card { margin-bottom: 0; padding: 11px 13px; }
+    .stats-kpis .kpi-val { font-size: 18px; }
+    .stats-bars-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .stats-bars-grid .card { margin-bottom: 0; display: flex; flex-direction: column; justify-content: space-between; }
+    .equity-wrap {
+      position: relative; width: 100%; height: 290px; background: #070A12;
+      border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+    }
+    canvas#stats-equity-canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+    .equity-hud {
+      position: absolute; top: 8px; left: 10px; pointer-events: none; z-index: 5;
+      font-family: var(--mono); font-size: 11px; background: rgba(9,13,22,0.88);
+      border: 1px solid var(--border); border-radius: 6px; padding: 4px 9px; color: var(--text);
+      max-width: calc(100% - 20px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .stacked-bar {
+      width: 100%; height: 14px; border-radius: 999px; background: #090D16;
+      border: 1px solid var(--border); overflow: hidden; display: flex; margin: 8px 0 10px;
+    }
+    .stacked-seg { height: 100%; transition: width 0.35s ease; min-width: 0; }
+    .stacked-seg.green { background: linear-gradient(90deg, var(--green-deep), var(--green-bright)); }
+    .stacked-seg.red { background: linear-gradient(90deg, #B91C1C, var(--red)); }
+    .stacked-seg.amber { background: linear-gradient(90deg, #B45309, var(--amber)); }
+    .stacked-seg.muted { background: #334155; }
+    .bar-legend {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      font-size: 11.5px; margin-bottom: 4px;
+    }
+    .bar-track {
+      width: 100%; height: 8px; border-radius: 999px; background: #090D16;
+      border: 1px solid var(--border); overflow: hidden; margin-bottom: 8px;
+    }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.35s ease; }
+    .bar-fill.green { background: var(--green); }
+    .bar-fill.red { background: var(--red); }
+    .bar-fill.amber { background: var(--amber); }
+    .bar-fill.slate { background: #64748B; }
+    .side-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+    .side-box {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px; padding: 9px 10px;
+    }
+    .skill-usage-list { display: flex; flex-direction: column; gap: 9px; margin-bottom: 14px; }
+    .skill-usage-row {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px; padding: 9px 12px;
+    }
+    .skill-usage-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+      margin-bottom: 6px; font-size: 12px;
+    }
+    .skill-usage-bars { display: grid; grid-template-columns: 1.5fr 1fr; gap: 10px; align-items: center; }
+    .daily-bars-strip {
+      display: flex; align-items: flex-end; gap: 4px; height: 76px; padding: 10px 6px 4px;
+      background: #070A12; border: 1px solid var(--border); border-radius: 9px; margin-top: 10px;
+      overflow-x: auto;
+    }
+    .daily-bar-col {
+      flex: 1 0 18px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+      height: 100%; gap: 3px;
+    }
+    .daily-bar-rect {
+      width: 100%; max-width: 24px; border-radius: 3px 3px 0 0; min-height: 3px; transition: height 0.25s ease;
+    }
+    .daily-bar-lbl { font-family: var(--mono); font-size: 9px; color: var(--muted); white-space: nowrap; }
+
+    @media (max-width: 1420px) {
+      .topbar { flex-wrap: wrap; row-gap: 8px; }
+    }
     @media (max-width: 1240px) {
-      .topbar { flex-wrap: wrap; }
       .skill-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .stats-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
     @media (max-width: 1080px) {
       .kpis, .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .grid-2, .grid-equal, .grid-3, .grid-skill-split, .grid-agent-ws, .grid-agent-chat {
+      .grid-2, .grid-equal, .grid-3, .grid-skill-split, .grid-agent-ws, .grid-agent-chat, .stats-bars-grid {
         grid-template-columns: minmax(0, 1fr);
       }
     }
@@ -622,17 +692,19 @@
       }
       .mobile-bottom-nav {
         position: fixed; left: 0; right: 0; bottom: 0; z-index: 65;
-        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+        display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
         background: rgba(10, 14, 23, 0.96); backdrop-filter: blur(10px);
         border-top: 1px solid var(--border-strong);
-        padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); gap: 4px;
+        padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); gap: 2px;
       }
       .mobile-tab-btn {
         display: flex; flex-direction: column; align-items: center; justify-content: center;
-        gap: 3px; padding: 5px 4px; border: 0; border-radius: 8px;
-        background: transparent; color: var(--muted); font-size: 10.5px; font-weight: 500;
+        gap: 3px; padding: 5px 2px; border: 0; border-radius: 8px;
+        background: transparent; color: var(--muted); font-size: 10px; font-weight: 500;
         position: relative;
       }
+      .equity-wrap { height: 225px; }
+      .skill-usage-bars { grid-template-columns: minmax(0, 1fr); gap: 6px; }
       .mobile-tab-btn.active { color: var(--green-bright); background: rgba(18, 176, 125, 0.10); font-weight: 600; }
       .mobile-tab-btn.active .ico { stroke: var(--green-bright); }
       .mobile-tab-badge {
@@ -668,9 +740,9 @@
       .cal-pnl { font-size: 10px; }
     }
     @media (max-width: 640px) {
-      .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-      .kpis .card { padding: 10px 11px; }
-      .kpi-val { font-size: clamp(15px, 4.4vw, 19px); word-break: break-word; }
+      .kpis, .stats-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .kpis .card, .stats-kpis .card { padding: 10px 11px; }
+      .kpi-val, .stats-kpis .kpi-val { font-size: clamp(15px, 4.4vw, 19px); word-break: break-word; }
       .kpi-sub { font-size: 10.5px; }
       .skill-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
       .skill-mini { padding: 8px 9px; }
@@ -729,6 +801,13 @@
                 <span>Tim Agent</span>
               </span>
               <span class="nav-badge" id="badge-agents-count">5</span>
+            </button>
+            <button class="nav-btn" data-tab="stats" onclick="switchTab('stats', this)">
+              <span class="nav-lbl">
+                <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                <span>Statistik</span>
+              </span>
+              <span class="nav-badge" id="badge-stats-pf">PF -</span>
             </button>
           </nav>
         </div>
@@ -1365,6 +1444,220 @@
           </div>
         </section>
       </div>
+
+      <!-- ================= TAB 5: STATISTIK AKUN REALTIME ================= -->
+      <div class="tab-pane" id="tab-stats">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:12px;font-weight:700;color:var(--white);letter-spacing:0.3px;">STATISTIK AKUN &amp; PERFORMA</span>
+            <span class="pill green" id="stats-live-pill"><span class="dot green" style="width:6px;height:6px;"></span> LIVE REALTIME</span>
+            <span class="kpi-sub mono" id="stats-updated-at">-</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="seg-group" id="stats-range-btns">
+              <button type="button" class="seg-btn" data-range="today" onclick="setStatsRange('today', this)">Hari Ini</button>
+              <button type="button" class="seg-btn" data-range="7d" onclick="setStatsRange('7d', this)">7 Hari</button>
+              <button type="button" class="seg-btn active" data-range="30d" onclick="setStatsRange('30d', this)">30 Hari</button>
+              <button type="button" class="seg-btn" data-range="90d" onclick="setStatsRange('90d', this)">90 Hari</button>
+              <button type="button" class="seg-btn" data-range="all" onclick="setStatsRange('all', this)">Semua</button>
+            </div>
+            <button type="button" style="padding:5px 10px;font-size:11.5px;" onclick="loadStatistics(true)">Refresh</button>
+          </div>
+        </div>
+
+        <!-- 6 KPI METRIK STATISTIK -->
+        <section class="stats-kpis">
+          <div class="card">
+            <h2>Net Profit &amp; ROI</h2>
+            <div class="kpi-val" id="st-net-profit">-</div>
+            <div class="kpi-sub" id="st-roi">ROI: - · Float: -</div>
+          </div>
+          <div class="card">
+            <h2>Profit Factor</h2>
+            <div class="kpi-val" id="st-pf">-</div>
+            <div class="kpi-sub" id="st-expectancy">Expectancy: - / trade</div>
+          </div>
+          <div class="card">
+            <h2>Win Rate</h2>
+            <div class="kpi-val" id="st-wr">-</div>
+            <div class="kpi-sub" id="st-payoff">Payoff: - · W/L: -</div>
+          </div>
+          <div class="card">
+            <h2>Max Drawdown</h2>
+            <div class="kpi-val neg" id="st-max-dd">-</div>
+            <div class="kpi-sub" id="st-max-dd-usd">Peak-to-Valley: -</div>
+          </div>
+          <div class="card">
+            <h2>Net Deposit / WD</h2>
+            <div class="kpi-val" id="st-net-funding">-</div>
+            <div class="kpi-sub" id="st-dep-wd-sub">Dep: - · WD: -</div>
+          </div>
+          <div class="card">
+            <h2>Total Trade &amp; Lot</h2>
+            <div class="kpi-val" id="st-total-trades">-</div>
+            <div class="kpi-sub" id="st-total-lots">Volume: - lot</div>
+          </div>
+        </section>
+
+        <!-- EQUITY CURVE REALTIME + DAILY PNL BARS -->
+        <section class="card">
+          <h2>
+            <span>Equity Curve Realtime (Balance &amp; Floating Equity)</span>
+            <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="kpi-sub mono" id="st-eq-range-meta" style="text-transform:none;letter-spacing:0;">Start: - → Equity: -</span>
+              <span class="pill" id="st-eq-delta-pill">-</span>
+            </span>
+          </h2>
+          <div class="equity-wrap">
+            <canvas id="stats-equity-canvas"></canvas>
+            <div class="equity-hud" id="stats-equity-hud">Memuat kurva equity realtime...</div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;">
+            <span class="sec-title" style="margin:0;">Distribusi PnL Harian (21 Hari Aktif Terakhir)</span>
+            <span class="kpi-sub" id="st-daily-bars-meta">-</span>
+          </div>
+          <div class="daily-bars-strip" id="stats-daily-bars">
+            <div class="empty" style="margin:auto;">Belum ada data harian.</div>
+          </div>
+        </section>
+
+        <!-- 3 VISUAL COMPARISON BAR CARDS: DEPOSIT/WD · WIN/LOSS · BUY/SELL -->
+        <section class="stats-bars-grid">
+          <!-- CARD 1: BAR DEPOSIT & WD -->
+          <div class="card">
+            <div>
+              <h2>
+                <span>Bar Deposit &amp; Withdrawal (WD)</span>
+                <span class="pill" id="st-cf-count">0 transaksi</span>
+              </h2>
+              <div class="bar-legend">
+                <span style="color:var(--green);font-weight:600;">Deposit <span class="mono" id="st-dep-pct">0%</span></span>
+                <span style="color:var(--amber);font-weight:600;">WD <span class="mono" id="st-wd-pct">0%</span></span>
+              </div>
+              <div class="stacked-bar">
+                <div class="stacked-seg green" id="st-bar-dep" style="width:0%"></div>
+                <div class="stacked-seg amber" id="st-bar-wd" style="width:0%"></div>
+              </div>
+              <div class="kv-row"><span>Total Deposit</span><span class="pos" id="st-dep-val">-</span></div>
+              <div class="kv-row"><span>Total Withdrawal (WD)</span><span style="color:var(--amber);" id="st-wd-val">-</span></div>
+              <div class="kv-row"><span>Net Funding (Dep - WD)</span><span id="st-cf-net">-</span></div>
+              <div class="kv-row"><span>Deposit / WD All-Time</span><span id="st-cf-all">-</span></div>
+            </div>
+            <div style="margin-top:10px;">
+              <div class="sec-title">Riwayat Deposit / WD Terbaru</div>
+              <div class="scroll-box" style="max-height:130px;" id="st-cf-history">
+                <div class="empty">Belum ada transaksi deposit/WD di periode ini.</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- CARD 2: BAR WIN & LOSS -->
+          <div class="card">
+            <div>
+              <h2>
+                <span>Bar Win &amp; Loss</span>
+                <span class="pill" id="st-wl-badge">0W / 0L</span>
+              </h2>
+              <div class="bar-legend">
+                <span style="color:var(--green);font-weight:600;">Win <span class="mono" id="st-win-pct">0%</span></span>
+                <span style="color:var(--red);font-weight:600;">Loss <span class="mono" id="st-loss-pct">0%</span></span>
+              </div>
+              <div class="stacked-bar">
+                <div class="stacked-seg green" id="st-bar-win" style="width:0%"></div>
+                <div class="stacked-seg red" id="st-bar-loss" style="width:0%"></div>
+              </div>
+
+              <div class="bar-legend" style="margin-top:6px;">
+                <span class="kpi-sub">Gross Profit <b class="pos mono" id="st-gross-profit">-</b></span>
+                <span class="kpi-sub">Gross Loss <b class="neg mono" id="st-gross-loss">-</b></span>
+              </div>
+              <div class="stacked-bar" style="height:10px;">
+                <div class="stacked-seg green" id="st-bar-gp" style="width:0%"></div>
+                <div class="stacked-seg red" id="st-bar-gl" style="width:0%"></div>
+              </div>
+            </div>
+            <div style="margin-top:6px;">
+              <div class="kv-row"><span>Rata-rata Win / Loss</span><span id="st-avg-wl">-</span></div>
+              <div class="kv-row"><span>Trade Terbaik / Terburuk</span><span id="st-best-worst">-</span></div>
+              <div class="kv-row"><span>Max Win / Loss Streak</span><span id="st-streaks">-</span></div>
+              <div class="kv-row"><span>Payoff Ratio &amp; Expectancy</span><span id="st-wl-exp">-</span></div>
+            </div>
+          </div>
+
+          <!-- CARD 3: BAR BUY & SELL -->
+          <div class="card">
+            <div>
+              <h2>
+                <span>Bar Buy &amp; Sell</span>
+                <span class="pill" id="st-bs-badge">0B / 0S</span>
+              </h2>
+              <div class="bar-legend">
+                <span style="color:var(--green);font-weight:600;">BUY <span class="mono" id="st-buy-pct">0%</span></span>
+                <span style="color:var(--red);font-weight:600;">SELL <span class="mono" id="st-sell-pct">0%</span></span>
+              </div>
+              <div class="stacked-bar">
+                <div class="stacked-seg green" id="st-bar-buy" style="width:0%"></div>
+                <div class="stacked-seg red" id="st-bar-sell" style="width:0%"></div>
+              </div>
+              <div class="side-compare-grid">
+                <div class="side-box">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                    <span class="pill green" style="font-size:10px;">BUY</span>
+                    <span class="mono" style="font-size:11px;color:var(--muted);" id="st-buy-cnt">0t · 0 lot</span>
+                  </div>
+                  <div class="mono" style="font-size:15px;font-weight:700;" id="st-buy-pnl">-</div>
+                  <div class="kpi-sub" style="margin-top:3px;" id="st-buy-meta">WR 0% · PF 0.00</div>
+                  <div class="bar-track" style="margin:6px 0 0;"><div class="bar-fill green" id="st-buy-wr-bar" style="width:0%"></div></div>
+                </div>
+                <div class="side-box">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                    <span class="pill red" style="font-size:10px;">SELL</span>
+                    <span class="mono" style="font-size:11px;color:var(--muted);" id="st-sell-cnt">0t · 0 lot</span>
+                  </div>
+                  <div class="mono" style="font-size:15px;font-weight:700;" id="st-sell-pnl">-</div>
+                  <div class="kpi-sub" style="margin-top:3px;" id="st-sell-meta">WR 0% · PF 0.00</div>
+                  <div class="bar-track" style="margin:6px 0 0;"><div class="bar-fill red" id="st-sell-wr-bar" style="width:0%"></div></div>
+                </div>
+              </div>
+            </div>
+            <div style="margin-top:10px;">
+              <div class="kv-row"><span>Dominasi Arah</span><span id="st-bs-dom">-</span></div>
+              <div class="kv-row"><span>Sisi Paling Profitable</span><span id="st-bs-best">-</span></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- BAR SKILL YANG SERING DIPAKAI & STATISTIK LENGKAP -->
+        <section class="card">
+          <h2>
+            <span>Bar Skill yang Sering Dipakai &amp; Statistik Performa</span>
+            <span class="pill" id="st-skills-count">0 skill tercatat</span>
+          </h2>
+          <div class="skill-usage-list" id="st-skill-bars">
+            <div class="empty">Memuat frekuensi &amp; statistik pemakaian skill...</div>
+          </div>
+          <div class="scroll-box" style="max-height:320px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Skill</th>
+                  <th>Status</th>
+                  <th>Frekuensi</th>
+                  <th>Porsi</th>
+                  <th>Win / Loss</th>
+                  <th>Win Rate</th>
+                  <th>Profit Factor</th>
+                  <th>Avg PnL</th>
+                  <th>Net PnL</th>
+                </tr>
+              </thead>
+              <tbody id="st-skill-table-body">
+                <tr><td colspan="9" class="empty">Belum ada data statistik skill.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
     </main>
   </div>
 
@@ -1631,7 +1924,11 @@
     </button>
     <button type="button" class="mobile-tab-btn" data-tab="agent" onclick="switchTab('agent', this)">
       <svg class="ico" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-      <span>Tim Agent</span>
+      <span>Agent</span>
+    </button>
+    <button type="button" class="mobile-tab-btn" data-tab="stats" onclick="switchTab('stats', this)">
+      <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+      <span>Statistik</span>
     </button>
   </nav>
 
@@ -1667,6 +1964,10 @@
     let accountType = "DEMO";
     let selectedCalMonth = "";
     let selectedDashboardPeriod = "daily";
+    let selectedStatsRange = localStorage.getItem("mt5_stats_range") || "30d";
+    let latestStatsData = null;
+    let statsInFlight = false;
+    let statsEqHover = null;
     let latestRecapData = null;
     let selectedCalDate = null;
     let recapSourceFilter = localStorage.getItem("mt5_recap_source") || "all";
@@ -1730,6 +2031,9 @@
       } else if (tabName === "agent") {
         loadAgentMessages(selectedAgentId);
         loadAgentWorkspace(selectedAgentId);
+      } else if (tabName === "stats") {
+        loadStatistics(true);
+        setTimeout(() => drawEquityCurve(), 60);
       }
     }
 
@@ -2790,6 +3094,10 @@
         : "";
       document.getElementById("kpi-pf").textContent =
         `PF: ${Number(pStats.profit_factor ?? 0).toFixed(2)} · Closed: ${pStats.total_trades ?? 0} trades${wlNote}`;
+      const stBadge = document.getElementById("badge-stats-pf");
+      if (stBadge && !latestStatsData) {
+        stBadge.textContent = `PF ${Number(pStats.profit_factor ?? 0).toFixed(2)}`;
+      }
     }
 
     async function loadLivePulse() {
@@ -2838,12 +3146,16 @@
           max_daily_loss_pct: pulse.max_daily_loss_pct,
         });
         renderOpenPositions(openPositions);
+        _updateStatsLiveFromPulse(mt5.account, pulse.pnl);
 
         if (lastPulsePosCount !== null && lastPulsePosCount !== openPositions.length) {
           lastPulsePosCount = openPositions.length;
           loadOverview();
           if (document.getElementById("tab-dashboard").classList.contains("active")) {
             loadMarketChart();
+          }
+          if (document.getElementById("tab-stats").classList.contains("active")) {
+            loadStatistics(true);
           }
         } else {
           lastPulsePosCount = openPositions.length;
@@ -4962,6 +5274,440 @@
       hud.textContent = `${d.symbol} ${d.timeframe} ${tm} UTC | O ${hudCandle.open} H ${hudCandle.high} L ${hudCandle.low} C ${hudCandle.close}${cursorPxText}`;
     }
 
+    /* ================= TAB 5: STATISTIK AKUN REALTIME ================= */
+    function setStatsRange(rangeKey, btnEl) {
+      selectedStatsRange = rangeKey || "30d";
+      localStorage.setItem("mt5_stats_range", selectedStatsRange);
+      document.querySelectorAll("#stats-range-btns .seg-btn").forEach(b => {
+        b.classList.toggle("active", b.getAttribute("data-range") === selectedStatsRange);
+      });
+      if (btnEl) btnEl.classList.add("active");
+      loadStatistics(true);
+    }
+
+    async function loadStatistics(force = false) {
+      if (statsInFlight && !force) return;
+      statsInFlight = true;
+      try {
+        const data = await apiFetch(`/api/statistics?range=${encodeURIComponent(selectedStatsRange)}`);
+        latestStatsData = data;
+        renderStatistics(data);
+      } catch (err) {
+        const hud = document.getElementById("stats-equity-hud");
+        if (hud) hud.textContent = `Gagal memuat statistik: ${err.message}`;
+      } finally {
+        statsInFlight = false;
+      }
+    }
+
+    function _updateStatsLiveFromPulse(acc, pnl) {
+      const tabEl = document.getElementById("tab-stats");
+      if (!tabEl || !tabEl.classList.contains("active") || !latestStatsData) return;
+      if (!acc && !pnl) return;
+      const s = latestStatsData.summary || {};
+      const liveBal = acc && acc.balance !== undefined ? Number(acc.balance) : Number(s.balance || 0);
+      const liveEq = acc && acc.equity !== undefined ? Number(acc.equity) : Number(s.equity || liveBal);
+      const flt = pnl && pnl.floating_pnl !== undefined ? Number(pnl.floating_pnl) : Number((liveEq - liveBal).toFixed(2));
+      s.balance = Number(liveBal.toFixed(2));
+      s.equity = Number(liveEq.toFixed(2));
+      s.floating_pnl = Number(flt.toFixed(2));
+      s.total_pnl_with_floating = Number((Number(s.net_profit || 0) + flt).toFixed(2));
+      const curve = latestStatsData.equity_curve || [];
+      if (curve.length) {
+        const tail = curve[curve.length - 1];
+        if (tail.kind === "LIVE") {
+          tail.balance = s.balance;
+          tail.equity = s.equity;
+          tail.cumulative_pnl = s.total_pnl_with_floating;
+        }
+      }
+      const npEl = document.getElementById("st-net-profit");
+      if (npEl) {
+        npEl.textContent = fmtMoney(s.total_pnl_with_floating, true);
+        npEl.className = "kpi-val " + (s.total_pnl_with_floating > 0 ? "pos" : s.total_pnl_with_floating < 0 ? "neg" : "");
+      }
+      const roiEl = document.getElementById("st-roi");
+      if (roiEl) {
+        roiEl.textContent = `Realized: ${fmtMoney(s.net_profit, true)} · Float: ${fmtMoney(flt, true)}`;
+      }
+      const updEl = document.getElementById("stats-updated-at");
+      if (updEl) updEl.textContent = "Live: " + new Date().toLocaleTimeString("id-ID");
+      drawEquityCurve();
+    }
+
+    function renderStatistics(d) {
+      if (!d) return;
+      const s = d.summary || {};
+      const cf = d.cashflow || {};
+      const cfAll = d.cashflow_all_time || {};
+      const wl = d.win_loss || {};
+      const bs = d.buy_sell || {};
+      const buy = bs.buy || {};
+      const sell = bs.sell || {};
+      const skills = d.skills || [];
+      const dailyBars = d.daily_bars || [];
+
+      document.querySelectorAll("#stats-range-btns .seg-btn").forEach(b => {
+        b.classList.toggle("active", b.getAttribute("data-range") === (d.range || selectedStatsRange));
+      });
+      const updEl = document.getElementById("stats-updated-at");
+      if (updEl) updEl.textContent = "Update: " + new Date().toLocaleTimeString("id-ID");
+      const livePill = document.getElementById("stats-live-pill");
+      if (livePill) {
+        livePill.className = "pill " + (d.connected ? "green" : "amber");
+        livePill.innerHTML = d.connected
+          ? `<span class="dot green" style="width:6px;height:6px;"></span> LIVE REALTIME`
+          : `<span class="dot amber" style="width:6px;height:6px;"></span> CACHED (MT5 OFF)`;
+      }
+      const stBadge = document.getElementById("badge-stats-pf");
+      if (stBadge) stBadge.textContent = `PF ${Number(s.profit_factor || 0).toFixed(2)}`;
+
+      // 6 KPIs
+      const totPnl = Number(s.total_pnl_with_floating ?? s.net_profit ?? 0);
+      const npEl = document.getElementById("st-net-profit");
+      npEl.textContent = fmtMoney(totPnl, true);
+      npEl.className = "kpi-val " + (totPnl > 0 ? "pos" : totPnl < 0 ? "neg" : "");
+      const roiSign = Number(s.roi_pct || 0) >= 0 ? "+" : "";
+      document.getElementById("st-roi").textContent =
+        `ROI: ${roiSign}${Number(s.roi_pct || 0).toFixed(2)}% · Float: ${fmtMoney(s.floating_pnl || 0, true)}`;
+
+      const pfVal = Number(s.profit_factor || 0);
+      const pfEl = document.getElementById("st-pf");
+      pfEl.textContent = pfVal.toFixed(2);
+      pfEl.className = "kpi-val " + (pfVal >= 1.2 ? "pos" : pfVal > 0 && pfVal < 1 ? "neg" : "");
+      document.getElementById("st-expectancy").textContent = `Expectancy: ${fmtMoney(s.expectancy || 0, true)} / trade`;
+
+      document.getElementById("st-wr").textContent = `${Number(s.win_rate_pct || 0).toFixed(1)}%`;
+      document.getElementById("st-payoff").textContent =
+        `Payoff: ${Number(s.payoff_ratio || 0).toFixed(2)}x · ${wl.wins || 0}W/${wl.losses || 0}L`;
+
+      document.getElementById("st-max-dd").textContent = `${Number(s.max_drawdown_pct || 0).toFixed(2)}%`;
+      document.getElementById("st-max-dd-usd").textContent = `Peak-to-Valley: -${fmtMoney(s.max_drawdown_usd || 0, false)}`;
+
+      const nfEl = document.getElementById("st-net-funding");
+      nfEl.textContent = fmtMoney(cf.net_funding || 0, false);
+      document.getElementById("st-dep-wd-sub").textContent =
+        `Dep: ${fmtMoney(cf.total_deposit || 0, false)} · WD: ${fmtMoney(cf.total_withdrawal || 0, false)}`;
+
+      document.getElementById("st-total-trades").textContent = `${s.total_trades || 0}`;
+      document.getElementById("st-total-lots").textContent = `Volume: ${Number(s.total_volume_lots || 0).toFixed(2)} lot`;
+
+      // Equity Curve Header + Draw
+      const eqDiff = Number(s.equity || 0) - Number(s.start_balance || 0);
+      document.getElementById("st-eq-range-meta").textContent =
+        `Start: ${fmtMoney(s.start_balance || 0, false)} → Equity: ${fmtMoney(s.equity || 0, false)}`;
+      const eqPill = document.getElementById("st-eq-delta-pill");
+      eqPill.textContent = fmtMoney(eqDiff, true);
+      eqPill.className = "pill " + (eqDiff >= 0 ? "green" : "red");
+      drawEquityCurve();
+
+      // Daily PnL mini-bars
+      const dStrip = document.getElementById("stats-daily-bars");
+      const dMeta = document.getElementById("st-daily-bars-meta");
+      if (!dailyBars.length) {
+        dStrip.innerHTML = `<div class="empty" style="margin:auto;">Belum ada transaksi closed pada periode ini.</div>`;
+        if (dMeta) dMeta.textContent = "0 hari aktif";
+      } else {
+        const maxAbs = Math.max(1, ...dailyBars.map(x => Math.abs(Number(x.net_pnl || 0))));
+        const winD = dailyBars.filter(x => Number(x.net_pnl || 0) > 0).length;
+        const lossD = dailyBars.filter(x => Number(x.net_pnl || 0) < 0).length;
+        if (dMeta) dMeta.textContent = `${dailyBars.length} hari aktif (${winD} hijau / ${lossD} merah)`;
+        dStrip.innerHTML = dailyBars.map(b => {
+          const val = Number(b.net_pnl || 0);
+          const hPct = Math.max(8, Math.round((Math.abs(val) / maxAbs) * 100));
+          const col = val >= 0 ? "var(--green)" : "var(--red)";
+          return `
+            <div class="daily-bar-col" title="${escapeHtml(b.date)}: ${fmtMoney(val, true)} (${b.trades} trade, WR ${b.win_rate_pct}%)">
+              <div class="daily-bar-rect" style="height:${hPct}%;background:${col};"></div>
+              <span class="daily-bar-lbl">${escapeHtml(b.label)}</span>
+            </div>`;
+        }).join("");
+      }
+
+      // CARD 1: Deposit & WD
+      const totalCfOps = (cf.deposit_count || 0) + (cf.withdrawal_count || 0);
+      document.getElementById("st-cf-count").textContent = `${totalCfOps} transaksi`;
+      document.getElementById("st-dep-pct").textContent = `${Number(cf.deposit_pct || 0).toFixed(1)}%`;
+      document.getElementById("st-wd-pct").textContent = `${Number(cf.withdrawal_pct || 0).toFixed(1)}%`;
+      document.getElementById("st-bar-dep").style.width = `${Math.min(100, Number(cf.deposit_pct || 0))}%`;
+      document.getElementById("st-bar-wd").style.width = `${Math.min(100, Number(cf.withdrawal_pct || 0))}%`;
+      document.getElementById("st-dep-val").textContent = `${fmtMoney(cf.total_deposit || 0, false)} (${cf.deposit_count || 0}x)`;
+      document.getElementById("st-wd-val").textContent = `${fmtMoney(cf.total_withdrawal || 0, false)} (${cf.withdrawal_count || 0}x)`;
+      document.getElementById("st-cf-net").textContent = fmtMoney(cf.net_funding || 0, true);
+      document.getElementById("st-cf-all").textContent =
+        `${fmtMoney(cfAll.total_deposit || 0, false)} / ${fmtMoney(cfAll.total_withdrawal || 0, false)}`;
+      const cfHist = document.getElementById("st-cf-history");
+      const ops = cf.recent_ops || [];
+      if (!ops.length) {
+        cfHist.innerHTML = `<div class="empty">Belum ada transaksi deposit/WD pada periode ini.</div>`;
+      } else {
+        cfHist.innerHTML = ops.slice(0, 8).map(o => {
+          const isDep = o.kind === "DEPOSIT";
+          return `
+            <div class="kv-row">
+              <span><b style="color:${isDep ? "var(--green)" : "var(--amber)"};">${isDep ? "DEP" : "WD"}</b> · ${escapeHtml(fmtTimeLocal(o.time_utc))}</span>
+              <span class="${isDep ? "pos" : "neg"}">${fmtMoney(o.amount, true)}</span>
+            </div>`;
+        }).join("");
+      }
+
+      // CARD 2: Win & Loss
+      document.getElementById("st-wl-badge").textContent = `${wl.wins || 0}W / ${wl.losses || 0}L`;
+      document.getElementById("st-win-pct").textContent = `${Number(wl.win_rate_pct || 0).toFixed(1)}%`;
+      document.getElementById("st-loss-pct").textContent = `${Number(wl.loss_rate_pct || 0).toFixed(1)}%`;
+      document.getElementById("st-bar-win").style.width = `${Math.min(100, Number(wl.win_rate_pct || 0))}%`;
+      document.getElementById("st-bar-loss").style.width = `${Math.min(100, Number(wl.loss_rate_pct || 0))}%`;
+
+      const gp = Number(wl.gross_profit || 0);
+      const gl = Number(wl.gross_loss || 0);
+      const gTot = gp + gl;
+      const gpPct = gTot > 0 ? (gp / gTot) * 100 : 0;
+      const glPct = gTot > 0 ? (gl / gTot) * 100 : 0;
+      document.getElementById("st-gross-profit").textContent = fmtMoney(gp, true);
+      document.getElementById("st-gross-loss").textContent = fmtMoney(-gl, true);
+      document.getElementById("st-bar-gp").style.width = `${gpPct.toFixed(1)}%`;
+      document.getElementById("st-bar-gl").style.width = `${glPct.toFixed(1)}%`;
+      document.getElementById("st-avg-wl").textContent = `${fmtMoney(wl.avg_win || 0, true)} / ${fmtMoney(wl.avg_loss || 0, true)}`;
+      document.getElementById("st-best-worst").textContent = `${fmtMoney(wl.best_trade || 0, true)} / ${fmtMoney(wl.worst_trade || 0, true)}`;
+      document.getElementById("st-streaks").textContent = `${wl.max_win_streak || 0}W / ${wl.max_loss_streak || 0}L berturut`;
+      document.getElementById("st-wl-exp").textContent = `${Number(wl.payoff_ratio || 0).toFixed(2)}x · ${fmtMoney(wl.expectancy || 0, true)}`;
+
+      // CARD 3: Buy & Sell
+      document.getElementById("st-bs-badge").textContent = `${buy.count || 0}B / ${sell.count || 0}S`;
+      document.getElementById("st-buy-pct").textContent = `${Number(buy.pct || 0).toFixed(1)}%`;
+      document.getElementById("st-sell-pct").textContent = `${Number(sell.pct || 0).toFixed(1)}%`;
+      document.getElementById("st-bar-buy").style.width = `${Math.min(100, Number(buy.pct || 0))}%`;
+      document.getElementById("st-bar-sell").style.width = `${Math.min(100, Number(sell.pct || 0))}%`;
+
+      document.getElementById("st-buy-cnt").textContent = `${buy.count || 0}t · ${Number(buy.volume_lots || 0).toFixed(2)} lot`;
+      const bpEl = document.getElementById("st-buy-pnl");
+      bpEl.textContent = fmtMoney(buy.net_pnl || 0, true);
+      bpEl.className = "mono " + (Number(buy.net_pnl || 0) >= 0 ? "pos" : "neg");
+      document.getElementById("st-buy-meta").textContent =
+        `WR ${Number(buy.win_rate_pct || 0).toFixed(1)}% · PF ${Number(buy.profit_factor || 0).toFixed(2)}`;
+      document.getElementById("st-buy-wr-bar").style.width = `${Math.min(100, Number(buy.win_rate_pct || 0))}%`;
+
+      document.getElementById("st-sell-cnt").textContent = `${sell.count || 0}t · ${Number(sell.volume_lots || 0).toFixed(2)} lot`;
+      const spEl = document.getElementById("st-sell-pnl");
+      spEl.textContent = fmtMoney(sell.net_pnl || 0, true);
+      spEl.className = "mono " + (Number(sell.net_pnl || 0) >= 0 ? "pos" : "neg");
+      document.getElementById("st-sell-meta").textContent =
+        `WR ${Number(sell.win_rate_pct || 0).toFixed(1)}% · PF ${Number(sell.profit_factor || 0).toFixed(2)}`;
+      document.getElementById("st-sell-wr-bar").style.width = `${Math.min(100, Number(sell.win_rate_pct || 0))}%`;
+
+      const domTxt = (buy.count || 0) === (sell.count || 0)
+        ? "Seimbang"
+        : ((buy.count || 0) > (sell.count || 0) ? `BUY dominan (${buy.pct}%)` : `SELL dominan (${sell.pct}%)`);
+      const bestSideTxt = Number(buy.net_pnl || 0) === Number(sell.net_pnl || 0)
+        ? "Seimbang"
+        : (Number(buy.net_pnl || 0) > Number(sell.net_pnl || 0)
+          ? `BUY (${fmtMoney(buy.net_pnl || 0, true)})`
+          : `SELL (${fmtMoney(sell.net_pnl || 0, true)})`);
+      document.getElementById("st-bs-dom").textContent = domTxt;
+      document.getElementById("st-bs-best").textContent = bestSideTxt;
+
+      // CARD 4: Ranked Skill Usage Bars & Full Table
+      document.getElementById("st-skills-count").textContent = `${skills.length} skill tercatat`;
+      const skBars = document.getElementById("st-skill-bars");
+      const skBody = document.getElementById("st-skill-table-body");
+      if (!skills.length) {
+        skBars.innerHTML = `<div class="empty">Belum ada riwayat pemakaian skill pada periode ini.</div>`;
+        skBody.innerHTML = `<tr><td colspan="9" class="empty">Belum ada data statistik skill.</td></tr>`;
+      } else {
+        const maxTrades = Math.max(1, ...skills.map(x => Number(x.trades || 0)));
+        skBars.innerHTML = skills.slice(0, 8).map(sk => {
+          const relW = Math.max(4, Math.round((Number(sk.trades || 0) / maxTrades) * 100));
+          const wrW = Math.min(100, Math.round(Number(sk.win_rate_pct || 0)));
+          const pnlCls = Number(sk.net_pnl || 0) >= 0 ? "pos" : "neg";
+          const barCol = Number(sk.net_pnl || 0) >= 0 ? "green" : "red";
+          return `
+            <div class="skill-usage-row">
+              <div class="skill-usage-head">
+                <span style="display:inline-flex;align-items:center;gap:7px;">
+                  <span class="dot ${sk.enabled ? "green" : "muted"}"></span>
+                  <strong style="color:var(--white);">${escapeHtml(sk.name)}</strong>
+                  <span class="mono" style="font-size:11px;color:var(--muted);">${sk.trades} trade (${sk.usage_pct}%)</span>
+                </span>
+                <span class="mono" style="font-size:11.5px;">
+                  WR <b>${Number(sk.win_rate_pct || 0).toFixed(1)}%</b> · PF <b>${Number(sk.profit_factor || 0).toFixed(2)}</b> · <b class="${pnlCls}">${fmtMoney(sk.net_pnl || 0, true)}</b>
+                </span>
+              </div>
+              <div class="skill-usage-bars">
+                <div>
+                  <div class="kpi-sub" style="font-size:10px;margin-bottom:3px;">Frekuensi Pemakaian (${sk.usage_pct}%)</div>
+                  <div class="bar-track" style="margin:0;"><div class="bar-fill ${barCol}" style="width:${relW}%"></div></div>
+                </div>
+                <div>
+                  <div class="kpi-sub" style="font-size:10px;margin-bottom:3px;">Win Rate (${Number(sk.win_rate_pct || 0).toFixed(1)}% · ${sk.wins}W/${sk.losses}L)</div>
+                  <div class="bar-track" style="margin:0;"><div class="bar-fill ${wrW >= 50 ? "green" : "amber"}" style="width:${wrW}%"></div></div>
+                </div>
+              </div>
+            </div>`;
+        }).join("");
+
+        skBody.innerHTML = skills.map(sk => {
+          const pnlCls = Number(sk.net_pnl || 0) >= 0 ? "pos" : "neg";
+          return `
+            <tr>
+              <td><strong style="color:var(--white);">${escapeHtml(sk.name)}</strong></td>
+              <td><span class="dot ${sk.enabled ? "green" : "muted"}"></span> ${sk.enabled ? "ON" : "OFF"}</td>
+              <td class="mono">${sk.trades}</td>
+              <td class="mono">${Number(sk.usage_pct || 0).toFixed(1)}%</td>
+              <td class="mono">${sk.wins}W / ${sk.losses}L</td>
+              <td class="mono">${Number(sk.win_rate_pct || 0).toFixed(1)}%</td>
+              <td class="mono">${Number(sk.profit_factor || 0).toFixed(2)}</td>
+              <td class="mono ${Number(sk.avg_pnl || 0) >= 0 ? "pos" : "neg"}">${fmtMoney(sk.avg_pnl || 0, true)}</td>
+              <td class="mono ${pnlCls}"><b>${fmtMoney(sk.net_pnl || 0, true)}</b></td>
+            </tr>`;
+        }).join("");
+      }
+    }
+
+    function drawEquityCurve() {
+      const canvas = document.getElementById("stats-equity-canvas");
+      const hud = document.getElementById("stats-equity-hud");
+      const d = latestStatsData;
+      if (!canvas) return;
+      const wrap = canvas.parentElement;
+      const W = wrap.clientWidth, H = wrap.clientHeight;
+      if (W <= 0 || H <= 0) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.floor(W * dpr) || canvas.height !== Math.floor(H * dpr)) {
+        canvas.width = Math.floor(W * dpr);
+        canvas.height = Math.floor(H * dpr);
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+
+      const pts = (d && d.equity_curve) || [];
+      if (!pts.length) {
+        if (hud) hud.textContent = "Belum ada data kurva equity pada periode ini.";
+        return;
+      }
+
+      const padL = 12, padR = 78, padT = 34, padB = 24;
+      const plotW = Math.max(40, W - padL - padR);
+      const plotH = Math.max(40, H - padT - padB);
+      const vals = pts.map(p => Number(p.equity ?? p.balance ?? 0));
+      const startBal = Number((d.summary && d.summary.start_balance) ?? vals[0]);
+      let minV = Math.min(...vals, startBal);
+      let maxV = Math.max(...vals, startBal);
+      const span = Math.max(maxV - minV, Math.max(1, Math.abs(maxV) * 0.01));
+      minV -= span * 0.12;
+      maxV += span * 0.12;
+
+      const xOf = idx => (pts.length <= 1 ? padL + plotW / 2 : padL + (idx / (pts.length - 1)) * plotW);
+      const yOf = v => padT + ((maxV - v) / (maxV - minV)) * plotH;
+
+      // Grid lines & right labels
+      ctx.strokeStyle = "rgba(148,163,184,0.10)";
+      ctx.lineWidth = 1;
+      ctx.font = "10.5px JetBrains Mono, ui-monospace, monospace";
+      ctx.fillStyle = "#64748B";
+      for (let g = 0; g <= 4; g++) {
+        const y = padT + (g / 4) * plotH;
+        const v = maxV - (g / 4) * (maxV - minV);
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+        ctx.fillText(v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), W - padR + 6, y + 3);
+      }
+
+      // Dashed start-balance baseline
+      const yBase = yOf(startBal);
+      if (yBase >= padT && yBase <= H - padB) {
+        ctx.strokeStyle = "rgba(148,163,184,0.35)";
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(padL, yBase); ctx.lineTo(W - padR, yBase); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      const lastVal = vals[vals.length - 1];
+      const isPos = lastVal >= startBal;
+      const strokeCol = isPos ? "#12B07D" : "#EF4444";
+      const grad = ctx.createLinearGradient(0, padT, 0, H - padB);
+      grad.addColorStop(0, isPos ? "rgba(18, 176, 125, 0.28)" : "rgba(239, 68, 68, 0.26)");
+      grad.addColorStop(1, "rgba(9, 13, 22, 0.0)");
+
+      // Area fill
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const x = xOf(i), y = yOf(Number(p.equity ?? p.balance ?? 0));
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.lineTo(xOf(pts.length - 1), H - padB);
+      ctx.lineTo(xOf(0), H - padB);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      // Main line
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const x = xOf(i), y = yOf(Number(p.equity ?? p.balance ?? 0));
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Live tail glowing dot
+      const lx = xOf(pts.length - 1), ly = yOf(lastVal);
+      ctx.beginPath(); ctx.arc(lx, ly, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = isPos ? "rgba(18,176,125,0.28)" : "rgba(239,68,68,0.28)";
+      ctx.fill();
+      ctx.beginPath(); ctx.arc(lx, ly, 3, 0, Math.PI * 2);
+      ctx.fillStyle = strokeCol;
+      ctx.fill();
+
+      // X-axis time labels
+      ctx.fillStyle = "#64748B";
+      const lblStep = Math.max(1, Math.floor(pts.length / 5));
+      pts.forEach((p, i) => {
+        if (i === 0 || i === pts.length - 1 || i % lblStep === 0) {
+          const tx = Math.max(padL, Math.min(W - padR - 42, xOf(i) - 18));
+          ctx.fillText(String(p.label || "").slice(0, 11), tx, H - 7);
+        }
+      });
+
+      // Hover crosshair & HUD
+      let activePt = pts[pts.length - 1];
+      if (statsEqHover && statsEqHover.x >= padL && statsEqHover.x <= W - padR) {
+        const ratio = (statsEqHover.x - padL) / plotW;
+        const idx = Math.max(0, Math.min(pts.length - 1, Math.round(ratio * (pts.length - 1))));
+        activePt = pts[idx];
+        const hx = xOf(idx), hy = yOf(Number(activePt.equity ?? activePt.balance ?? 0));
+        ctx.strokeStyle = "rgba(148,163,184,0.4)";
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, H - padB); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(padL, hy); ctx.lineTo(W - padR, hy); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(hx, hy, 4, 0, Math.PI * 2);
+        ctx.fillStyle = "#F8FAFC"; ctx.fill();
+      }
+      if (hud && activePt) {
+        hud.textContent =
+          `${activePt.label} | Balance ${fmtMoney(activePt.balance, false)} | Equity ${fmtMoney(activePt.equity, false)} | Cum PnL ${fmtMoney(activePt.cumulative_pnl, true)} | DD ${Number(activePt.drawdown_pct || 0).toFixed(2)}%`;
+      }
+    }
+
+    (function initStatsEquityCanvas() {
+      const canvas = document.getElementById("stats-equity-canvas");
+      if (!canvas) return;
+      canvas.addEventListener("mousemove", e => {
+        const rect = canvas.getBoundingClientRect();
+        statsEqHover = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        drawEquityCurve();
+      });
+      canvas.addEventListener("mouseleave", () => {
+        statsEqHover = null;
+        drawEquityCurve();
+      });
+      if (window.ResizeObserver) {
+        new ResizeObserver(() => drawEquityCurve()).observe(canvas.parentElement);
+      }
+    })();
+
     initBacktestControls();
     loadAuthStatus();
     loadOverview();
@@ -4971,6 +5717,9 @@
     setInterval(_renderCooldownCountdown, 1000);
     setInterval(loadLivePulse, 1000);
     setInterval(loadOverview, 3000);
+    setInterval(() => {
+      if (document.getElementById("tab-stats").classList.contains("active")) loadStatistics();
+    }, 3000);
     setInterval(() => {
       if (document.getElementById("tab-dashboard").classList.contains("active")) {
         if (document.getElementById("sub-dash-live").classList.contains("active")) loadMarketChart();

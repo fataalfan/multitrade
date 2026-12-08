@@ -180,6 +180,302 @@ class TestQuantDarkUIRedesign(unittest.TestCase):
             self.assertEqual(body_all["updated"], 3)
             self.assertEqual(len(calls), 3)
 
+    def test_realtime_ws_1s_pulse_cooldown_and_cache(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from mt5_bridge import SymbolSpec
+        from storage import BotStorage
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            settings = Settings(
+                base_dir=root,
+                data_dir=root / "data",
+                db_path=root / "data" / "pulse.db",
+                skills_dir=root / "skills",
+                active_skill_path=root / "skills" / "xauusd_h1_m5_m1_active.md",
+                proposals_dir=root / "skills" / "proposals",
+                backups_dir=root / "skills" / "backups",
+                web_dir=Path(__file__).resolve().parent.parent / "web",
+                trade_cooldown_seconds=25,
+                session_start_utc=0,
+                session_end_utc=24,
+            )
+            settings.ensure_dirs()
+            settings.active_skill_path.write_text("# Active\n", encoding="utf-8")
+
+            storage = BotStorage(settings.db_path)
+            storage.set_trading_mode("AGGRESSIVE")
+            storage.touch_scheduler_heartbeat()
+            # Record a scalp opened 10s ago and closed 5s ago -> ~20s cooldown remaining
+            storage.record_scalp_open(
+                ticket=9001,
+                zone_id="z_test_1",
+                strategy_category="smc",
+                side="BUY",
+                volume=0.05,
+                entry_price=2650.0,
+                initial_sl=2648.0,
+                tp=2654.0,
+            )
+            conn = storage._connect()  # noqa: SLF001
+            try:
+                with conn:
+                    closed_iso = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+                    conn.execute(
+                        "UPDATE scalp_trades SET status = 'CLOSED', closed_at_utc = ? WHERE ticket = 9001",
+                        (closed_iso,),
+                    )
+            finally:
+                conn.close()
+
+            closed_calls = 0
+            snapshot_calls = 0
+
+            class _FastBridge:
+                def __init__(self, _cfg: Any) -> None:
+                    pass
+
+                def connect(self) -> None:
+                    pass
+
+                def shutdown(self) -> None:
+                    pass
+
+                def get_account_info(self) -> dict[str, Any]:
+                    return {
+                        "login": 123456,
+                        "server": "Demo",
+                        "balance": 1000.0,
+                        "equity": 1005.0,
+                        "margin_free": 990.0,
+                        "currency": "USD",
+                        "account_type": "DEMO",
+                        "is_demo": True,
+                        "is_cent": False,
+                        "algo_trading_enabled": True,
+                        "symbol": "XAUUSD",
+                    }
+
+                def get_open_positions(self, **_kw) -> list[dict[str, Any]]:
+                    return []
+
+                def get_closed_trades(self, **_kw) -> list[Any]:
+                    nonlocal closed_calls
+                    closed_calls += 1
+                    return []
+
+                def get_symbol_spec(self) -> SymbolSpec:
+                    return SymbolSpec(
+                        name="XAUUSD",
+                        digits=2,
+                        point=0.01,
+                        trade_tick_size=0.01,
+                        trade_tick_value=1.0,
+                        volume_min=0.01,
+                        volume_max=10.0,
+                        volume_step=0.01,
+                        filling_mode=1,
+                    )
+
+                def get_tick(self, _spec: Any = None) -> dict[str, Any]:
+                    return {"bid": 2651.25, "ask": 2651.45, "spread_points": 20, "time_msc": 1700000000100}
+
+                def get_market_snapshot(self, **_kw) -> Any:
+                    nonlocal snapshot_calls
+                    snapshot_calls += 1
+                    raise AssertionError("light /api/live-pulse should not call heavy get_market_snapshot")
+
+            client = TestClient(create_app(settings, bridge_factory=_FastBridge))
+
+            p1 = client.get("/api/live-pulse")
+            self.assertEqual(p1.status_code, 200)
+            b1 = p1.json()
+            self.assertTrue(b1["cooldown"]["active"])
+            self.assertEqual(b1["cooldown"]["total_seconds"], 25)
+            self.assertGreater(b1["cooldown"]["remaining_seconds"], 0)
+            self.assertLessEqual(b1["cooldown"]["remaining_seconds"], 22)
+            self.assertTrue(any("Cooldown agresif aktif" in n for n in b1["readiness_notes"]))
+            self.assertAlmostEqual(b1["mt5_live"]["market"]["bid"], 2651.25, places=2)
+            self.assertEqual(closed_calls, 1)
+            self.assertEqual(snapshot_calls, 0)
+
+            # Second 1s pulse reuses cached closed_trades without extra RPyC deal-history scan
+            p2 = client.get("/api/live-pulse")
+            self.assertEqual(p2.status_code, 200)
+            self.assertEqual(closed_calls, 1)
+            self.assertEqual(snapshot_calls, 0)
+
+            html = client.get("/").text
+            for marker in (
+                "connectTickStream",
+                "/ws/ticks",
+                "loadLivePulse",
+                "/api/live-pulse",
+                "_renderCooldownCountdown",
+                "live-cooldown-pill",
+                "tvCandleSeries.update",
+                "setInterval(loadLivePulse, 1000)",
+                "setInterval(_renderCooldownCountdown, 1000)",
+                "mobile-bottom-nav",
+                "toggleMobileDrawer",
+                "grid-skill-split",
+                "grid-agent-ws",
+                "grid-agent-chat",
+                "viewport-fit=cover",
+                "<textarea id=\"agent-chat-input\"",
+                "autoResizeAgentChatInput",
+            ):
+                self.assertIn(marker, html)
+            self.assertNotIn('style="grid-template-columns: 0.95fr 1.45fr;', html)
+            self.assertNotIn('style="grid-template-columns:1fr 1fr;gap:12px;', html)
+
+    def test_statistics_panel_api_equity_curve_cashflow_buy_sell_and_skills(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from models import ClosedTradeRecord
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            settings = Settings(
+                base_dir=root,
+                data_dir=root / "data",
+                db_path=root / "data" / "stats.db",
+                skills_dir=root / "skills",
+                active_skill_path=root / "skills" / "xauusd_h1_m5_m1_active.md",
+                proposals_dir=root / "skills" / "proposals",
+                backups_dir=root / "skills" / "backups",
+                web_dir=Path(__file__).resolve().parent.parent / "web",
+            )
+            settings.ensure_dirs()
+            settings.active_skill_path.write_text("# Active\n", encoding="utf-8")
+
+            now = datetime.now(timezone.utc)
+            sample_trades = [
+                ClosedTradeRecord(
+                    ticket=1, order_id=1, symbol="XAUUSD", side="BUY", volume=0.10, price=2650.0,
+                    profit=120.0, swap=0.0, commission=0.0, net_pnl=120.0,
+                    time_utc=(now - timedelta(hours=10)).isoformat(), comment="SMC_OB_1",
+                ),
+                ClosedTradeRecord(
+                    ticket=2, order_id=2, symbol="XAUUSD", side="BUY", volume=0.10, price=2655.0,
+                    profit=80.0, swap=0.0, commission=0.0, net_pnl=80.0,
+                    time_utc=(now - timedelta(hours=7)).isoformat(), comment="SMC_FVG_2",
+                ),
+                ClosedTradeRecord(
+                    ticket=3, order_id=3, symbol="XAUUSD", side="SELL", volume=0.05, price=2660.0,
+                    profit=-50.0, swap=0.0, commission=0.0, net_pnl=-50.0,
+                    time_utc=(now - timedelta(hours=4)).isoformat(), comment="SNR_ZONE_3",
+                ),
+                ClosedTradeRecord(
+                    ticket=4, order_id=4, symbol="XAUUSD", side="SELL", volume=0.05, price=2652.0,
+                    profit=40.0, swap=0.0, commission=0.0, net_pnl=40.0,
+                    time_utc=(now - timedelta(hours=1)).isoformat(), comment="MOMENTUM_EMA_4",
+                ),
+            ]
+            sample_ops = [
+                {
+                    "ticket": 901, "kind": "DEPOSIT", "deal_type": "BALANCE",
+                    "amount": 1000.0, "abs_amount": 1000.0,
+                    "time_utc": (now - timedelta(days=5)).isoformat(), "comment": "Initial deposit",
+                },
+                {
+                    "ticket": 902, "kind": "WITHDRAWAL", "deal_type": "BALANCE",
+                    "amount": -200.0, "abs_amount": 200.0,
+                    "time_utc": (now - timedelta(days=1)).isoformat(), "comment": "Profit WD",
+                },
+            ]
+
+            class _StatsBridge:
+                def __init__(self, _cfg: Any) -> None:
+                    pass
+
+                def connect(self) -> None:
+                    pass
+
+                def shutdown(self) -> None:
+                    pass
+
+                def get_account_info(self) -> dict[str, Any]:
+                    return {
+                        "login": 777001, "server": "Demo", "balance": 1150.0, "equity": 1175.0,
+                        "margin_free": 1100.0, "currency": "USD", "account_type": "DEMO",
+                        "is_demo": True, "is_cent": False, "symbol": "XAUUSD",
+                    }
+
+                def get_open_positions(self, **_kw) -> list[dict[str, Any]]:
+                    return [{"ticket": 55, "type": "BUY", "volume": 0.05, "profit": 25.0, "swap": 0.0}]
+
+                def get_closed_trades(self, **_kw) -> list[ClosedTradeRecord]:
+                    return list(sample_trades)
+
+                def get_balance_operations(self, **_kw) -> list[dict[str, Any]]:
+                    return list(sample_ops)
+
+            client = TestClient(create_app(settings, bridge_factory=_StatsBridge))
+            res = client.get("/api/statistics?range=30d")
+            self.assertEqual(res.status_code, 200)
+            body = res.json()
+
+            self.assertTrue(body["connected"])
+            self.assertEqual(body["summary"]["total_trades"], 4)
+            self.assertAlmostEqual(body["summary"]["net_profit"], 190.0, places=2)
+            self.assertAlmostEqual(body["summary"]["floating_pnl"], 25.0, places=2)
+            self.assertAlmostEqual(body["summary"]["total_pnl_with_floating"], 215.0, places=2)
+            self.assertAlmostEqual(body["summary"]["profit_factor"], 4.8, places=2)
+
+            # Equity curve ends with LIVE point reflecting real-time equity
+            curve = body["equity_curve"]
+            self.assertGreaterEqual(len(curve), 3)
+            self.assertEqual(curve[-1]["kind"], "LIVE")
+            self.assertAlmostEqual(curve[-1]["equity"], 1175.0, places=2)
+
+            # Deposit & WD bars
+            cf = body["cashflow"]
+            self.assertAlmostEqual(cf["total_deposit"], 1000.0, places=2)
+            self.assertAlmostEqual(cf["total_withdrawal"], 200.0, places=2)
+            self.assertAlmostEqual(cf["net_funding"], 800.0, places=2)
+            self.assertAlmostEqual(cf["deposit_pct"], 83.3, places=1)
+            self.assertAlmostEqual(cf["withdrawal_pct"], 16.7, places=1)
+
+            # Win & Loss
+            wl = body["win_loss"]
+            self.assertEqual(wl["wins"], 3)
+            self.assertEqual(wl["losses"], 1)
+            self.assertAlmostEqual(wl["win_rate_pct"], 75.0, places=1)
+            self.assertEqual(wl["max_win_streak"], 2)
+
+            # Buy & Sell
+            bs = body["buy_sell"]
+            self.assertEqual(bs["buy"]["count"], 2)
+            self.assertEqual(bs["sell"]["count"], 2)
+            self.assertAlmostEqual(bs["buy"]["net_pnl"], 200.0, places=2)
+            self.assertAlmostEqual(bs["sell"]["net_pnl"], -10.0, places=2)
+
+            # Ranked skills (SMC most frequently used: 2 trades = 50%)
+            skills = body["skills"]
+            self.assertGreaterEqual(len(skills), 3)
+            self.assertEqual(skills[0]["skill_id"], "smc")
+            self.assertEqual(skills[0]["trades"], 2)
+            self.assertAlmostEqual(skills[0]["usage_pct"], 50.0, places=1)
+
+            # HTML contains Statistik tab & all real-time visual components
+            html = client.get("/").text
+            for marker in (
+                'id="tab-stats"',
+                'data-tab="stats"',
+                "stats-equity-canvas",
+                "st-bar-dep",
+                "st-bar-wd",
+                "st-bar-win",
+                "st-bar-loss",
+                "st-bar-buy",
+                "st-bar-sell",
+                "st-skill-bars",
+                "loadStatistics",
+                "_updateStatsLiveFromPulse",
+                "drawEquityCurve",
+            ):
+                self.assertIn(marker, html)
+
 
 if __name__ == "__main__":
     unittest.main()
