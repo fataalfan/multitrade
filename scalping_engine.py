@@ -7,7 +7,11 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
-from agents.master_agent import MasterAgent, apply_lot_multiplier
+from agents.master_agent import (
+    MasterAgent,
+    apply_lot_multiplier,
+    clear_stale_news_blackout_wait,
+)
 from agents.risk_agent import MoneyManagementAgent
 from config import Settings
 from models import ExecutionResult, RiskDecision, TradeSignal
@@ -830,7 +834,7 @@ class SMCScalpingEngine:
         if latest_pnl and latest_pnl.daily_drawdown_pct >= self.settings.max_daily_loss_pct:
             return None
         latest_news = self.storage.get_latest_news()
-        if latest_news and latest_news.block_new_trades:
+        if latest_news and latest_news.block_new_trades and not self._master.allows_news_blackout(mode):
             return None
         if not self.risk_agent.is_within_session(
             now, self.settings.session_start_utc, self.settings.session_end_utc
@@ -1111,7 +1115,9 @@ class SMCScalpingEngine:
             return None
 
         latest_news = self.storage.get_latest_news()
-        if latest_news and latest_news.block_new_trades:
+        allow_blackout = self._master.allows_news_blackout("AGGRESSIVE")
+        if latest_news and latest_news.block_new_trades and not allow_blackout:
+            self._blackout_wait_checked = False
             self._record_aggressive_wait(
                 now=now,
                 symbol=spec.name,
@@ -1122,6 +1128,13 @@ class SMCScalpingEngine:
                 ref_price=bid,
             )
             return None
+        if allow_blackout and (
+            self._last_wait_key == "NEWS_BLACKOUT" or not getattr(self, "_blackout_wait_checked", False)
+        ):
+            self._blackout_wait_checked = True
+            if self._last_wait_key == "NEWS_BLACKOUT":
+                self._clear_aggressive_wait()
+            clear_stale_news_blackout_wait(self.storage, "AGGRESSIVE")
 
         if not self.risk_agent.is_within_session(
             now, self.settings.session_start_utc, self.settings.session_end_utc

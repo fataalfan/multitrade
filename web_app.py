@@ -22,6 +22,7 @@ from agents.agent_hub import AGENT_PROFILES, chat_with_agent, get_agents_roster
 from agents.master_agent import (
     DEFAULT_MASTER_SETTINGS,
     apply_master_update,
+    clear_stale_news_blackout_wait,
     merge_master_settings,
 )
 from agents.meta_brain_agent import MetaBrainAgent
@@ -632,7 +633,11 @@ def create_app(
                     "aktifkan skill cepat M1/M5 (SMC/SNR/Price Action/Momentum EMA/RBR-DBD) agar lebih responsif."
                 )
             elif smc_state and smc_state.get("aggressive_wait_reason") and sched["online"]:
-                blockers.append(f"Status Agresif: {smc_state['aggressive_wait_reason']}")
+                master_cfg_now = merge_master_settings(storage.get_master_settings_raw())
+                agg_risk_cap = str((master_cfg_now["modes"].get("AGGRESSIVE") or {}).get("max_news_risk") or "").upper()
+                is_stale_blackout = smc_state.get("aggressive_wait_category") == "NEWS_BLACKOUT" and agg_risk_cap == "BLACKOUT"
+                if not is_stale_blackout:
+                    blockers.append(f"Status Agresif: {smc_state['aggressive_wait_reason']}")
 
         accounts = storage.list_mt5_accounts()
         active_account = next((a for a in accounts if a.get("is_active")), None)
@@ -733,6 +738,14 @@ def create_app(
             else rcfg.mt5_symbol
         ) or rcfg.mt5_symbol
 
+        master_cfg_ov = merge_master_settings(storage.get_master_settings_raw())
+        active_mode_risk = str((master_cfg_ov["modes"].get(trading_mode) or {}).get("max_news_risk") or "").upper()
+        news_payload = latest_news.model_dump() if latest_news else None
+        if news_payload is not None:
+            news_payload["blackout_overridden"] = bool(
+                news_payload.get("block_new_trades") and active_mode_risk == "BLACKOUT"
+            )
+
         return {
             "config": {
                 "version": rcfg.app_version,
@@ -782,7 +795,7 @@ def create_app(
             "fsm_state": storage.get_fsm_state(),
             "effectiveness": storage.get_effectiveness_metrics(),
             "pnl": effective_pnl,
-            "news": latest_news.model_dump() if latest_news else None,
+            "news": news_payload,
             "pnl_history": pnl_history,
             "cycles": cycles,
             "daily_trade_log_stats": daily_trade_log_stats,
@@ -1570,6 +1583,7 @@ def create_app(
             current, {"enabled": body.enabled, "modes": body.modes or {}}
         )
         storage.save_master_settings_raw(updated)
+        clear_stale_news_blackout_wait(storage, "AGGRESSIVE")
         return {"ok": True, "settings": updated}
 
     @app.get("/api/agents", dependencies=[Depends(verify_token)])

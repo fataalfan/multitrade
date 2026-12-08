@@ -101,6 +101,7 @@ class MoneyManagementAgent:
         pnl: Optional[PnLSnapshot],
         last_trade_time_utc: Optional[datetime],
         now_utc: Optional[datetime] = None,
+        allow_news_blackout: bool = False,
     ) -> RiskDecision:
         now = now_utc or datetime.now(timezone.utc)
 
@@ -127,7 +128,7 @@ class MoneyManagementAgent:
             )
 
         # 4. News blackout check
-        if news is not None and news.block_new_trades:
+        if news is not None and news.block_new_trades and not allow_news_blackout:
             return RiskDecision(
                 approved=False,
                 reason=f"Diblokir News Agent ({news.risk_level}): {news.sources_summary}",
@@ -284,6 +285,7 @@ class MoneyManagementAgent:
         pnl: Optional[PnLSnapshot],
         last_trade_time_utc: Optional[datetime],
         now_utc: Optional[datetime] = None,
+        allow_news_blackout: bool = False,
     ) -> tuple[AgentReport, RiskDecision]:
         """Committee risk evaluation: hard-veto ONLY for capital safety, soft flags otherwise."""
         now = now_utc or datetime.now(timezone.utc)
@@ -317,7 +319,7 @@ class MoneyManagementAgent:
         if signal.action == "WAIT" or signal.stop_loss is None or signal.take_profit is None:
             return _hard("Tidak ada proposal entry atau level SL/TP dari Analyst.")
 
-        if news is not None and news.block_new_trades:
+        if news is not None and news.block_new_trades and not allow_news_blackout:
             return _hard(f"Diblokir News Agent ({news.risk_level}): {news.sources_summary}")
 
         if not self.is_within_session(now, self.settings.session_start_utc, self.settings.session_end_utc):

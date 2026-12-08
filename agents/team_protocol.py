@@ -72,6 +72,7 @@ def news_to_report(
     news: Optional[NewsAssessment],
     *,
     cost_usd: float = 0.0,
+    allow_blackout: bool = False,
 ) -> AgentReport:
     """Convert NewsAssessment into an AgentReport for the GM committee."""
     if news is None:
@@ -95,8 +96,17 @@ def news_to_report(
     flags: list[str] = []
     penalty = 0.0
     hold_pref: Literal["SHORT", "NORMAL", "EXTENDED"] = "NORMAL"
+    news_veto = False
+    veto_reason = ""
     if news.block_new_trades:
-        flags.append(f"BLACKOUT berita Tier-1 ({risk_lvl})")
+        if allow_blackout:
+            flags.append(f"BLACKOUT berita Tier-1 ({risk_lvl}) diizinkan kebijakan Master (-0.05)")
+            penalty = 0.05
+            hold_pref = "SHORT"
+        else:
+            news_veto = True
+            veto_reason = f"News Blackout ({risk_lvl}): {news.sources_summary[:140]}"
+            flags.append(f"BLACKOUT berita Tier-1 ({risk_lvl})")
     elif risk_lvl == "HIGH":
         flags.append("Risiko berita HIGH: hold dipersingkat & BE+ dipercepat (-0.15)")
         penalty = 0.15
@@ -109,8 +119,8 @@ def news_to_report(
         agent_id="news_research",
         stance=stance,
         conviction=conviction,
-        veto=bool(news.block_new_trades),
-        veto_reason=(f"News Blackout ({risk_lvl}): {news.sources_summary[:140]}" if news.block_new_trades else ""),
+        veto=news_veto,
+        veto_reason=veto_reason,
         flags=flags,
         flag_penalties=penalty,
         proposed_hold_profile=hold_pref,

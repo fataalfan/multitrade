@@ -2891,9 +2891,12 @@
       pill.textContent = `${rk} · ${news.macro_bias || "NEUTRAL"}`;
       pill.className = "pill " + (rk === "BLACKOUT" || rk === "HIGH" ? "red" : rk === "MEDIUM" ? "amber" : "green");
       const evs = (news.upcoming_events || []).slice(0, 4).map(e => `<li>${escapeHtml(e)}</li>`).join("");
+      const blockText = news.blackout_overridden
+        ? `<b style="color:var(--green);">TIDAK (DIABAIKAN / IZIN BLACKOUT)</b>`
+        : `<b>${news.block_new_trades ? "YA (BLACKOUT)" : "TIDAK"}</b>`;
       box.innerHTML = `
         <div style="margin-bottom:6px;color:var(--text);">${escapeHtml(news.sources_summary || "-")}</div>
-        <div class="kpi-sub">Block Entry: <b>${news.block_new_trades ? "YA (BLACKOUT)" : "TIDAK"}</b> · Update: <span class="mono">${fmtTimeLocal(news.timestamp_utc)}</span></div>
+        <div class="kpi-sub">Block Entry: ${blockText} · Update: <span class="mono">${fmtTimeLocal(news.timestamp_utc)}</span></div>
         ${evs ? `<ul style="margin:6px 0 0 16px;padding:0;font-size:11.5px;color:var(--muted);">${evs}</ul>` : ""}
       `;
     }

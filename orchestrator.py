@@ -169,7 +169,9 @@ class TradingOrchestrator:
             or prev_news.block_new_trades != assessment.block_new_trades
         )
         is_shock = assessment.risk_level in ("HIGH", "BLACKOUT") or assessment.block_new_trades or flipped
-        news_rep = news_to_report(assessment)
+        active_mode_now = self.storage.get_trading_mode(self.settings.default_trading_mode)
+        master_allows_blk = MasterAgent(self.settings, self.storage, None).allows_news_blackout(active_mode_now)
+        news_rep = news_to_report(assessment, allow_blackout=master_allows_blk)
         self.storage.save_agent_report(
             agent_id="news_research",
             kind="ALERT" if is_shock else "REPORT",
@@ -186,9 +188,9 @@ class TradingOrchestrator:
                     kind="ALERT",
                     stance=news_rep.stance,
                     conviction=news_rep.conviction,
-                    veto=assessment.block_new_trades,
+                    veto=bool(assessment.block_new_trades and not master_allows_blk),
                     headline=f"Konfirmasi News -> GM: {assessment.risk_level} ({assessment.macro_bias}) · {assessment.sources_summary[:100]}",
-                    payload={"source": "news_research", "risk_level": assessment.risk_level, "macro_bias": assessment.macro_bias},
+                    payload={"source": "news_research", "risk_level": assessment.risk_level, "macro_bias": assessment.macro_bias, "allow_blackout": master_allows_blk},
                 )
             except Exception:
                 pass
@@ -265,6 +267,12 @@ class TradingOrchestrator:
         open_positions = self.mt5.get_open_positions(magic_only=True)
         last_trade_time = self.storage.get_last_executed_trade_time()
         now_utc = datetime.now(timezone.utc)
+        policy_mode = (
+            self.storage.get_trading_mode(self.settings.default_trading_mode)
+            if bypass_prefilter
+            else "CONSERVATIVE"
+        )
+        allow_news_blackout = MasterAgent(self.settings, self.storage, None).allows_news_blackout(policy_mode)
 
         # Deterministic pre-filter before invoking Gemini Analyst to save latency & API cost
         if not bypass_prefilter:
@@ -275,6 +283,7 @@ class TradingOrchestrator:
                 open_count=len(open_positions),
                 last_trade_time=last_trade_time,
                 now_utc=now_utc,
+                allow_news_blackout=allow_news_blackout,
             )
             if prefilter_reason is not None:
                 logger.info("[PreFilter] Skip Analyst LLM: %s", prefilter_reason)
@@ -451,8 +460,9 @@ class TradingOrchestrator:
                 pnl=pnl,
                 last_trade_time_utc=last_trade_time,
                 now_utc=now_utc,
+                allow_news_blackout=allow_news_blackout,
             )
-            news_report = news_to_report(news)
+            news_report = news_to_report(news, allow_blackout=allow_news_blackout)
             if tech_report is not None and signal.stop_loss is not None and signal.take_profit is not None:
                 ref_px_rr = snapshot.ask if signal.action == "BUY" else snapshot.bid
                 sl_d = abs(ref_px_rr - float(signal.stop_loss))
@@ -547,6 +557,7 @@ class TradingOrchestrator:
                 pnl=pnl,
                 last_trade_time_utc=last_trade_time,
                 now_utc=now_utc,
+                allow_news_blackout=allow_news_blackout,
             )
             if risk.approved and signal.action in ("BUY", "SELL"):
                 verdict = master.review_entry(
@@ -676,12 +687,13 @@ class TradingOrchestrator:
         open_count: int,
         last_trade_time: Optional[datetime],
         now_utc: datetime,
+        allow_news_blackout: bool = False,
     ) -> Optional[str]:
         if self.storage.is_bot_paused():
             return "Bot sedang di-PAUSE melalui Web Dashboard."
         if pnl.daily_drawdown_pct >= self.settings.max_daily_loss_pct:
             return f"Kill-switch aktif (drawdown {pnl.daily_drawdown_pct:.2f}%)."
-        if news.block_new_trades:
+        if news.block_new_trades and not allow_news_blackout:
             return f"News blackout ({news.risk_level})."
         if not self.risk_agent.is_within_session(
             now_utc, self.settings.session_start_utc, self.settings.session_end_utc

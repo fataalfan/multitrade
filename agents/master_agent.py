@@ -312,6 +312,27 @@ def apply_master_update(current: dict[str, Any], update: dict[str, Any]) -> dict
     return merge_master_settings(new_raw)
 
 
+def clear_stale_news_blackout_wait(storage: BotStorage, mode: Optional[str] = None) -> bool:
+    """Clear stale NEWS_BLACKOUT wait banner state when the active policy permits BLACKOUT trading."""
+    cfg = merge_master_settings(storage.get_master_settings_raw())
+    modes_cfg = cfg.get("modes") or {}
+    target_mode = str(mode or "AGGRESSIVE").upper()
+    if str((modes_cfg.get(target_mode) or {}).get("max_news_risk") or "").upper() != "BLACKOUT":
+        return False
+    state = storage.get_smc_state()
+    if not isinstance(state, dict):
+        return False
+    if state.get("aggressive_wait_category") != "NEWS_BLACKOUT" and "News blackout" not in str(
+        state.get("aggressive_wait_reason") or ""
+    ):
+        return False
+    state.pop("aggressive_wait_category", None)
+    state.pop("aggressive_wait_reason", None)
+    state.pop("aggressive_wait_updated_at_utc", None)
+    storage.save_smc_state(state)
+    return True
+
+
 class MasterVerdict(BaseModel):
     """Final decision for a proposed entry."""
 
@@ -486,6 +507,14 @@ class MasterAgent:
                         out[k] = int(ov[k])
         return out
 
+    def allows_news_blackout(self, mode: str) -> bool:
+        """Return True when the stored policy for `mode` permits trading during News BLACKOUT."""
+        mode_u = str(mode).upper()
+        prof = (self.get_settings().get("modes") or {}).get(mode_u)
+        if not isinstance(prof, dict):
+            return False
+        return str(prof.get("max_news_risk") or "").upper() == "BLACKOUT"
+
     # ------------------------------------------------------------------ helpers
     @staticmethod
     def _opposes(bias: str, side: str) -> bool:
@@ -578,7 +607,8 @@ class MasterAgent:
         if news is not None:
             rank = NEWS_RISK_RANK.get(str(news.risk_level).upper(), 0)
             allowed = NEWS_RISK_RANK.get(str(prof["max_news_risk"]).upper(), 1)
-            if news.block_new_trades or rank > allowed:
+            blackout_allowed = allowed >= NEWS_RISK_RANK["BLACKOUT"]
+            if not blackout_allowed and (news.block_new_trades or rank > allowed):
                 veto = True
                 reasons.append(f"Risiko berita {news.risk_level} melampaui batas {prof['max_news_risk']}")
             elif rank == NEWS_RISK_RANK["MEDIUM"] and allowed >= rank:

@@ -9,7 +9,11 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from agents.master_agent import apply_master_update, merge_master_settings
+from agents.master_agent import (
+    apply_master_update,
+    clear_stale_news_blackout_wait,
+    merge_master_settings,
+)
 from agents.meta_brain_agent import MetaBrainAgent
 from agents.risk_agent import MoneyManagementAgent
 from config import Settings, sanitize_guardrails_payload
@@ -26,7 +30,8 @@ CONVERSATION_GUIDELINES = (
     "2. Ingat dan lanjutkan konteks percakapan sebelumnya; jangan mengulang template laporan yang sama.\n"
     "3. Gunakan HANYA data dari KONTEKS LIVE AGENT (jangan mengarang angka, posisi, atau order yang tidak ada).\n"
     "4. Anda BUKAN chatbot pasif. Sesuai otoritas agent Anda, JANGAN PERNAH berkata 'saya tidak punya akses mengubah skill' atau 'hanya bisa menyarankan' jika perintah user masih di dalam wewenang Anda — langsung eksekusi perubahannya lewat blok `<AGENT_ACTIONS>`!\n"
-    "5. Jika permintaan user ambigu atau berdampak besar pada modal, minta konfirmasi singkat sebelum mengeksekusi."
+    "5. WAJIB: JANGAN PERNAH mengklaim 'eksekusi telah dilakukan', 'peraturan sudah diubah', atau 'perubahan diterapkan' tanpa menyertakan blok `<AGENT_ACTIONS>[...]</AGENT_ACTIONS>` yang valid di akhir balasan Anda.\n"
+    "6. Jika permintaan user ambigu atau berdampak besar pada modal, minta konfirmasi singkat sebelum mengeksekusi."
 )
 
 AGENT_CAPABILITIES: dict[str, set[str]] = {
@@ -67,7 +72,7 @@ ACTION_PROTOCOL_GUIDE = (
     "  {{\"type\": \"update_skill\", \"skill_id\": \"smc\", \"enabled\": true, \"weight\": 9, "
     "\"use_in_aggressive\": true, \"use_in_conservative\": true, "
     "\"params\": {{\"poi_tolerance_points\": 35}}, \"append_rule\": \"- Aturan revisi...\", \"horizon\": \"RUNNER\"}},\n"
-    "  {{\"type\": \"update_master\", \"mode\": \"AGGRESSIVE\", \"fields\": {{\"runner_dual_entry\": true, \"loss_streak_limit\": 0}}}},\n"
+    "  {{\"type\": \"update_master\", \"mode\": \"AGGRESSIVE\", \"fields\": {{\"max_news_risk\": \"BLACKOUT\", \"require_macro_alignment\": false, \"close_on_news_blackout_loss\": false, \"runner_dual_entry\": true, \"loss_streak_limit\": 0}}}},\n"
     "  {{\"type\": \"update_guardrails\", \"fields\": {{\"max_daily_loss_pct\": 10.0, \"risk_per_trade_pct\": 0.5}}}},\n"
     "  {{\"type\": \"set_trading_mode\", \"mode\": \"CONSERVATIVE\"}},\n"
     "  {{\"type\": \"set_paused\", \"paused\": false}},\n"
@@ -77,7 +82,8 @@ ACTION_PROTOCOL_GUIDE = (
     "]\n"
     "</AGENT_ACTIONS>\n"
     "Sertakan HANYA aksi yang relevan dengan instruksi user (jangan ubah hal yang tidak diminta). "
-    "Catatan skala: `weight` skill bernilai integer 1 s/d 10."
+    "Catatan skala: `weight` skill bernilai integer 1 s/d 10; `max_news_risk` bernilai LOW/MEDIUM/HIGH/BLACKOUT "
+    "(gunakan \"BLACKOUT\" + `require_macro_alignment: false` + `close_on_news_blackout_loss: false` jika user meminta tetap trading saat news blackout)."
 )
 
 
@@ -121,7 +127,8 @@ AGENT_PROFILES: dict[str, dict[str, str]] = {
             "Berkomunikasilah secara interaktif 2 arah dalam Bahasa Indonesia berdasarkan data market LIVE, "
             "bias H4/H1/M5/M1, zona OB/FVG/POI aktif, skill teknikal yang ON/OFF, skill_performance, "
             "serta diagnosa mode Agresif & recent_cycles. Anda MEMILIKI WEWENANG LANGSUNG untuk merevisi "
-            "aturan Markdown, bobot (skala 1-10), parameter, ON/OFF, dan horizon skill teknikal."
+            "aturan Markdown, bobot (skala 1-10), parameter, ON/OFF, dan horizon skill teknikal, "
+            "serta mengubah kebijakan Master Agent per mode (termasuk `max_news_risk='BLACKOUT'` agar tetap trading saat news blackout) melalui `<AGENT_ACTIONS>`."
             + CONVERSATION_GUIDELINES
         ),
     },
@@ -403,6 +410,8 @@ def _build_agent_context(
     elif agent_id == "technical_analyst":
         base["market"] = mt5_live.get("market")
         base["smc_state"] = smc_state
+        base["master_settings"] = merge_master_settings(storage.get_master_settings_raw())
+        base["latest_news"] = (storage.get_latest_news().model_dump() if storage.get_latest_news() else None)
         base["skill_performance"] = storage.get_skill_performance(settings.account_tz_offset_hours)
         base["skills"] = [
             {
@@ -654,6 +663,9 @@ def _execute_single_action(
             return None
         updated = apply_master_update(cur_m, patch)
         storage.save_master_settings_raw(updated)
+        clear_stale_news_blackout_wait(storage, mode or settings.default_trading_mode)
+        if not mode:
+            clear_stale_news_blackout_wait(storage, "AGGRESSIVE")
         return f"Master Agent settings diperbarui ({json.dumps(patch, default=str)[:140]})"
 
     if atype == "update_guardrails":
@@ -712,6 +724,160 @@ def _execute_single_action(
     return None
 
 
+def _append_action_summary(reply_text: str, notes: list[str]) -> str:
+    if not notes:
+        return reply_text
+    lines = "\n".join(f"- {n}" for n in notes)
+    header = "✅ **Perubahan Diterapkan Langsung:**"
+    if header in (reply_text or ""):
+        return f"{reply_text.rstrip()}\n{lines}".strip()
+    return f"{(reply_text or '').rstrip()}\n\n{header}\n{lines}".strip()
+
+
+def _apply_chat_action_items(
+    *,
+    agent_id: str,
+    items: list[dict[str, Any]],
+    settings: Settings,
+    storage: BotStorage,
+    mt5_live: dict[str, Any],
+    gemini: Optional[GeminiStructuredClient],
+) -> list[str]:
+    executed_notes: list[str] = []
+    for act in items[:8]:
+        if not isinstance(act, dict):
+            continue
+        try:
+            note = _execute_single_action(
+                agent_id=agent_id,
+                act=act,
+                settings=settings,
+                storage=storage,
+                mt5_live=mt5_live,
+                gemini=gemini,
+            )
+            if note:
+                executed_notes.append(note)
+        except Exception as exc:
+            logger.warning("[AgentHub:%s] Action %s error: %s", agent_id, act.get("type"), exc)
+
+    if executed_notes:
+        try:
+            storage.save_agent_report(
+                agent_id=agent_id,
+                kind="ACTION",
+                stance="NEUTRAL",
+                conviction=1.0,
+                headline=" | ".join(executed_notes)[:300],
+                payload={"actions": executed_notes},
+            )
+        except Exception:
+            pass
+    return executed_notes
+
+
+def _infer_news_blackout_actions(
+    *,
+    agent_id: str,
+    user_message: str,
+    current_mode: str,
+    storage: BotStorage,
+) -> list[dict[str, Any]]:
+    """Deterministically enforce explicit news-blackout chat directives if the LLM omitted <AGENT_ACTIONS>."""
+    if agent_id not in ("master_agent", "technical_analyst"):
+        return []
+    low = (user_message or "").lower().strip()
+    if not low or ("blackout" not in low and "blokir news" not in low and "blokir berita" not in low):
+        return []
+
+    wants_block = any(
+        w in low
+        for w in (
+            "blokir saat",
+            "stop saat",
+            "hentikan trading saat",
+            "patuhi blackout",
+            "aktifkan blackout",
+            "jangan trading saat",
+            "tahan saat",
+        )
+    )
+    wants_allow = any(
+        w in low
+        for w in (
+            "tetap",
+            "lanjut",
+            "abaikan",
+            "bypass",
+            "override",
+            "allow",
+            "izinkan",
+            "ijinkan",
+            "jangan stop",
+            "jangan blokir",
+            "buka entry",
+            "eksekusi",
+            "lakukan trading",
+            "jalan terus",
+        )
+    )
+    is_pure_question = (
+        low.endswith("?") or any(q in low for q in ("apakah ", "kenapa ", "mengapa ", "bagaimana ", "gimana "))
+    ) and not (wants_allow or wants_block)
+    if is_pure_question or (not wants_allow and not wants_block):
+        return []
+
+    mentions_agg = any(w in low for w in ("agresif", "aggressive"))
+    mentions_con = any(w in low for w in ("konservatif", "conservative"))
+    mentions_both = (mentions_agg and mentions_con) or any(
+        w in low for w in ("semua mode", "kedua mode", "keduanya", "apalagi", "terutama", "khususnya")
+    )
+    if mentions_both:
+        targets = ["AGGRESSIVE", "CONSERVATIVE"]
+    elif mentions_agg:
+        targets = ["AGGRESSIVE"]
+    elif mentions_con:
+        targets = ["CONSERVATIVE"]
+    else:
+        cm = str(current_mode or "AGGRESSIVE").upper()
+        targets = [cm if cm in ("AGGRESSIVE", "CONSERVATIVE") else "AGGRESSIVE"]
+
+    cur_m = merge_master_settings(storage.get_master_settings_raw())
+    modes_cfg = cur_m.get("modes") or {}
+    actions: list[dict[str, Any]] = []
+    for tmode in targets:
+        prof = modes_cfg.get(tmode) or {}
+        cur_risk = str(prof.get("max_news_risk") or "").upper()
+        if wants_block and not wants_allow:
+            default_risk = "HIGH" if tmode == "AGGRESSIVE" else "MEDIUM"
+            if cur_risk == "BLACKOUT":
+                actions.append(
+                    {
+                        "type": "update_master",
+                        "mode": tmode,
+                        "fields": {"max_news_risk": default_risk},
+                    }
+                )
+        elif wants_allow:
+            if (
+                cur_risk != "BLACKOUT"
+                or prof.get("require_macro_alignment") is not False
+                or prof.get("close_on_news_blackout_loss") is not False
+            ):
+                actions.append(
+                    {
+                        "type": "update_master",
+                        "mode": tmode,
+                        "fields": {
+                            "max_news_risk": "BLACKOUT",
+                            "require_macro_alignment": False,
+                            "close_on_news_blackout_loss": False,
+                        },
+                    }
+                )
+    return actions
+
+
 def _extract_and_run_chat_actions(
     *,
     agent_id: str,
@@ -726,7 +892,7 @@ def _extract_and_run_chat_actions(
         return reply_text, []
 
     cleaned_text = _ACTIONS_BLOCK_RE.sub("", reply_text).strip()
-    executed_notes: list[str] = []
+    all_items: list[dict[str, Any]] = []
     for raw_block in matches:
         body = raw_block.strip()
         if body.startswith("```"):
@@ -737,37 +903,17 @@ def _extract_and_run_chat_actions(
             logger.warning("[AgentHub:%s] Gagal parse AGENT_ACTIONS JSON: %s", agent_id, exc)
             continue
         items = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
-        for act in items[:8]:
-            if not isinstance(act, dict):
-                continue
-            try:
-                note = _execute_single_action(
-                    agent_id=agent_id,
-                    act=act,
-                    settings=settings,
-                    storage=storage,
-                    mt5_live=mt5_live,
-                    gemini=gemini,
-                )
-                if note:
-                    executed_notes.append(note)
-            except Exception as exc:
-                logger.warning("[AgentHub:%s] Action %s error: %s", agent_id, act.get("type"), exc)
+        all_items.extend(it for it in items if isinstance(it, dict))
 
-    if executed_notes:
-        try:
-            storage.save_agent_report(
-                agent_id=agent_id,
-                kind="ACTION",
-                stance="NEUTRAL",
-                conviction=1.0,
-                headline=" | ".join(executed_notes)[:300],
-                payload={"actions": executed_notes},
-            )
-        except Exception:
-            pass
-        summary_block = "✅ **Perubahan Diterapkan Langsung:**\n" + "\n".join(f"- {n}" for n in executed_notes)
-        cleaned_text = f"{cleaned_text}\n\n{summary_block}".strip()
+    executed_notes = _apply_chat_action_items(
+        agent_id=agent_id,
+        items=all_items,
+        settings=settings,
+        storage=storage,
+        mt5_live=mt5_live,
+        gemini=gemini,
+    )
+    cleaned_text = _append_action_summary(cleaned_text, executed_notes)
     return cleaned_text, executed_notes
 
 
@@ -964,6 +1110,26 @@ def chat_with_agent(
         reply_text = _fallback_agent_reply(
             agent_id, text, ctx, action_note=action_note
         )
+
+    inferred_items = _infer_news_blackout_actions(
+        agent_id=agent_id,
+        user_message=text,
+        current_mode=str(ctx.get("trading_mode") or settings.default_trading_mode),
+        storage=storage,
+    )
+    if inferred_items:
+        fallback_notes = _apply_chat_action_items(
+            agent_id=agent_id,
+            items=inferred_items,
+            settings=settings,
+            storage=storage,
+            mt5_live=mt5_live,
+            gemini=gemini,
+        )
+        if fallback_notes:
+            prev_notes = list(action_meta.get("actions_applied") or [])
+            action_meta["actions_applied"] = prev_notes + fallback_notes
+            reply_text = _append_action_summary(reply_text, fallback_notes)
 
     action_meta["used_llm"] = used_llm
     assistant_msg = storage.save_agent_message(agent_id, "assistant", reply_text, meta=action_meta)
