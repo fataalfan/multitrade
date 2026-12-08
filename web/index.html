@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Multi Trade — XAUUSD Quant Desk</title>
   <link rel="icon" type="image/png" href="/assets/multi-trade-favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -34,6 +34,10 @@
       --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
     * { box-sizing: border-box; }
+    html, body {
+      max-width: 100%;
+      overflow-x: hidden;
+    }
     body {
       margin: 0;
       font-family: var(--sans);
@@ -43,6 +47,7 @@
       font-size: 13px;
       -webkit-font-smoothing: antialiased;
     }
+    .app-shell > * { min-width: 0; }
     .tabular, .kpi-val, .mono, table td, table th {
       font-variant-numeric: tabular-nums;
     }
@@ -271,6 +276,9 @@
     .grid-equal { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
     .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .grid-skill-split { display: grid; grid-template-columns: 0.95fr 1.45fr; gap: 12px; }
+    .grid-agent-ws { display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; margin-bottom: 12px; }
+    .grid-agent-chat { display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; }
 
     .card {
       background: var(--panel); border: 1px solid var(--border);
@@ -306,7 +314,7 @@
     th, td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
     th { color: var(--muted); font-weight: 600; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.5px; }
     tbody tr:hover { background: rgba(255,255,255,0.015); }
-    .scroll-box { max-height: 400px; overflow-y: auto; }
+    .scroll-box { max-height: 400px; overflow: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
     .empty { color: var(--muted); font-size: 12px; padding: 12px 0; }
     .pos-actions-cell { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
     .pos-save-btn { display: none; padding: 4px 9px; font-size: 11px; }
@@ -549,32 +557,132 @@
       width: 100%; padding: 7px 9px;
     }
 
+    .mobile-menu-btn, .mobile-brand-mini, .drawer-close-btn { display: none; }
+    .drawer-backdrop {
+      display: none; position: fixed; inset: 0; background: rgba(4, 7, 13, 0.72);
+      backdrop-filter: blur(2px); z-index: 75;
+    }
+    .mobile-bottom-nav { display: none; }
+
     @media (max-width: 1240px) {
       .topbar { flex-wrap: wrap; }
       .skill-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     @media (max-width: 1080px) {
-      .app-shell { grid-template-columns: 1fr; }
-      aside.sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
       .kpis, .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .grid-2, .grid-equal, .grid-3 { grid-template-columns: 1fr; }
+      .grid-2, .grid-equal, .grid-3, .grid-skill-split, .grid-agent-ws, .grid-agent-chat {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+    @media (max-width: 960px) {
+      .app-shell { grid-template-columns: minmax(0, 1fr); }
+      aside.sidebar {
+        position: fixed; top: 0; left: 0; bottom: 0; width: 268px; max-width: 82vw; height: 100dvh;
+        z-index: 80; transform: translateX(-108%); transition: transform 0.2s ease;
+        border-right: 1px solid var(--border-strong); box-shadow: 16px 0 40px rgba(0,0,0,0.65);
+      }
+      body.drawer-open aside.sidebar { transform: translateX(0); }
+      body.drawer-open .drawer-backdrop { display: block; }
+      .mobile-menu-btn, .mobile-brand-mini, .drawer-close-btn { display: inline-flex; }
+    }
+    @media (max-width: 768px) {
+      main.workspace { padding: 8px 10px calc(76px + env(safe-area-inset-bottom)); }
+      .topbar {
+        display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px;
+        padding-bottom: 9px; margin-bottom: 9px;
+      }
+      .topbar-left { width: 100%; justify-content: flex-start; gap: 6px; min-width: 0; }
+      .topbar-left .dd-wrap { flex: 1; min-width: 0; }
+      .topbar-left .dd-trigger { width: 100%; justify-content: space-between; overflow: hidden; }
+      #topbar-account-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .topbar-center {
+        width: 100%; justify-content: space-between; flex-wrap: wrap; gap: 6px;
+        padding: 6px 10px; border-radius: 9px; background: var(--panel);
+        border: 1px solid var(--border); font-size: 11px; white-space: normal;
+      }
+      .topbar-center .topbar-sep { display: none; }
+      .topbar-right {
+        width: 100%; flex-wrap: wrap; justify-content: flex-start; gap: 6px;
+      }
+      .topbar-right .seg-btn { padding: 4px 8px; font-size: 11px; }
+      .topbar-right .dd-trigger, #btn-pause { padding: 5px 8px; font-size: 11px; }
+      .dd-menu.open {
+        position: fixed; left: 10px !important; right: 10px !important; top: auto;
+        bottom: calc(70px + env(safe-area-inset-bottom)); min-width: 0; width: auto;
+        max-height: 68dvh; overflow-y: auto; z-index: 90;
+      }
+      .mobile-bottom-nav {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 65;
+        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+        background: rgba(10, 14, 23, 0.96); backdrop-filter: blur(10px);
+        border-top: 1px solid var(--border-strong);
+        padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); gap: 4px;
+      }
+      .mobile-tab-btn {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 3px; padding: 5px 4px; border: 0; border-radius: 8px;
+        background: transparent; color: var(--muted); font-size: 10.5px; font-weight: 500;
+        position: relative;
+      }
+      .mobile-tab-btn.active { color: var(--green-bright); background: rgba(18, 176, 125, 0.10); font-weight: 600; }
+      .mobile-tab-btn.active .ico { stroke: var(--green-bright); }
+      .mobile-tab-badge {
+        position: absolute; top: 2px; right: 14%; font-family: var(--mono); font-size: 9px;
+        padding: 0 4px; border-radius: 999px; background: rgba(18, 176, 125, 0.22); color: #6EE7B7;
+      }
+      .toast { left: 10px; right: 10px; bottom: calc(74px + env(safe-area-inset-bottom)); max-width: none; }
+      .subtabs { display: flex; width: 100%; overflow-x: auto; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; }
+      .subtab-btn { flex: 1 0 auto; white-space: nowrap; font-size: 11.5px; padding: 6px 10px; }
+      .card { padding: 11px 12px; border-radius: 10px; }
+      .canvas-wrap { height: 300px; }
+      .chart-hud { font-size: 9.5px; max-width: calc(100% - 16px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .cat-controls, .cat-param-grid, .acc-form-grid { grid-template-columns: minmax(0, 1fr); }
+      .chat-box { height: 270px; padding: 9px; }
+      .chat-msg { max-width: 94%; font-size: 12px; }
+      .chat-input-row input, .modal-card input[type="text"], .modal-card input[type="number"], .modal-card input[type="password"], .modal-card select {
+        font-size: 16px;
+      }
+      .modal-backdrop { padding: 8px; align-items: flex-end; }
+      .modal-card { padding: 14px; border-radius: 14px 14px 10px 10px; max-height: 90dvh; }
+      #bulk-sltp-bar { flex-direction: column; align-items: stretch !important; }
+      #bulk-sltp-bar > div { width: 100%; display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px !important; }
+      #bulk-sltp-bar > div > span:first-child { grid-column: 1 / -1; }
+      #bulk-sltp-bar select, #bulk-sltp-bar #btn-bulk-sltp { grid-column: 1 / -1; width: 100%; }
+      #bulk-sltp-bar .bt-field { width: 100%; justify-content: space-between; }
+      #bulk-sltp-bar .bt-field input { flex: 1; width: auto !important; min-width: 0; }
+      .cal-cell { height: 56px; padding: 4px; }
+      .cal-pnl { font-size: 10px; }
     }
     @media (max-width: 640px) {
-      .kpis, .grid-4, .bias-grid, .skill-strip { grid-template-columns: 1fr; }
+      .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .kpis .card { padding: 10px 11px; }
+      .kpi-val { font-size: clamp(15px, 4.4vw, 19px); word-break: break-word; }
+      .kpi-sub { font-size: 10.5px; }
+      .skill-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .skill-mini { padding: 8px 9px; }
+      .bias-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+      .bias-box { padding: 6px 2px; }
+      .bias-box .pill { font-size: 9.5px; padding: 2px 4px; }
     }
   </style>
 </head>
 <body>
+  <div class="drawer-backdrop" id="drawer-backdrop" onclick="closeMobileDrawer()"></div>
   <div class="app-shell">
-    <!-- PURE NAVIGATION SIDEBAR -->
+    <!-- PURE NAVIGATION SIDEBAR (SLIDE-OVER DRAWER ON MOBILE) -->
     <aside class="sidebar">
       <div>
-        <div class="brand">
-          <div class="brand-icon"><img src="/assets/multi-trade-mark.png" alt="Multi Trade" /></div>
-          <div>
-            <h1><span style="color:#E2E8F0;">MULTI</span><span style="color:#12B07D;">TRADE</span></h1>
-            <small id="sidebar-subtitle">XAUUSD QUANT DESK</small>
+        <div class="brand" style="justify-content:space-between;">
+          <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+            <div class="brand-icon"><img src="/assets/multi-trade-mark.png" alt="Multi Trade" /></div>
+            <div>
+              <h1><span style="color:#E2E8F0;">MULTI</span><span style="color:#12B07D;">TRADE</span></h1>
+              <small id="sidebar-subtitle">XAUUSD QUANT DESK</small>
+            </div>
           </div>
+          <button type="button" class="icon-btn drawer-close-btn" onclick="closeMobileDrawer()" aria-label="Tutup menu">
+            <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
         </div>
 
         <div style="margin-top:14px;">
@@ -640,6 +748,10 @@
       <!-- SLIM 1-LINE TOPBAR -->
       <div class="topbar">
         <div class="topbar-left">
+          <button type="button" class="icon-btn mobile-menu-btn" onclick="toggleMobileDrawer()" aria-label="Buka menu navigasi" style="border:1px solid var(--border-ctrl);background:var(--panel);padding:6px;border-radius:8px;">
+            <svg class="ico" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="brand-icon mobile-brand-mini" style="width:28px;height:28px;border-radius:7px;padding:3px;"><img src="/assets/multi-trade-mark.png" alt="MT" /></div>
           <div class="dd-wrap" id="dd-account-wrap">
             <button type="button" class="dd-trigger" id="topbar-account-btn" onclick="toggleDropdown('dd-account-menu', event)">
               <span class="dot" id="topbar-status-dot"></span>
@@ -665,7 +777,7 @@
         <div class="topbar-center">
           <span id="mt5-tick-info">Quote: -</span>
           <span class="pill amber" id="live-cooldown-pill" style="display:none;font-size:10.5px;padding:2px 7px;">Cooldown: -</span>
-          <span style="color:var(--border-strong);">|</span>
+          <span class="topbar-sep" style="color:var(--border-strong);">|</span>
           <span id="last-refresh" style="color:var(--muted);">-</span>
         </div>
 
@@ -1022,7 +1134,7 @@
           </div>
           <button type="button" style="white-space:nowrap;padding:4px 9px;font-size:11px;" onclick="selectAgent('technical_analyst');switchTab('agent', document.querySelector('[data-tab=agent]'))">Buka Laman Analyst</button>
         </div>
-        <section class="grid-2" style="grid-template-columns: 0.95fr 1.45fr;">
+        <section class="grid-skill-split">
           <div class="card">
             <h2>
               <span>Daftar Skill &amp; Performa Winrate</span>
@@ -1167,7 +1279,7 @@
         </div>
 
         <!-- DEDICATED PER-AGENT WORKSPACE & JOB FEED -->
-        <section class="grid-2" style="grid-template-columns: 1.15fr 1fr; margin-bottom:12px;">
+        <section class="grid-agent-ws">
           <div class="card" style="margin-bottom:0;">
             <h2>
               <span id="ws-agent-title">Laman Kerja Agent</span>
@@ -1191,7 +1303,7 @@
           </div>
         </section>
 
-        <section class="grid-2" style="grid-template-columns: 1.25fr 1fr;">
+        <section class="grid-agent-chat">
           <!-- INTERACTIVE CHAT WITH SELECTED AGENT -->
           <div class="card">
             <h2>
@@ -1405,7 +1517,7 @@
         <span class="kpi-sub">(OFF = semua mode berjalan tanpa supervisi CEO)</span>
       </label>
 
-      <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:12px;" id="master-profile-grid"></div>
+      <div class="grid-equal" id="master-profile-grid"></div>
 
       <div class="sec-title" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <span>Pengaturan Master per Skill (Opsional — kosongkan untuk ikut default mode)</span>
@@ -1438,7 +1550,7 @@
         <button onclick="closeGuardrailsModal()">Tutup</button>
       </div>
 
-      <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:12px;" id="guardrails-form-grid"></div>
+      <div class="grid-equal" id="guardrails-form-grid"></div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:14px;">
         <button type="button" class="danger" onclick="resetGuardrailsSettings()">Reset ke Default .env</button>
@@ -1462,7 +1574,7 @@
 
       <div id="cost-live-summary" class="banner ok" style="margin-bottom:12px;">Memuat biaya hari ini...</div>
 
-      <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:12px;">
+      <div class="grid-equal">
         <div class="card" style="margin:0;">
           <h2><span>Aturan Budget &amp; Trigger</span></h2>
           <label class="cat-param-item"><span>Aktifkan Cost Governor</span><input type="checkbox" id="cg-enabled" /></label>
@@ -1487,6 +1599,27 @@
       </div>
     </div>
   </div>
+
+  <!-- MOBILE STICKY BOTTOM NAVIGATION -->
+  <nav class="mobile-bottom-nav" aria-label="Navigasi Mobile">
+    <button type="button" class="mobile-tab-btn active" data-tab="dashboard" onclick="switchTab('dashboard', this)">
+      <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+      <span>Dashboard</span>
+      <span class="mobile-tab-badge" id="mb-badge-open-pos">0</span>
+    </button>
+    <button type="button" class="mobile-tab-btn" data-tab="skill" onclick="switchTab('skill', this)">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/><circle cx="12" cy="12" r="3"/></svg>
+      <span>Skill</span>
+    </button>
+    <button type="button" class="mobile-tab-btn" data-tab="tradelog" onclick="switchTab('tradelog', this)">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+      <span>Trade Log</span>
+    </button>
+    <button type="button" class="mobile-tab-btn" data-tab="agent" onclick="switchTab('agent', this)">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      <span>Tim Agent</span>
+    </button>
+  </nav>
 
   <div class="toast" id="toast"></div>
 
@@ -1558,13 +1691,25 @@
       ]
     };
 
+    function toggleMobileDrawer(forceState = null) {
+      const next = forceState !== null ? !!forceState : !document.body.classList.contains("drawer-open");
+      document.body.classList.toggle("drawer-open", next);
+    }
+
+    function closeMobileDrawer() {
+      document.body.classList.remove("drawer-open");
+    }
+
     function switchTab(tabName, btnEl) {
       document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
-      document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".nav-btn, .mobile-tab-btn").forEach(b => {
+        b.classList.toggle("active", b.getAttribute("data-tab") === tabName);
+      });
       const pane = document.getElementById(`tab-${tabName}`);
       if (pane) pane.classList.add("active");
-      if (btnEl) btnEl.classList.add("active");
+      if (btnEl && !btnEl.getAttribute("data-tab")) btnEl.classList.add("active");
       localStorage.setItem("mt5_active_tab", tabName);
+      closeMobileDrawer();
       if (tabName === "dashboard") {
         loadMarketChart();
         if (document.getElementById("sub-dash-recap").classList.contains("active")) loadPnlRecap();
@@ -2089,6 +2234,7 @@
     }
 
     async function openGuardrailsModal() {
+      closeMobileDrawer();
       document.getElementById("guardrails-modal").classList.add("open");
       try {
         const res = await apiFetch("/api/guardrails");
@@ -2658,6 +2804,11 @@
         accountType = String(pulse.account_type || accountType).toUpperCase();
         _renderTopbarAndPauseState(pulse.paused, pulse.scheduler);
         document.getElementById("badge-open-pos").textContent = openPositions.length;
+        const mbBadge = document.getElementById("mb-badge-open-pos");
+        if (mbBadge) {
+          mbBadge.textContent = openPositions.length;
+          mbBadge.style.display = openPositions.length > 0 ? "inline-flex" : "none";
+        }
         if (!wsTickActive) {
           _renderLiveQuote(mt5.connected ? mt5.market : null);
           document.getElementById("last-refresh").textContent = "Sync: " + new Date().toLocaleTimeString("id-ID");
@@ -2740,6 +2891,11 @@
       // Sidebar nav badges
       const openPositions = mt5.open_positions || [];
       document.getElementById("badge-open-pos").textContent = openPositions.length;
+      const mbBadgeAll = document.getElementById("mb-badge-open-pos");
+      if (mbBadgeAll) {
+        mbBadgeAll.textContent = openPositions.length;
+        mbBadgeAll.style.display = openPositions.length > 0 ? "inline-flex" : "none";
+      }
       document.getElementById("badge-skills-count").textContent = (data.skill_categories || []).filter(c => c.enabled).length;
       const dailyStats = data.daily_trade_log_stats || null;
       const dailyCount = dailyStats ? Number(dailyStats.total_cycles ?? 0) : (data.cycles || []).length;
