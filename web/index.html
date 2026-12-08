@@ -664,6 +664,7 @@
 
         <div class="topbar-center">
           <span id="mt5-tick-info">Quote: -</span>
+          <span class="pill amber" id="live-cooldown-pill" style="display:none;font-size:10.5px;padding:2px 7px;">Cooldown: -</span>
           <span style="color:var(--border-strong);">|</span>
           <span id="last-refresh" style="color:var(--muted);">-</span>
         </div>
@@ -1495,6 +1496,14 @@
     let skillEditMode = false;
     let showAllSkills = false;
     let latestOverview = null;
+    let overviewInFlight = false;
+    let pulseInFlight = false;
+    let chartInFlight = false;
+    let tickWs = null;
+    let wsTickActive = false;
+    let lastPulsePosCount = null;
+    let tvLastBar = null;
+    let cooldownState = { active: false, endsAtMs: 0, totalSeconds: 0, mode: "AGGRESSIVE" };
     let latestCategories = [];
     let latestSkillPerf = {};
     let latestLessons = [];
@@ -2427,17 +2436,257 @@
     }
 
     async function loadOverview() {
+      if (overviewInFlight) return;
+      overviewInFlight = true;
       try {
         const data = await apiFetch("/api/overview");
         latestOverview = data;
+        lastPulsePosCount = ((data.mt5_live && data.mt5_live.open_positions) || []).length;
         renderAll(data);
-        document.getElementById("last-refresh").textContent = "Sync: " + new Date().toLocaleTimeString("id-ID");
+        if (!wsTickActive) {
+          document.getElementById("last-refresh").textContent = "Sync: " + new Date().toLocaleTimeString("id-ID");
+        }
       } catch (err) {
         const stTxt = document.getElementById("topbar-status-text");
         const stDot = document.getElementById("topbar-status-dot");
         if (stTxt) stTxt.textContent = "ERROR";
         if (stDot) stDot.className = "dot red";
         showToast(err.message, true);
+      } finally {
+        overviewInFlight = false;
+      }
+    }
+
+    function _renderLiveQuote(market) {
+      const el = document.getElementById("mt5-tick-info");
+      if (!el) return;
+      if (market && market.bid !== undefined && market.ask !== undefined) {
+        const d = Number(market.digits || 2);
+        const bidTxt = Number(market.bid).toFixed(d);
+        const askTxt = Number(market.ask).toFixed(d);
+        const sym = market.symbol || (latestOverview && latestOverview.config && latestOverview.config.symbol) || "XAUUSD";
+        const sp = market.spread_points ?? "-";
+        el.innerHTML =
+          `<b>${escapeHtml(sym)}</b> Bid <span class="pos">${bidTxt}</span> / Ask <span class="neg">${askTxt}</span> <span style="color:var(--muted);">(${sp}p)</span>`;
+      } else {
+        el.textContent = "Quote: MT5 Offline";
+      }
+    }
+
+    function _syncCooldownFromServer(cd) {
+      if (!cd || !cd.active || Number(cd.remaining_seconds || 0) <= 0) {
+        cooldownState = {
+          active: false,
+          endsAtMs: 0,
+          totalSeconds: Number((cd && cd.total_seconds) || 0),
+          mode: String((cd && cd.mode) || "AGGRESSIVE"),
+        };
+      } else {
+        const rem = Math.max(1, Number(cd.remaining_seconds || 0));
+        cooldownState = {
+          active: true,
+          endsAtMs: Date.now() + rem * 1000,
+          totalSeconds: Number(cd.total_seconds || rem),
+          mode: String(cd.mode || "AGGRESSIVE"),
+        };
+      }
+      _renderCooldownCountdown();
+    }
+
+    function _renderCooldownCountdown() {
+      const pill = document.getElementById("live-cooldown-pill");
+      if (!cooldownState.active) {
+        if (pill) pill.style.display = "none";
+        return;
+      }
+      const rem = Math.max(0, Math.ceil((cooldownState.endsAtMs - Date.now()) / 1000));
+      if (rem <= 0) {
+        cooldownState.active = false;
+        if (pill) pill.style.display = "none";
+        loadLivePulse();
+        loadOverview();
+        return;
+      }
+      if (pill) {
+        pill.textContent = `Cooldown ${rem}s/${cooldownState.totalSeconds}s`;
+        pill.style.display = "inline-flex";
+      }
+      const rTxt = document.getElementById("readiness-text");
+      if (rTxt && rTxt.textContent && /Cooldown/i.test(rTxt.textContent)) {
+        const label = cooldownState.mode === "AGGRESSIVE"
+          ? `Status Agresif: Cooldown agresif aktif (${rem}s / ${cooldownState.totalSeconds}s).`
+          : `Cooldown Mode Konservatif aktif (${rem}s / ${cooldownState.totalSeconds}s).`;
+        rTxt.innerHTML = `<b style="color:var(--white);">Catatan Sistem:</b> ${escapeHtml(label)}`;
+      }
+    }
+
+    function _renderTopbarAndPauseState(paused, sched) {
+      currentPaused = !!paused;
+      const stDot = document.getElementById("topbar-status-dot");
+      const stTxt = document.getElementById("topbar-status-text");
+      if (currentPaused) {
+        if (stDot) stDot.className = "dot amber";
+        if (stTxt) stTxt.textContent = "PAUSED";
+      } else if (sched && sched.online) {
+        if (stDot) stDot.className = "dot green";
+        if (stTxt) stTxt.textContent = "ONLINE";
+      } else {
+        if (stDot) stDot.className = "dot red";
+        if (stTxt) stTxt.textContent = "OFF";
+      }
+      const btnPause = document.getElementById("btn-pause");
+      if (btnPause) {
+        btnPause.textContent = currentPaused ? "Resume Trading" : "Pause Trading";
+        btnPause.className = currentPaused ? "success" : "danger";
+      }
+    }
+
+    function _renderReadinessBanner(notes, hasNews, symbol) {
+      const banner = document.getElementById("readiness-banner");
+      const detailBtn = document.getElementById("readiness-detail-btn");
+      const bIcon = document.getElementById("readiness-icon");
+      const list = Array.isArray(notes) ? notes : [];
+      if (list.length) {
+        banner.className = "banner warn";
+        if (bIcon) bIcon.style.stroke = "var(--amber)";
+        document.getElementById("readiness-text").innerHTML = `<b style="color:var(--white);">Catatan Sistem:</b> ${escapeHtml(list[0])}${list.length > 1 ? ` (+${list.length - 1} lainnya)` : ""}`;
+        if (detailBtn) detailBtn.style.display = "inline-flex";
+      } else {
+        banner.className = "banner ok";
+        if (bIcon) bIcon.style.stroke = "var(--green)";
+        document.getElementById("readiness-text").innerHTML = `<b style="color:var(--white);">System Ready:</b> Semua agent aktif pada ${escapeHtml(symbol || "XAUUSD")}.`;
+        if (detailBtn) detailBtn.style.display = hasNews ? "inline-flex" : "none";
+      }
+    }
+
+    function _renderKpisAndPeriods(acc, pnl, cfgLike) {
+      const hasPnlData = Boolean(acc || pnl);
+      const safePnl = pnl || {};
+      const eqVal = acc ? acc.equity : (pnl ? safePnl.equity : null);
+      const balVal = acc ? acc.balance : (pnl ? safePnl.balance : null);
+      document.getElementById("kpi-currency").textContent = hasPnlData
+        ? `${accountCurrency} · ${accountType}`
+        : accountType;
+      document.getElementById("kpi-equity").textContent = fmtMoney(eqVal, false);
+      const usdEquiv = (accountIsCent && balVal !== null && balVal !== undefined && !Number.isNaN(Number(balVal)))
+        ? ` (≈ $${(Number(balVal) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD)`
+        : "";
+      document.getElementById("kpi-balance").textContent = `Balance: ${fmtMoney(balVal, false)}${usdEquiv}`;
+
+      const periodsMap = safePnl.periods || {};
+      const periodMeta = {
+        daily: { label: "Harian", pnlTitle: "PnL Harian", wrTitle: "Win Rate & PF (Harian)", subLabel: "Realized Hari Ini", skillLabel: "WR Harian" },
+        weekly: { label: "Mingguan", pnlTitle: "PnL Mingguan", wrTitle: "Win Rate & PF (Mingguan)", subLabel: "Realized Minggu Ini", skillLabel: "WR Mingguan" },
+        monthly: { label: "Bulanan", pnlTitle: "PnL Bulanan", wrTitle: "Win Rate & PF (Bulanan)", subLabel: "Realized Bulan Ini", skillLabel: "WR Bulanan" },
+      }[selectedDashboardPeriod] || { label: "Harian", pnlTitle: "PnL Harian", wrTitle: "Win Rate & PF (Harian)", subLabel: "Realized Hari Ini", skillLabel: "WR Harian" };
+
+      const periodFallback = {
+        net_pnl: safePnl.daily_realized_pnl ?? 0,
+        floating_pnl: safePnl.floating_pnl ?? 0,
+        total_pnl: safePnl.daily_total_pnl ?? 0,
+        win_rate_pct: safePnl.win_rate_pct ?? 0,
+        profit_factor: safePnl.profit_factor ?? 0,
+        total_trades: safePnl.total_closed_trades ?? 0,
+        wins: 0,
+        losses: 0,
+      };
+      const pStats = periodsMap[selectedDashboardPeriod] || periodFallback;
+
+      const tzOff = Number(cfgLike.tz_offset_hours ?? 7);
+      const tzOffLabel = `UTC${tzOff >= 0 ? "+" : ""}${tzOff}`;
+      const todayLabel = safePnl.today_date ? safePnl.today_date : new Date().toISOString().slice(0, 10);
+      const periodDesc = selectedDashboardPeriod === "daily"
+        ? `Harian · ${todayLabel} (${tzOffLabel})`
+        : (selectedDashboardPeriod === "weekly" ? `Mingguan (Senin–${todayLabel})` : `Bulanan (${todayLabel.slice(0, 7)})`);
+      const pmEl = document.getElementById("dash-period-meta");
+      if (pmEl) pmEl.textContent = periodDesc;
+      const ptEl = document.getElementById("kpi-pnl-title");
+      if (ptEl) ptEl.textContent = periodMeta.pnlTitle;
+      const wtEl = document.getElementById("kpi-wr-title");
+      if (wtEl) wtEl.textContent = periodMeta.wrTitle;
+      const skTitleEl = document.getElementById("dash-skill-winrate-title");
+      if (skTitleEl) skTitleEl.textContent = `Skill Winrate (${periodMeta.label} & Total)`;
+
+      const shownPnl = hasPnlData ? (pStats.total_pnl ?? (Number(pStats.net_pnl || 0) + Number(safePnl.floating_pnl || 0))) : null;
+      const dEl = document.getElementById("kpi-daily-pnl");
+      dEl.textContent = fmtMoney(shownPnl, true);
+      dEl.className = "kpi-val " + (shownPnl > 0 ? "pos" : shownPnl < 0 ? "neg" : "");
+      document.getElementById("kpi-floating").textContent = hasPnlData
+        ? `${periodMeta.subLabel}: ${fmtMoney(pStats.net_pnl ?? 0, true)} · Floating: ${fmtMoney(safePnl.floating_pnl ?? 0, true)}`
+        : "Menunggu koneksi MT5...";
+
+      const maxDd = Number(cfgLike.max_daily_loss_pct || 5);
+      const dd = Number(safePnl.daily_drawdown_pct ?? 0);
+      document.getElementById("kpi-dd").textContent = `${dd.toFixed(2)}%`;
+      document.getElementById("kpi-dd-limit").textContent = `Batas Kill-Switch: ${maxDd}%`;
+      const ddPct = Math.min(100, (dd / Math.max(0.1, maxDd)) * 100);
+      const ddBar = document.getElementById("dd-bar");
+      ddBar.style.width = `${ddPct}%`;
+      ddBar.style.background = ddPct >= 80 ? "var(--red)" : ddPct >= 50 ? "var(--amber)" : "var(--green)";
+
+      document.getElementById("kpi-wr").textContent = `${Number(pStats.win_rate_pct ?? 0).toFixed(1)}%`;
+      const wlNote = (pStats.wins !== undefined && pStats.losses !== undefined)
+        ? ` (${pStats.wins}W/${pStats.losses}L)`
+        : "";
+      document.getElementById("kpi-pf").textContent =
+        `PF: ${Number(pStats.profit_factor ?? 0).toFixed(2)} · Closed: ${pStats.total_trades ?? 0} trades${wlNote}`;
+    }
+
+    async function loadLivePulse() {
+      if (pulseInFlight || !latestOverview) return;
+      pulseInFlight = true;
+      try {
+        const pulse = await apiFetch("/api/live-pulse");
+        const mt5 = pulse.mt5_live || {};
+        const openPositions = mt5.open_positions || [];
+        if (latestOverview) {
+          latestOverview.readiness_notes = pulse.readiness_notes || [];
+          latestOverview.cooldown = pulse.cooldown || null;
+          latestOverview.scheduler = pulse.scheduler || latestOverview.scheduler;
+          latestOverview.pnl = pulse.pnl || latestOverview.pnl;
+          if (!latestOverview.mt5_live) latestOverview.mt5_live = {};
+          latestOverview.mt5_live.connected = mt5.connected;
+          latestOverview.mt5_live.error = mt5.error;
+          latestOverview.mt5_live.account = mt5.account;
+          latestOverview.mt5_live.open_positions = openPositions;
+          if (!wsTickActive && mt5.market) {
+            latestOverview.mt5_live.market = { ...(latestOverview.mt5_live.market || {}), ...mt5.market };
+          }
+        }
+        accountCurrency = String(pulse.currency || accountCurrency).toUpperCase();
+        accountIsCent = Boolean(pulse.is_cent);
+        accountType = String(pulse.account_type || accountType).toUpperCase();
+        _renderTopbarAndPauseState(pulse.paused, pulse.scheduler);
+        document.getElementById("badge-open-pos").textContent = openPositions.length;
+        if (!wsTickActive) {
+          _renderLiveQuote(mt5.connected ? mt5.market : null);
+          document.getElementById("last-refresh").textContent = "Sync: " + new Date().toLocaleTimeString("id-ID");
+        }
+        _renderReadinessBanner(
+          pulse.readiness_notes || [],
+          Boolean(latestOverview && latestOverview.news),
+          pulse.symbol
+        );
+        _syncCooldownFromServer(pulse.cooldown);
+        _renderKpisAndPeriods(mt5.account, pulse.pnl, {
+          tz_offset_hours: pulse.tz_offset_hours,
+          max_daily_loss_pct: pulse.max_daily_loss_pct,
+        });
+        renderOpenPositions(openPositions);
+
+        if (lastPulsePosCount !== null && lastPulsePosCount !== openPositions.length) {
+          lastPulsePosCount = openPositions.length;
+          loadOverview();
+          if (document.getElementById("tab-dashboard").classList.contains("active")) {
+            loadMarketChart();
+          }
+        } else {
+          lastPulsePosCount = openPositions.length;
+        }
+      } catch (_) {
+        // Silent retry on next 1s tick
+      } finally {
+        pulseInFlight = false;
       }
     }
 
@@ -2474,18 +2723,7 @@
       document.getElementById("btn-mode-conservative").className = "seg-btn" + (tMode === "CONSERVATIVE" ? " active-cons" : "");
 
       // Topbar status dot + sidebar footer MT5 status
-      const stDot = document.getElementById("topbar-status-dot");
-      const stTxt = document.getElementById("topbar-status-text");
-      if (currentPaused) {
-        if (stDot) stDot.className = "dot amber";
-        if (stTxt) stTxt.textContent = "PAUSED";
-      } else if (sched.online) {
-        if (stDot) stDot.className = "dot green";
-        if (stTxt) stTxt.textContent = "ONLINE";
-      } else {
-        if (stDot) stDot.className = "dot red";
-        if (stTxt) stTxt.textContent = "OFF";
-      }
+      _renderTopbarAndPauseState(cfg.paused, sched);
 
       const currBadge = accountIsCent ? `${accountCurrency} CENT` : accountCurrency;
       const sideMt5Dot = document.getElementById("side-mt5-dot");
@@ -2499,11 +2737,7 @@
       const sideGuard = document.getElementById("sidebar-guardrails");
       if (sideGuard) sideGuard.textContent = `Risk ${cfg.risk_per_trade_pct}% · DD ${cfg.max_daily_loss_pct}% · Spread ${cfg.max_spread_points}p`;
 
-      // Topbar permanent Kill-Switch + sidebar nav badges
-      const btnPause = document.getElementById("btn-pause");
-      btnPause.textContent = currentPaused ? "Resume Trading" : "Pause Trading";
-      btnPause.className = currentPaused ? "success" : "danger";
-
+      // Sidebar nav badges
       const openPositions = mt5.open_positions || [];
       document.getElementById("badge-open-pos").textContent = openPositions.length;
       document.getElementById("badge-skills-count").textContent = (data.skill_categories || []).filter(c => c.enabled).length;
@@ -2516,100 +2750,15 @@
       }
       document.getElementById("badge-agents-count").textContent = latestAgents.length;
 
-      // 1-line Alert Strip + Detail trigger
-      const notes = data.readiness_notes || [];
-      const banner = document.getElementById("readiness-banner");
-      const detailBtn = document.getElementById("readiness-detail-btn");
-      const bIcon = document.getElementById("readiness-icon");
-      if (notes.length) {
-        banner.className = "banner warn";
-        if (bIcon) bIcon.style.stroke = "var(--amber)";
-        document.getElementById("readiness-text").innerHTML = `<b style="color:var(--white);">Catatan Sistem:</b> ${escapeHtml(notes[0])}${notes.length > 1 ? ` (+${notes.length - 1} lainnya)` : ""}`;
-        if (detailBtn) detailBtn.style.display = "inline-flex";
-      } else {
-        banner.className = "banner ok";
-        if (bIcon) bIcon.style.stroke = "var(--green)";
-        document.getElementById("readiness-text").innerHTML = `<b style="color:var(--white);">System Ready:</b> Semua agent aktif pada ${escapeHtml(cfg.symbol)}.`;
-        if (detailBtn) detailBtn.style.display = data.news ? "inline-flex" : "none";
-      }
-
-      if (mt5.connected && mt5.market) {
-        const m = mt5.market;
-        document.getElementById("mt5-tick-info").innerHTML =
-          `<b>${escapeHtml(m.symbol)}</b> Bid <span class="pos">${m.bid}</span> / Ask <span class="neg">${m.ask}</span> <span style="color:var(--muted);">(${m.spread_points}p)</span>`;
-      } else {
-        document.getElementById("mt5-tick-info").textContent = "Quote: MT5 Offline";
+      // 1-line Alert Strip + Cooldown + Live Quote
+      _renderReadinessBanner(data.readiness_notes || [], Boolean(data.news), cfg.symbol);
+      _syncCooldownFromServer(data.cooldown || null);
+      if (!wsTickActive) {
+        _renderLiveQuote(mt5.connected ? mt5.market : null);
       }
 
       // KPIs
-      const acc = mt5.account;
-      const hasPnlData = Boolean(acc || data.pnl);
-      const eqVal = acc ? acc.equity : (data.pnl ? pnl.equity : null);
-      const balVal = acc ? acc.balance : (data.pnl ? pnl.balance : null);
-      document.getElementById("kpi-currency").textContent = hasPnlData
-        ? `${accountCurrency} · ${accountType}`
-        : accountType;
-      document.getElementById("kpi-equity").textContent = fmtMoney(eqVal, false);
-      const usdEquiv = (accountIsCent && balVal !== null && balVal !== undefined && !Number.isNaN(Number(balVal)))
-        ? ` (≈ $${(Number(balVal) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD)`
-        : "";
-      document.getElementById("kpi-balance").textContent = `Balance: ${fmtMoney(balVal, false)}${usdEquiv}`;
-
-      const periodsMap = (pnl && pnl.periods) || {};
-      const periodMeta = {
-        daily: { label: "Harian", pnlTitle: "PnL Harian", wrTitle: "Win Rate & PF (Harian)", subLabel: "Realized Hari Ini", skillLabel: "WR Harian" },
-        weekly: { label: "Mingguan", pnlTitle: "PnL Mingguan", wrTitle: "Win Rate & PF (Mingguan)", subLabel: "Realized Minggu Ini", skillLabel: "WR Mingguan" },
-        monthly: { label: "Bulanan", pnlTitle: "PnL Bulanan", wrTitle: "Win Rate & PF (Bulanan)", subLabel: "Realized Bulan Ini", skillLabel: "WR Bulanan" },
-      }[selectedDashboardPeriod] || { label: "Harian", pnlTitle: "PnL Harian", wrTitle: "Win Rate & PF (Harian)", subLabel: "Realized Hari Ini", skillLabel: "WR Harian" };
-
-      const periodFallback = {
-        net_pnl: pnl.daily_realized_pnl ?? 0,
-        floating_pnl: pnl.floating_pnl ?? 0,
-        total_pnl: pnl.daily_total_pnl ?? 0,
-        win_rate_pct: pnl.win_rate_pct ?? 0,
-        profit_factor: pnl.profit_factor ?? 0,
-        total_trades: pnl.total_closed_trades ?? 0,
-        wins: 0,
-        losses: 0,
-      };
-      const pStats = periodsMap[selectedDashboardPeriod] || periodFallback;
-
-      const tzOffLabel = `UTC${Number(cfg.tz_offset_hours ?? 7) >= 0 ? "+" : ""}${cfg.tz_offset_hours ?? 7}`;
-      const todayLabel = (pnl && pnl.today_date) ? pnl.today_date : new Date().toISOString().slice(0, 10);
-      const periodDesc = selectedDashboardPeriod === "daily"
-        ? `Harian · ${todayLabel} (${tzOffLabel})`
-        : (selectedDashboardPeriod === "weekly" ? `Mingguan (Senin–${todayLabel})` : `Bulanan (${todayLabel.slice(0, 7)})`);
-      const pmEl = document.getElementById("dash-period-meta");
-      if (pmEl) pmEl.textContent = periodDesc;
-      const ptEl = document.getElementById("kpi-pnl-title");
-      if (ptEl) ptEl.textContent = periodMeta.pnlTitle;
-      const wtEl = document.getElementById("kpi-wr-title");
-      if (wtEl) wtEl.textContent = periodMeta.wrTitle;
-      const skTitleEl = document.getElementById("dash-skill-winrate-title");
-      if (skTitleEl) skTitleEl.textContent = `Skill Winrate (${periodMeta.label} & Total)`;
-
-      const shownPnl = hasPnlData ? (pStats.total_pnl ?? (Number(pStats.net_pnl || 0) + Number(pnl.floating_pnl || 0))) : null;
-      const dEl = document.getElementById("kpi-daily-pnl");
-      dEl.textContent = fmtMoney(shownPnl, true);
-      dEl.className = "kpi-val " + (shownPnl > 0 ? "pos" : shownPnl < 0 ? "neg" : "");
-      document.getElementById("kpi-floating").textContent = hasPnlData
-        ? `${periodMeta.subLabel}: ${fmtMoney(pStats.net_pnl ?? 0, true)} · Floating: ${fmtMoney(pnl.floating_pnl ?? 0, true)}`
-        : "Menunggu koneksi MT5...";
-
-      const dd = Number(pnl.daily_drawdown_pct ?? 0);
-      document.getElementById("kpi-dd").textContent = `${dd.toFixed(2)}%`;
-      document.getElementById("kpi-dd-limit").textContent = `Batas Kill-Switch: ${cfg.max_daily_loss_pct}%`;
-      const ddPct = Math.min(100, (dd / Math.max(0.1, cfg.max_daily_loss_pct)) * 100);
-      const ddBar = document.getElementById("dd-bar");
-      ddBar.style.width = `${ddPct}%`;
-      ddBar.style.background = ddPct >= 80 ? "var(--red)" : ddPct >= 50 ? "var(--amber)" : "var(--green)";
-
-      document.getElementById("kpi-wr").textContent = `${Number(pStats.win_rate_pct ?? 0).toFixed(1)}%`;
-      const wlNote = (pStats.wins !== undefined && pStats.losses !== undefined)
-        ? ` (${pStats.wins}W/${pStats.losses}L)`
-        : "";
-      document.getElementById("kpi-pf").textContent =
-        `PF: ${Number(pStats.profit_factor ?? 0).toFixed(2)} · Closed: ${pStats.total_trades ?? 0} trades${wlNote}`;
+      _renderKpisAndPeriods(mt5.account, pnl, cfg);
 
       // Dashboard Skill Winrate Strip
       renderDashboardSkillStrip(data.skill_categories || [], latestSkillPerf);
@@ -2757,20 +2906,52 @@
         tbody.innerHTML = `<tr><td colspan="9" class="empty">Tidak ada posisi terbuka saat ini.</td></tr>`;
         return;
       }
+      const existingRows = Array.from(tbody.querySelectorAll("tr[data-ticket]"));
+      const sameOrder = existingRows.length === positions.length
+        && existingRows.every((r, idx) => String(r.getAttribute("data-ticket")) === String(positions[idx].ticket));
+
+      if (sameOrder) {
+        positions.forEach(p => {
+          const pnlVal = Number(p.profit || 0) + Number(p.swap || 0);
+          const nowEl = document.getElementById(`pos-now-${p.ticket}`);
+          const pnlEl = document.getElementById(`pos-pnl-${p.ticket}`);
+          const slEl = document.getElementById(`sl-${p.ticket}`);
+          const tpEl = document.getElementById(`tp-${p.ticket}`);
+          const saveBtn = document.getElementById(`pos-save-${p.ticket}`);
+          const isDirty = saveBtn && saveBtn.classList.contains("dirty");
+          if (nowEl) nowEl.textContent = Number(p.price_current || p.price_open).toFixed(2);
+          if (pnlEl) {
+            pnlEl.textContent = fmtMoney(pnlVal, true);
+            pnlEl.className = `mono ${pnlVal >= 0 ? "pos" : "neg"}`;
+          }
+          if (!isDirty && slEl && document.activeElement !== slEl) {
+            const nextSl = Number(p.sl || 0).toFixed(2);
+            slEl.dataset.orig = nextSl;
+            slEl.value = nextSl;
+          }
+          if (!isDirty && tpEl && document.activeElement !== tpEl) {
+            const nextTp = Number(p.tp || 0).toFixed(2);
+            tpEl.dataset.orig = nextTp;
+            tpEl.value = nextTp;
+          }
+        });
+        return;
+      }
+
       tbody.innerHTML = positions.map(p => {
         const pnlVal = Number(p.profit || 0) + Number(p.swap || 0);
         const slVal = Number(p.sl || 0).toFixed(2);
         const tpVal = Number(p.tp || 0).toFixed(2);
         return `
-          <tr>
+          <tr data-ticket="${p.ticket}">
             <td class="mono">#${p.ticket}</td>
             <td><span class="pill ${p.type === "BUY" ? "green" : "red"}">${escapeHtml(p.type)}</span></td>
             <td class="mono">${Number(p.volume).toFixed(2)}</td>
             <td class="mono">${Number(p.price_open).toFixed(2)}</td>
-            <td class="mono">${Number(p.price_current || p.price_open).toFixed(2)}</td>
+            <td class="mono" id="pos-now-${p.ticket}">${Number(p.price_current || p.price_open).toFixed(2)}</td>
             <td><input class="sl-tp" type="number" step="0.01" id="sl-${p.ticket}" data-orig="${slVal}" value="${slVal}" oninput="markPosDirty(${p.ticket})" /></td>
             <td><input class="sl-tp" type="number" step="0.01" id="tp-${p.ticket}" data-orig="${tpVal}" value="${tpVal}" oninput="markPosDirty(${p.ticket})" /></td>
-            <td class="mono ${pnlVal >= 0 ? "pos" : "neg"}">${fmtMoney(pnlVal, true)}</td>
+            <td class="mono ${pnlVal >= 0 ? "pos" : "neg"}" id="pos-pnl-${p.ticket}">${fmtMoney(pnlVal, true)}</td>
             <td>
               <div class="pos-actions-cell">
                 <button class="pos-save-btn" id="pos-save-${p.ticket}" onclick="modifyPosition(${p.ticket})">Save</button>
@@ -4058,11 +4239,15 @@
     })();
 
     async function loadMarketChart() {
+      if (chartInFlight) return;
+      chartInFlight = true;
       try {
         latestChartData = await apiFetch(`/api/chart?tf=${encodeURIComponent(activeChartTf)}&bars=90`);
         drawMarketChart();
       } catch (err) {
         document.getElementById("chart-hud").textContent = `Chart error: ${err.message}`;
+      } finally {
+        chartInFlight = false;
       }
     }
 
@@ -4339,11 +4524,95 @@
       }
 
       const lastC = cleanCandles[cleanCandles.length - 1];
+      tvLastBar = { ...lastC };
       const tm = new Date(lastC.time * 1000).toISOString().slice(11, 16);
       if (hud) {
         hud.textContent = `${d.symbol} ${d.timeframe} ${tm} UTC | O ${lastC.open.toFixed(digits)} H ${lastC.high.toFixed(digits)} L ${lastC.low.toFixed(digits)} C ${lastC.close.toFixed(digits)}`;
       }
       requestAnimationFrame(_drawTvZoneBoxes);
+    }
+
+    function _tfSeconds(tf) {
+      const m = { M1: 60, M5: 300, M15: 900, H1: 3600, H4: 14400 };
+      return m[String(tf || "M1").toUpperCase()] || 60;
+    }
+
+    function _applyLiveTickToChart(msg) {
+      if (!tvCandleSeries || !tvLastBar || !latestChartData || !latestChartData.connected) return;
+      const px = Number(msg.bid);
+      if (!Number.isFinite(px) || px <= 0) return;
+      const digits = Number(msg.digits || latestChartData.digits || 2);
+      const tfSec = _tfSeconds(latestChartData.timeframe || activeChartTf);
+      const tickSec = Math.floor(Number(msg.timestamp_ms || Date.now()) / 1000);
+      const barTime = tickSec > 0 ? Math.floor(tickSec / tfSec) * tfSec : tvLastBar.time;
+      if (barTime > tvLastBar.time) {
+        tvLastBar = { time: barTime, open: px, high: px, low: px, close: px };
+      } else {
+        tvLastBar = {
+          ...tvLastBar,
+          high: Math.max(tvLastBar.high, px),
+          low: Math.min(tvLastBar.low, px),
+          close: px,
+        };
+      }
+      try { tvCandleSeries.update(tvLastBar); } catch (_) {}
+      const hud = document.getElementById("chart-hud");
+      if (hud) {
+        const tm = new Date(tvLastBar.time * 1000).toISOString().slice(11, 16);
+        hud.textContent = `${latestChartData.symbol} ${latestChartData.timeframe} ${tm} UTC | O ${tvLastBar.open.toFixed(digits)} H ${tvLastBar.high.toFixed(digits)} L ${tvLastBar.low.toFixed(digits)} C ${tvLastBar.close.toFixed(digits)}`;
+      }
+    }
+
+    function connectTickStream() {
+      if (tickWs && (tickWs.readyState === WebSocket.OPEN || tickWs.readyState === WebSocket.CONNECTING)) return;
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const tok = localStorage.getItem("mt5_dashboard_token") || "";
+      const qs = tok ? `?token=${encodeURIComponent(tok)}` : "";
+      let ws;
+      try {
+        ws = new WebSocket(`${proto}//${window.location.host}/ws/ticks${qs}`);
+      } catch (_) {
+        wsTickActive = false;
+        setTimeout(connectTickStream, 2000);
+        return;
+      }
+      tickWs = ws;
+      ws.onopen = () => {
+        wsTickActive = true;
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.error) {
+            wsTickActive = false;
+            return;
+          }
+          wsTickActive = true;
+          _renderLiveQuote(msg);
+          if (latestOverview && latestOverview.mt5_live) {
+            latestOverview.mt5_live.market = {
+              ...(latestOverview.mt5_live.market || {}),
+              symbol: msg.symbol,
+              bid: msg.bid,
+              ask: msg.ask,
+              spread_points: msg.spread_points,
+              digits: msg.digits,
+            };
+          }
+          const rfEl = document.getElementById("last-refresh");
+          if (rfEl) rfEl.textContent = "LIVE · " + new Date().toLocaleTimeString("id-ID");
+          _applyLiveTickToChart(msg);
+        } catch (_) {}
+      };
+      ws.onclose = () => {
+        wsTickActive = false;
+        tickWs = null;
+        setTimeout(connectTickStream, 1500);
+      };
+      ws.onerror = () => {
+        wsTickActive = false;
+        try { ws.close(); } catch (_) {}
+      };
     }
 
     function _drawFallbackCanvas(d) {
@@ -4508,13 +4777,16 @@
     loadOverview();
     loadMarketChart();
     loadAgentMessages(selectedAgentId);
-    setInterval(loadOverview, 5000);
+    connectTickStream();
+    setInterval(_renderCooldownCountdown, 1000);
+    setInterval(loadLivePulse, 1000);
+    setInterval(loadOverview, 3000);
     setInterval(() => {
       if (document.getElementById("tab-dashboard").classList.contains("active")) {
         if (document.getElementById("sub-dash-live").classList.contains("active")) loadMarketChart();
         if (document.getElementById("sub-dash-recap").classList.contains("active")) loadPnlRecap();
       }
-    }, 4500);
+    }, 2000);
   </script>
 </body>
 </html>

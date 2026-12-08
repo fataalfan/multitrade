@@ -1012,7 +1012,7 @@ class SMCScalpingEngine:
         if (
             key_changed
             or self._last_diag_saved_at is None
-            or (now - self._last_diag_saved_at).total_seconds() >= 5.0
+            or (now - self._last_diag_saved_at).total_seconds() >= 1.0
         ):
             self._last_diag_saved_at = now
             state = self.storage.get_smc_state() or {}

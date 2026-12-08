@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import math
 import secrets
 import shutil
 import time
@@ -281,15 +282,73 @@ def _read_mt5_live(
     cfg: Settings,
     bridge_factory: Callable[[Settings], Any],
     storage: Optional[BotStorage] = None,
+    *,
+    light: bool = False,
+    closed_cache: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     bridge = bridge_factory(cfg)
     try:
         bridge.connect()
         acc = bridge.get_account_info()
         open_positions = bridge.get_open_positions(magic_only=False)
-        closed_31d = bridge.get_closed_trades(days=31, magic_only=False, all_symbols=True)
+
+        now_mono = time.monotonic()
+        acc_key = (int(acc.get("login") or cfg.mt5_login or 0), str(acc.get("server") or cfg.mt5_server or ""))
+        open_count = len(open_positions)
+        use_cached_closed = (
+            light
+            and closed_cache is not None
+            and closed_cache.get("key") == acc_key
+            and closed_cache.get("open_count") == open_count
+            and (now_mono - float(closed_cache.get("ts", 0.0))) < 6.0
+        )
+        if use_cached_closed:
+            closed_31d = list(closed_cache["trades"])  # type: ignore[index]
+        else:
+            closed_31d = bridge.get_closed_trades(days=31, magic_only=False, all_symbols=True)
+            if closed_cache is not None:
+                closed_cache["key"] = acc_key
+                closed_cache["open_count"] = open_count
+                closed_cache["ts"] = now_mono
+                closed_cache["trades"] = list(closed_31d)
+
         closed_trades = [t.model_dump() for t in closed_31d]
-        snap = bridge.get_market_snapshot(bars=30)
+        if light and hasattr(bridge, "get_tick") and hasattr(bridge, "get_symbol_spec"):
+            spec = bridge.get_symbol_spec()
+            tick = bridge.get_tick(spec)
+            bid_px = float(tick["bid"])
+            ask_px = float(tick["ask"])
+            spread_pts = int(
+                tick.get("spread_points")
+                if tick.get("spread_points") is not None
+                else round((ask_px - bid_px) / spec.point)
+            )
+            market_info: dict[str, Any] = {
+                "symbol": spec.name,
+                "bid": bid_px,
+                "ask": ask_px,
+                "spread_points": spread_pts,
+                "digits": spec.digits,
+            }
+        else:
+            snap = bridge.get_market_snapshot(bars=30)
+            market_info = {
+                "symbol": snap.symbol,
+                "bid": snap.bid,
+                "ask": snap.ask,
+                "spread_points": snap.spread_points,
+                "digits": snap.digits,
+                "h4_trend": snap.h4.trend_label if snap.h4 else None,
+                "h4_rsi": snap.h4.rsi_14 if snap.h4 else None,
+                "h4_atr": snap.h4.atr_14 if snap.h4 else None,
+                "h1_trend": snap.h1.trend_label,
+                "h1_rsi": snap.h1.rsi_14,
+                "h1_atr": snap.h1.atr_14,
+                "m15_trend": snap.m15.trend_label if snap.m15 else None,
+                "m5_trend": snap.m5.trend_label,
+                "m5_rsi": snap.m5.rsi_14,
+                "m1_trend": snap.m1.trend_label,
+            }
 
         now_utc = datetime.now(timezone.utc)
         tz_offset = cfg.account_tz_offset_hours
@@ -345,22 +404,7 @@ def _read_mt5_live(
             "open_positions": open_positions,
             "closed_trades": closed_trades[:30],
             "live_pnl": live_pnl,
-            "market": {
-                "symbol": snap.symbol,
-                "bid": snap.bid,
-                "ask": snap.ask,
-                "spread_points": snap.spread_points,
-                "h4_trend": snap.h4.trend_label if snap.h4 else None,
-                "h4_rsi": snap.h4.rsi_14 if snap.h4 else None,
-                "h4_atr": snap.h4.atr_14 if snap.h4 else None,
-                "h1_trend": snap.h1.trend_label,
-                "h1_rsi": snap.h1.rsi_14,
-                "h1_atr": snap.h1.atr_14,
-                "m15_trend": snap.m15.trend_label if snap.m15 else None,
-                "m5_trend": snap.m5.trend_label,
-                "m5_rsi": snap.m5.rsi_14,
-                "m1_trend": snap.m1.trend_label,
-            },
+            "market": market_info,
         }
     except Exception as exc:
         return {
@@ -394,6 +438,172 @@ def _compute_scheduler_status(heartbeat_iso: Optional[str]) -> dict[str, Any]:
         return {"online": False, "last_heartbeat_utc": heartbeat_iso, "age_seconds": None}
 
 
+def _compute_live_cooldown(
+    storage: BotStorage,
+    rcfg: Settings,
+    trading_mode: str,
+    now_utc: datetime,
+) -> dict[str, Any]:
+    mode_u = str(trading_mode or "AGGRESSIVE").upper()
+    if mode_u == "AGGRESSIVE":
+        total_sec = max(0, int(rcfg.trade_cooldown_seconds))
+        last_dt = storage.get_last_scalp_close_time() or storage.get_last_executed_trade_time()
+    else:
+        total_sec = max(0, int(rcfg.trade_cooldown_minutes) * 60)
+        last_dt = storage.get_last_executed_trade_time()
+    if total_sec <= 0 or last_dt is None:
+        return {
+            "active": False,
+            "remaining_seconds": 0,
+            "total_seconds": total_sec,
+            "mode": mode_u,
+            "ends_at_utc": None,
+        }
+    elapsed = (now_utc - last_dt).total_seconds()
+    if elapsed >= total_sec:
+        return {
+            "active": False,
+            "remaining_seconds": 0,
+            "total_seconds": total_sec,
+            "mode": mode_u,
+            "ends_at_utc": None,
+        }
+    rem = max(1, int(math.ceil(total_sec - elapsed)))
+    ends_at = last_dt + timedelta(seconds=total_sec)
+    return {
+        "active": True,
+        "remaining_seconds": rem,
+        "total_seconds": total_sec,
+        "mode": mode_u,
+        "ends_at_utc": ends_at.isoformat(),
+    }
+
+
+def _resolve_effective_pnl(
+    storage: BotStorage,
+    rcfg: Settings,
+    mt5_live: dict[str, Any],
+    active_account: Optional[dict[str, Any]],
+    accounts: list[dict[str, Any]],
+    now_utc: datetime,
+) -> Optional[dict[str, Any]]:
+    effective_pnl = mt5_live.get("live_pnl")
+    if effective_pnl is not None:
+        return effective_pnl
+    latest_pnl = storage.get_latest_pnl()
+    pnl_matches_active = (
+        latest_pnl is not None
+        and (
+            active_account is None
+            or (
+                latest_pnl.account_login is not None
+                and int(latest_pnl.account_login) == int(active_account["login"])
+            )
+            or (latest_pnl.account_login is None and len(accounts) <= 1)
+        )
+    )
+    if not (pnl_matches_active and latest_pnl is not None):
+        return None
+    tz_off = rcfg.account_tz_offset_hours
+    today_local = (now_utc + timedelta(hours=tz_off)).strftime("%Y-%m-%d")
+    snap_day = _to_local(latest_pnl.timestamp_utc, tz_off).strftime("%Y-%m-%d")
+    dumped = latest_pnl.model_dump()
+    if snap_day != today_local:
+        dumped["floating_pnl"] = 0.0
+        dumped["daily_realized_pnl"] = 0.0
+        dumped["daily_total_pnl"] = 0.0
+        dumped["daily_drawdown_pct"] = 0.0
+        dumped["stale_day_reset"] = True
+    dumped["today_date"] = today_local
+    dumped["tz_offset_hours"] = tz_off
+    dumped["periods"] = _build_period_buckets(
+        list(latest_pnl.recent_trades or []),
+        floating_pnl=float(dumped.get("floating_pnl") or 0.0),
+        tz_offset_hours=tz_off,
+        now_utc=now_utc,
+    )
+    return dumped
+
+
+def _compute_overview_blockers(
+    *,
+    rcfg: Settings,
+    storage: BotStorage,
+    mt5_live: dict[str, Any],
+    sched: dict[str, Any],
+    trading_mode: str,
+    paused: bool,
+    in_session: bool,
+    now_utc: datetime,
+    skill_categories: list[dict[str, Any]],
+    smc_state: Optional[dict[str, Any]],
+    cooldown_info: dict[str, Any],
+) -> list[str]:
+    tz_off = rcfg.account_tz_offset_hours
+    wib_start = (rcfg.session_start_utc + tz_off) % 24
+    wib_end = (rcfg.session_end_utc + tz_off) % 24
+    session_wib_label = (
+        f"Market {wib_start:02d}:00 WIB (24j)"
+        if rcfg.session_start_utc == rcfg.session_end_utc
+        else f"{wib_start:02d}:00-{wib_end:02d}:00 WIB"
+    )
+    blockers: list[str] = []
+    if not sched["online"]:
+        blockers.append("Scheduler belum aktif (jalankan: python main.py run-scheduler)")
+    if rcfg.dry_run:
+        blockers.append("DRY_RUN=true (simulasi saja, belum kirim order ke MT5)")
+    if paused:
+        blockers.append("Bot di-PAUSE dari Web Dashboard")
+    if not in_session:
+        if rcfg.session_start_utc == rcfg.session_end_utc:
+            blockers.append(
+                f"Market libur akhir pekan (buka kembali Senin {wib_start:02d}:00 WIB / {rcfg.session_start_utc:02d}:00 UTC)"
+            )
+        else:
+            blockers.append(
+                f"Di luar jam sesi trading ({session_wib_label}, sekarang {now_utc.strftime('%H:%M UTC')})"
+            )
+    if not mt5_live["connected"]:
+        blockers.append(f"MT5 belum terhubung: {mt5_live['error']}")
+    elif mt5_live["account"] and mt5_live["account"].get("algo_trading_enabled") is False:
+        blockers.append("Tombol 'Algo Trading' di terminal MT5 belum aktif (klik sampai hijau)!")
+    if trading_mode == "AGGRESSIVE":
+        excluded = MANAGEMENT_CATEGORY_IDS | {"aggressive_velocity_fsm"}
+        agg_entry_ids = [
+            c["id"]
+            for c in skill_categories
+            if c.get("enabled")
+            and c.get("use_in_aggressive")
+            and c.get("id") not in excluded
+        ]
+        if not agg_entry_ids:
+            blockers.append(
+                "Mode AGRESIF tidak memiliki skill entry yang aktif (semua skill entry OFF di tab Skill)."
+            )
+        elif agg_entry_ids == ["strict_execution_rules"]:
+            blockers.append(
+                "Mode AGRESIF hanya mengaktifkan STRICT EXECUTION RULES (butuh setup ketat H4+H1+M15); "
+                "aktifkan skill cepat M1/M5 (SMC/SNR/Price Action/Momentum EMA/RBR-DBD) agar lebih responsif."
+            )
+        elif cooldown_info.get("active") and sched["online"]:
+            blockers.append(
+                f"Status Agresif: Cooldown agresif aktif ({cooldown_info['remaining_seconds']}s / {cooldown_info['total_seconds']}s)."
+            )
+        elif smc_state and smc_state.get("aggressive_wait_reason") and sched["online"]:
+            master_cfg_now = merge_master_settings(storage.get_master_settings_raw())
+            agg_risk_cap = str((master_cfg_now["modes"].get("AGGRESSIVE") or {}).get("max_news_risk") or "").upper()
+            wait_cat = smc_state.get("aggressive_wait_category")
+            is_stale_blackout = wait_cat == "NEWS_BLACKOUT" and agg_risk_cap == "BLACKOUT"
+            is_stale_cooldown = wait_cat == "COOLDOWN" and not cooldown_info.get("active")
+            if not is_stale_blackout and not is_stale_cooldown:
+                blockers.append(f"Status Agresif: {smc_state['aggressive_wait_reason']}")
+    elif cooldown_info.get("active") and sched["online"]:
+        blockers.append(
+            f"Cooldown Mode Konservatif aktif ({cooldown_info['remaining_seconds']}s / {cooldown_info['total_seconds']}s)."
+        )
+    return blockers
+
+
 def create_app(
     settings: Optional[Settings] = None,
     bridge_factory: Optional[Callable[[Settings], Any]] = None,
@@ -406,6 +616,7 @@ def create_app(
     install_usage_sink(storage)
     skill_mgr = SkillManager(cfg)
     mk_bridge = bridge_factory or MT5Bridge
+    mt5_closed_cache: dict[str, Any] = {}
 
     def _runtime_cfg() -> Settings:
         resolved = apply_account_profile(cfg, storage.get_active_mt5_account())
@@ -594,50 +805,20 @@ def create_app(
             else f"{wib_start:02d}:00-{wib_end:02d}:00 WIB"
         )
 
-        blockers: list[str] = []
-        if not sched["online"]:
-            blockers.append("Scheduler belum aktif (jalankan: python main.py run-scheduler)")
-        if rcfg.dry_run:
-            blockers.append("DRY_RUN=true (mode simulasi, belum kirim order ke MT5)")
-        if paused:
-            blockers.append("Bot di-PAUSE dari Web Dashboard")
-        if not in_session:
-            if rcfg.session_start_utc == rcfg.session_end_utc:
-                blockers.append(
-                    f"Market libur akhir pekan (buka kembali Senin {wib_start:02d}:00 WIB / {rcfg.session_start_utc:02d}:00 UTC)"
-                )
-            else:
-                blockers.append(
-                    f"Di luar jam sesi trading ({session_wib_label}, sekarang {now_utc.strftime('%H:%M UTC')})"
-                )
-        if not mt5_live["connected"]:
-            blockers.append(f"MT5 belum terhubung: {mt5_live['error']}")
-        elif mt5_live["account"] and mt5_live["account"].get("algo_trading_enabled") is False:
-            blockers.append("Tombol 'Algo Trading' di terminal MT5 belum aktif (klik sampai hijau)!")
-        if trading_mode == "AGGRESSIVE":
-            excluded = MANAGEMENT_CATEGORY_IDS | {"aggressive_velocity_fsm"}
-            agg_entry_ids = [
-                c["id"]
-                for c in skill_categories
-                if c.get("enabled")
-                and c.get("use_in_aggressive")
-                and c.get("id") not in excluded
-            ]
-            if not agg_entry_ids:
-                blockers.append(
-                    "Mode AGRESIF tidak memiliki skill entry yang aktif (semua skill entry OFF di tab Skill)."
-                )
-            elif agg_entry_ids == ["strict_execution_rules"]:
-                blockers.append(
-                    "Mode AGRESIF hanya mengaktifkan STRICT EXECUTION RULES (butuh setup ketat H4+H1+M15); "
-                    "aktifkan skill cepat M1/M5 (SMC/SNR/Price Action/Momentum EMA/RBR-DBD) agar lebih responsif."
-                )
-            elif smc_state and smc_state.get("aggressive_wait_reason") and sched["online"]:
-                master_cfg_now = merge_master_settings(storage.get_master_settings_raw())
-                agg_risk_cap = str((master_cfg_now["modes"].get("AGGRESSIVE") or {}).get("max_news_risk") or "").upper()
-                is_stale_blackout = smc_state.get("aggressive_wait_category") == "NEWS_BLACKOUT" and agg_risk_cap == "BLACKOUT"
-                if not is_stale_blackout:
-                    blockers.append(f"Status Agresif: {smc_state['aggressive_wait_reason']}")
+        cooldown_info = _compute_live_cooldown(storage, rcfg, trading_mode, now_utc)
+        blockers = _compute_overview_blockers(
+            rcfg=rcfg,
+            storage=storage,
+            mt5_live=mt5_live,
+            sched=sched,
+            trading_mode=trading_mode,
+            paused=paused,
+            in_session=in_session,
+            now_utc=now_utc,
+            skill_categories=skill_categories,
+            smc_state=smc_state,
+            cooldown_info=cooldown_info,
+        )
 
         accounts = storage.list_mt5_accounts()
         active_account = next((a for a in accounts if a.get("is_active")), None)
@@ -678,37 +859,9 @@ def create_app(
             accounts = storage.list_mt5_accounts()
             active_account = next((a for a in accounts if a.get("is_active")), None)
 
-        pnl_matches_active = (
-            latest_pnl is not None
-            and (
-                active_account is None
-                or (
-                    latest_pnl.account_login is not None
-                    and int(latest_pnl.account_login) == int(active_account["login"])
-                )
-                or (latest_pnl.account_login is None and len(accounts) <= 1)
-            )
+        effective_pnl = _resolve_effective_pnl(
+            storage, rcfg, mt5_live, active_account, accounts, now_utc
         )
-        effective_pnl = mt5_live.get("live_pnl")
-        if effective_pnl is None and pnl_matches_active and latest_pnl is not None:
-            today_local = (now_utc + timedelta(hours=tz_off)).strftime("%Y-%m-%d")
-            snap_day = _to_local(latest_pnl.timestamp_utc, tz_off).strftime("%Y-%m-%d")
-            dumped = latest_pnl.model_dump()
-            if snap_day != today_local:
-                dumped["floating_pnl"] = 0.0
-                dumped["daily_realized_pnl"] = 0.0
-                dumped["daily_total_pnl"] = 0.0
-                dumped["daily_drawdown_pct"] = 0.0
-                dumped["stale_day_reset"] = True
-            dumped["today_date"] = today_local
-            dumped["tz_offset_hours"] = tz_off
-            dumped["periods"] = _build_period_buckets(
-                list(latest_pnl.recent_trades or []),
-                floating_pnl=float(dumped.get("floating_pnl") or 0.0),
-                tz_offset_hours=tz_off,
-                now_utc=now_utc,
-            )
-            effective_pnl = dumped
         currency = (
             (str(live_acc.get("currency") or "").upper() if (mt5_live.get("connected") and live_acc) else "")
             or str((active_account or {}).get("currency") or "").upper()
@@ -789,6 +942,7 @@ def create_app(
             "accounts": accounts,
             "active_account": active_account,
             "scheduler": sched,
+            "cooldown": cooldown_info,
             "readiness_notes": blockers,
             "mt5_live": mt5_live,
             "smc_state": smc_state,
@@ -809,6 +963,99 @@ def create_app(
             "lessons": storage.list_agent_lessons(limit=25),
             "active_skill": active_skill,
             "logs": logs,
+        }
+
+    @app.get("/api/live-pulse", dependencies=[Depends(verify_token)])
+    def live_pulse() -> dict[str, object]:
+        """Lightweight 1-second endpoint for live quotes, open positions, PnL, and cooldown countdown."""
+        rcfg = _runtime_cfg()
+        now_utc = datetime.now(timezone.utc)
+        mt5_live = _read_mt5_live(
+            rcfg,
+            mk_bridge,
+            storage=storage,
+            light=True,
+            closed_cache=mt5_closed_cache,
+        )
+        sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
+        in_session = MoneyManagementAgent.is_within_session(
+            now_utc, rcfg.session_start_utc, rcfg.session_end_utc
+        )
+        paused = storage.is_bot_paused()
+        trading_mode = storage.get_trading_mode(rcfg.default_trading_mode)
+        cooldown_info = _compute_live_cooldown(storage, rcfg, trading_mode, now_utc)
+        skill_categories = skill_mgr.list_categories()
+        smc_state = storage.get_smc_state()
+        blockers = _compute_overview_blockers(
+            rcfg=rcfg,
+            storage=storage,
+            mt5_live=mt5_live,
+            sched=sched,
+            trading_mode=trading_mode,
+            paused=paused,
+            in_session=in_session,
+            now_utc=now_utc,
+            skill_categories=skill_categories,
+            smc_state=smc_state,
+            cooldown_info=cooldown_info,
+        )
+        accounts = storage.list_mt5_accounts()
+        active_account = next((a for a in accounts if a.get("is_active")), None)
+        effective_pnl = _resolve_effective_pnl(
+            storage, rcfg, mt5_live, active_account, accounts, now_utc
+        )
+        live_acc = mt5_live.get("account") or {}
+        currency = (
+            (str(live_acc.get("currency") or "").upper() if (mt5_live.get("connected") and live_acc) else "")
+            or str((active_account or {}).get("currency") or "").upper()
+            or str((effective_pnl or {}).get("currency") or "").upper()
+            or "USD"
+        )
+        is_cent = bool(
+            live_acc.get("is_cent")
+            if mt5_live.get("connected") and live_acc
+            else (
+                (active_account or {}).get("is_cent")
+                or MT5Bridge.detect_cent_account(
+                    currency,
+                    str((active_account or {}).get("server") or rcfg.mt5_server),
+                    str((active_account or {}).get("symbol") or rcfg.mt5_symbol),
+                )
+            )
+        )
+        account_type = (
+            str(live_acc.get("account_type") or "").upper()
+            if mt5_live.get("connected") and live_acc
+            else str((active_account or {}).get("account_type") or ("DEMO" if rcfg.demo_only else "REAL")).upper()
+        )
+        resolved_symbol = (
+            str(live_acc.get("symbol") or "")
+            if mt5_live.get("connected") and live_acc
+            else rcfg.mt5_symbol
+        ) or rcfg.mt5_symbol
+
+        return {
+            "server_now_utc": now_utc.isoformat(),
+            "symbol": resolved_symbol,
+            "currency": currency,
+            "is_cent": is_cent,
+            "account_type": account_type,
+            "trading_mode": trading_mode,
+            "paused": paused,
+            "in_session": in_session,
+            "max_daily_loss_pct": rcfg.max_daily_loss_pct,
+            "tz_offset_hours": rcfg.account_tz_offset_hours,
+            "scheduler": sched,
+            "cooldown": cooldown_info,
+            "readiness_notes": blockers,
+            "mt5_live": {
+                "connected": mt5_live.get("connected"),
+                "error": mt5_live.get("error"),
+                "account": mt5_live.get("account"),
+                "market": mt5_live.get("market"),
+                "open_positions": mt5_live.get("open_positions") or [],
+            },
+            "pnl": effective_pnl,
         }
 
     @app.get("/api/accounts", dependencies=[Depends(verify_token)])
@@ -1758,7 +2005,7 @@ def create_app(
             return
         await websocket.accept()
         bridge = mk_bridge(_runtime_cfg())
-        last_msc: Optional[int] = None
+        last_tick_key: Optional[tuple[int, float, float]] = None
         prev_bid: Optional[float] = None
         try:
             await asyncio.to_thread(bridge.connect)
@@ -1766,18 +2013,27 @@ def create_app(
             while True:
                 tick = await asyncio.to_thread(bridge.get_tick, spec)
                 cur_msc = int(tick.get("time_msc") or 0)
-                if cur_msc != last_msc:
-                    bid = float(tick["bid"])
+                bid = float(tick["bid"])
+                ask = float(tick["ask"])
+                tick_key = (cur_msc, round(bid, spec.digits), round(ask, spec.digits))
+                if tick_key != last_tick_key:
                     side = "UNKNOWN"
                     if prev_bid is not None:
                         side = "BUY" if bid > prev_bid else ("SELL" if bid < prev_bid else "UNKNOWN")
                     prev_bid = bid
-                    last_msc = cur_msc
+                    last_tick_key = tick_key
+                    spread_pts = int(
+                        tick.get("spread_points")
+                        if tick.get("spread_points") is not None
+                        else round((ask - bid) / spec.point)
+                    )
                     await websocket.send_json(
                         {
-                            "symbol": bridge.symbol,
+                            "symbol": spec.name or bridge.symbol,
                             "bid": bid,
-                            "ask": float(tick["ask"]),
+                            "ask": ask,
+                            "spread_points": spread_pts,
+                            "digits": spec.digits,
                             "last": bid,
                             "volume": 1.0,
                             "side": side,
