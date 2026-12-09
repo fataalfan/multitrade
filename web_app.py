@@ -28,10 +28,12 @@ from agents.master_agent import (
     merge_master_settings,
 )
 from agents.meta_brain_agent import MetaBrainAgent, _infer_category_from_comment
+from agents.news_agent import classify_news_category, fetch_high_impact_usd_events
 from agents.risk_agent import MoneyManagementAgent
 from analytics import (
     _to_local,
     build_account_statistics,
+    build_news_statistics,
     build_period_recaps_and_calendar,
     compute_trade_stats,
 )
@@ -95,6 +97,20 @@ class BacktestRequest(BaseModel):
     categories: Optional[list[str]] = None
     spread_points: int = Field(default=36, ge=5, le=250)
     clear_previous: bool = False
+
+
+class NewsEventUpsertRequest(BaseModel):
+    event_id: Optional[str] = None
+    title: str = Field(min_length=2, max_length=160)
+    category: Optional[str] = None
+    event_time_utc: Optional[str] = None
+    date_local: Optional[str] = None
+    time_local: Optional[str] = None
+    impact: str = "High"
+    previous: str = ""
+    consensus: str = ""
+    actual: str = ""
+    notes: str = ""
 
 
 class SkillUpdateRequest(BaseModel):
@@ -625,6 +641,7 @@ def create_app(
     mk_bridge = bridge_factory or MT5Bridge
     mt5_closed_cache: dict[str, Any] = {}
     mt5_stats_cache: dict[str, Any] = {}
+    mt5_news_trades_cache: dict[str, Any] = {}
 
     def _runtime_cfg() -> Settings:
         resolved = apply_account_profile(cfg, storage.get_active_mt5_account())
@@ -1184,6 +1201,204 @@ def create_app(
             "tz_offset_hours": rcfg.account_tz_offset_hours,
             **stats,
         }
+
+    @app.get("/api/news-statistics", dependencies=[Depends(verify_token)])
+    def news_statistics(
+        month: Optional[str] = Query(default=None),
+        months: int = Query(default=3, ge=1, le=12),
+        category: str = Query(default="ALL"),
+        window_min: int = Query(default=60, ge=15, le=240),
+        auto_sync: bool = Query(default=False),
+    ) -> dict[str, object]:
+        """High-Impact News trading statistics (NFP, FOMC, CPI, etc.) with calendar & PREV/CONS/ACT."""
+        rcfg = _runtime_cfg()
+        now_utc = datetime.now(timezone.utc)
+        tz = timezone(timedelta(hours=rcfg.account_tz_offset_hours))
+        now_local = now_utc.astimezone(tz)
+
+        # Compute how many days of MT5 closed trades we need so shifted months are covered
+        sel_year, sel_month = now_local.year, now_local.month
+        if month:
+            try:
+                p = str(month).strip().split("-")
+                if len(p) == 2 and 2000 <= int(p[0]) <= 2100 and 1 <= int(p[1]) <= 12:
+                    sel_year, sel_month = int(p[0]), int(p[1])
+            except ValueError:
+                pass
+        approx_months_back = max(0, (now_local.year - sel_year) * 12 + (now_local.month - sel_month)) + months
+        fetch_days = max(35, min(400, approx_months_back * 32 + 10))
+
+        accounts = storage.list_mt5_accounts()
+        active_account = next((a for a in accounts if a.get("is_active")), None)
+
+        connected = False
+        err_msg: Optional[str] = None
+        live_acc: Optional[dict[str, Any]] = None
+        closed_trades: list[Any] = []
+
+        bridge = mk_bridge(rcfg)
+        try:
+            bridge.connect()
+            connected = True
+            live_acc = bridge.get_account_info()
+            acc_key = (
+                int((live_acc or {}).get("login") or rcfg.mt5_login or 0),
+                str((live_acc or {}).get("server") or rcfg.mt5_server or ""),
+                fetch_days,
+            )
+            now_mono = time.monotonic()
+            cached = mt5_news_trades_cache.get("entry")
+            if cached and cached.get("key") == acc_key and (now_mono - float(cached.get("ts", 0.0))) < 5.0:
+                closed_trades = list(cached["trades"])
+            else:
+                closed_trades = bridge.get_closed_trades(
+                    days=fetch_days, magic_only=False, all_symbols=True
+                )
+                mt5_news_trades_cache["entry"] = {
+                    "key": acc_key,
+                    "ts": now_mono,
+                    "trades": list(closed_trades),
+                }
+        except Exception as exc:
+            err_msg = str(exc)
+            latest_pnl = storage.get_latest_pnl()
+            if latest_pnl is not None:
+                live_acc = {
+                    "login": latest_pnl.account_login,
+                    "balance": latest_pnl.balance,
+                    "equity": latest_pnl.equity,
+                    "currency": latest_pnl.currency,
+                }
+                closed_trades = list(latest_pnl.recent_trades or [])
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
+
+        stored_events = storage.list_news_events(limit=1500)
+        if auto_sync or not stored_events:
+            try:
+                fetched = fetch_high_impact_usd_events(
+                    now_utc,
+                    include_adjacent_weeks=True,
+                    force_refresh=auto_sync,
+                )
+                if fetched:
+                    storage.upsert_news_events(fetched)
+                    stored_events = storage.list_news_events(limit=1500)
+            except Exception:
+                pass
+
+        currency = (
+            (str((live_acc or {}).get("currency") or "").upper())
+            or str((active_account or {}).get("currency") or "").upper()
+            or "USD"
+        )
+        is_cent = bool(
+            (live_acc or {}).get("is_cent")
+            or (active_account or {}).get("is_cent")
+            or MT5Bridge.detect_cent_account(
+                currency,
+                str((live_acc or {}).get("server") or (active_account or {}).get("server") or rcfg.mt5_server),
+                str((live_acc or {}).get("symbol") or (active_account or {}).get("symbol") or rcfg.mt5_symbol),
+            )
+        )
+        account_type = str(
+            (live_acc or {}).get("account_type")
+            or (active_account or {}).get("account_type")
+            or ("DEMO" if rcfg.demo_only else "REAL")
+        ).upper()
+
+        payload = build_news_statistics(
+            events=stored_events,
+            trades=closed_trades,
+            tz_offset_hours=rcfg.account_tz_offset_hours,
+            month_str=month,
+            range_months=months,
+            category_filter=category,
+            window_minutes=window_min,
+            now_utc=now_utc,
+        )
+        return {
+            "connected": connected,
+            "error": err_msg,
+            "currency": currency,
+            "is_cent": is_cent,
+            "account_type": account_type,
+            "tz_offset_hours": rcfg.account_tz_offset_hours,
+            "stored_events_total": len(stored_events),
+            **payload,
+        }
+
+    @app.post("/api/news-statistics/sync", dependencies=[Depends(verify_token)])
+    def sync_news_calendar_events() -> dict[str, object]:
+        """Sync USD High-Impact events (last/this/next week) from ForexFactory into local SQLite."""
+        now_utc = datetime.now(timezone.utc)
+        fetched = fetch_high_impact_usd_events(
+            now_utc, include_adjacent_weeks=True, force_refresh=True
+        )
+        synced = storage.upsert_news_events(fetched)
+        return {
+            "ok": True,
+            "fetched_count": len(fetched),
+            "synced_count": synced,
+            "stored_events_total": len(storage.list_news_events(limit=1500)),
+        }
+
+    @app.post("/api/news-statistics/events", dependencies=[Depends(verify_token)])
+    def upsert_news_event_endpoint(body: NewsEventUpsertRequest) -> dict[str, object]:
+        """Add a new historical/upcoming news event or update PREV / CONS / ACT / notes."""
+        rcfg = _runtime_cfg()
+        tz = timezone(timedelta(hours=rcfg.account_tz_offset_hours))
+        event_time_utc = (body.event_time_utc or "").strip()
+        if not event_time_utc:
+            d_str = (body.date_local or "").strip()
+            t_str = (body.time_local or "19:30").strip()
+            if not d_str:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Tanggal event (date_local) atau event_time_utc wajib diisi.",
+                )
+            try:
+                if len(t_str) == 5:
+                    t_str = f"{t_str}:00"
+                dt_local = datetime.strptime(f"{d_str} {t_str}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
+                event_time_utc = dt_local.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Format tanggal/jam tidak valid: {exc}") from exc
+
+        raw_cat = (body.category or "").strip().upper()
+        category = (
+            raw_cat
+            if raw_cat and raw_cat not in ("AUTO", "ALL")
+            else classify_news_category(body.title)
+        )
+        slug = hashlib.sha1(body.title.strip().lower().encode("utf-8")).hexdigest()[:8]
+        event_id = (body.event_id or "").strip() or f"{event_time_utc[:16]}_{category}_{slug}"
+
+        record = {
+            "event_id": event_id,
+            "event_time_utc": event_time_utc,
+            "category": category,
+            "title": body.title.strip(),
+            "country": "USD",
+            "impact": (body.impact or "High").strip() or "High",
+            "previous": (body.previous or "").strip(),
+            "consensus": (body.consensus or "").strip(),
+            "actual": (body.actual or "").strip(),
+            "notes": (body.notes or "").strip(),
+            "source": "manual",
+        }
+        storage.upsert_news_events([record])
+        return {"ok": True, "event": record}
+
+    @app.delete("/api/news-statistics/events/{event_id}", dependencies=[Depends(verify_token)])
+    def delete_news_event_endpoint(event_id: str) -> dict[str, object]:
+        deleted = storage.delete_news_event(event_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Event news tidak ditemukan.")
+        return {"ok": True, "event_id": event_id}
 
     @app.get("/api/accounts", dependencies=[Depends(verify_token)])
     def list_accounts() -> dict[str, object]:

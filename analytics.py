@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, Sequence
 
@@ -589,4 +590,479 @@ def build_account_statistics(
         "buy_sell": buy_sell,
         "skills": skill_rows,
         "daily_bars": daily_bars,
+    }
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# High-Impact News Statistics (NFP, FOMC, CPI, PCE, PPI, GDP, ISM, etc.)
+# ═══════════════════════════════════════════════════════════════════════════
+
+MONTH_NAMES_ID: tuple[str, ...] = (
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+)
+
+NEWS_CATEGORY_META: dict[str, dict[str, str]] = {
+    "NFP": {"label": "NFP (Non-Farm Payrolls)", "short": "NFP"},
+    "FOMC": {"label": "FOMC / Federal Reserve", "short": "FOMC"},
+    "CPI": {"label": "CPI (Inflasi Konsumen)", "short": "CPI"},
+    "PCE": {"label": "PCE (Inflasi Fed)", "short": "PCE"},
+    "PPI": {"label": "PPI (Harga Produsen)", "short": "PPI"},
+    "GDP": {"label": "GDP (Pertumbuhan AS)", "short": "GDP"},
+    "ISM": {"label": "ISM PMI", "short": "ISM"},
+    "RETAIL": {"label": "US Retail Sales", "short": "RETAIL"},
+    "CLAIMS": {"label": "Jobless Claims", "short": "CLAIMS"},
+    "OTHER_HIGH": {"label": "High-Impact USD Lainnya", "short": "OTHER"},
+}
+
+_CORE_NEWS_CATEGORIES = ("NFP", "FOMC", "CPI")
+_NUM_UNIT_RE = re.compile(r"([+-]?\d+(?:[.,]\d+)?)\s*(bps|[KMBT%])?", re.IGNORECASE)
+_UNIT_MULT = {"": 1.0, "%": 1.0, "bps": 1.0, "K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+
+
+def _parse_macro_value(raw: str) -> tuple[Optional[float], str, float]:
+    """Parse macro numeric string like '215K', '3.4%', '-0.1%' -> (raw_num, unit, scaled_num)."""
+    txt = str(raw or "").strip().replace(",", "")
+    if not txt:
+        return None, "", 0.0
+    m = _NUM_UNIT_RE.search(txt)
+    if not m:
+        return None, "", 0.0
+    try:
+        num = float(m.group(1))
+    except ValueError:
+        return None, "", 0.0
+    unit_raw = (m.group(2) or "").strip()
+    unit = unit_raw.lower() if unit_raw.lower() == "bps" else unit_raw.upper()
+    mult = _UNIT_MULT.get(unit, 1.0)
+    return num, unit, num * mult
+
+
+def _format_macro_delta(diff_scaled: float, unit: str) -> str:
+    mult = _UNIT_MULT.get(unit, 1.0)
+    val = diff_scaled / mult if mult else diff_scaled
+    sign = "+" if val > 0 else ""
+    if abs(val) >= 100 or (unit in ("K", "M", "B") and abs(val - round(val)) < 1e-6):
+        return f"{sign}{val:.0f}{unit}"
+    if abs(val) >= 10:
+        return f"{sign}{val:.1f}{unit}"
+    return f"{sign}{val:.2f}{unit}".rstrip("0").rstrip(".") + (unit if unit and not f"{sign}{val:.2f}{unit}".endswith(unit) else "")
+
+
+def evaluate_news_surprise(
+    previous: str,
+    consensus: str,
+    actual: str,
+    *,
+    category: str = "",
+    title: str = "",
+) -> dict[str, Any]:
+    """Evaluate ACT vs CONS (or PREV fallback) and estimate USD/XAU directional implication."""
+    act_str = str(actual or "").strip()
+    cons_str = str(consensus or "").strip()
+    prev_str = str(previous or "").strip()
+
+    if not act_str:
+        return {
+            "status": "PENDING",
+            "label": "Belum Rilis",
+            "delta_text": "-",
+            "xau_bias": "Menunggu rilis data",
+            "tone": "muted",
+            "ref_kind": "CONS" if cons_str else "PREV",
+        }
+
+    act_num, act_unit, act_scaled = _parse_macro_value(act_str)
+    ref_kind = "CONS"
+    ref_num, ref_unit, ref_scaled = _parse_macro_value(cons_str)
+    if ref_num is None:
+        ref_kind = "PREV"
+        ref_num, ref_unit, ref_scaled = _parse_macro_value(prev_str)
+
+    if act_num is None or ref_num is None:
+        return {
+            "status": "RELEASED",
+            "label": f"ACT: {act_str}",
+            "delta_text": act_str,
+            "xau_bias": "Data dirilis (cek detail)",
+            "tone": "neutral",
+            "ref_kind": ref_kind,
+        }
+
+    diff_scaled = act_scaled - ref_scaled
+    display_unit = act_unit or ref_unit
+    t_low = (title or "").lower()
+    cat_up = (category or "").upper()
+    inverse_usd = (
+        cat_up == "CLAIMS"
+        or "unemployment" in t_low
+        or "jobless" in t_low
+        or "claims" in t_low
+    )
+
+    if abs(diff_scaled) <= 1e-9:
+        return {
+            "status": "INLINE",
+            "label": f"Sesuai {ref_kind}",
+            "delta_text": "0",
+            "xau_bias": "Netral / Konsolidasi XAU",
+            "tone": "neutral",
+            "ref_kind": ref_kind,
+        }
+
+    # Format clean delta
+    mult = _UNIT_MULT.get(display_unit, 1.0)
+    delta_in_unit = diff_scaled / mult if mult else diff_scaled
+    sign = "+" if delta_in_unit > 0 else ""
+    if abs(delta_in_unit - round(delta_in_unit)) < 1e-6 and display_unit in ("", "K", "bps"):
+        delta_text = f"{sign}{int(round(delta_in_unit))}{display_unit}"
+    else:
+        num_fmt = f"{delta_in_unit:.2f}".rstrip("0").rstrip(".")
+        delta_text = f"{sign}{num_fmt}{display_unit}"
+
+    if diff_scaled > 0:
+        status = "BEAT"
+        label = f"ACT > {ref_kind} ({delta_text})"
+        if inverse_usd:
+            xau_bias = "USD Lemah -> Bullish XAU"
+            tone = "bullish"
+        else:
+            xau_bias = "USD Kuat -> Tekanan Bearish XAU"
+            tone = "bearish"
+    else:
+        status = "MISS"
+        label = f"ACT < {ref_kind} ({delta_text})"
+        if inverse_usd:
+            xau_bias = "USD Kuat -> Tekanan Bearish XAU"
+            tone = "bearish"
+        else:
+            xau_bias = "USD Lemah -> Bullish XAU"
+            tone = "bullish"
+
+    return {
+        "status": status,
+        "label": label,
+        "delta_text": delta_text,
+        "xau_bias": xau_bias,
+        "tone": tone,
+        "ref_kind": ref_kind,
+    }
+
+
+def _shift_year_month(year: int, month: int, delta_months: int) -> tuple[int, int]:
+    total = (year * 12 + (month - 1)) + delta_months
+    return total // 12, (total % 12) + 1
+
+
+def _parse_iso_utc(raw: str) -> Optional[datetime]:
+    txt = str(raw or "").strip()
+    if not txt:
+        return None
+    try:
+        dt = datetime.fromisoformat(txt.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def build_news_statistics(
+    *,
+    events: Sequence[dict[str, Any]],
+    trades: Sequence[ClosedTradeRecord],
+    tz_offset_hours: int = 7,
+    month_str: Optional[str] = None,
+    range_months: int = 3,
+    category_filter: str = "ALL",
+    window_minutes: int = 60,
+    now_utc: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Build News Trading Statistics (NFP, FOMC, CPI, etc.) with shiftable calendar & PREV/CONS/ACT."""
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    tz = timezone(timedelta(hours=tz_offset_hours))
+    now_local = now.astimezone(tz)
+
+    year, month = now_local.year, now_local.month
+    if month_str:
+        try:
+            parts = str(month_str).strip().split("-")
+            if len(parts) == 2:
+                y, m = int(parts[0]), int(parts[1])
+                if 2000 <= y <= 2100 and 1 <= m <= 12:
+                    year, month = y, m
+        except ValueError:
+            pass
+
+    rm = max(1, min(12, int(range_months or 1)))
+    win_min = max(15, min(240, int(window_minutes or 60)))
+    pre_min = min(30, win_min)
+    cat_filter = (category_filter or "ALL").strip().upper() or "ALL"
+
+    days_in_month = calendar.monthrange(year, month)[1]
+    month_start_local = datetime(year, month, 1, 0, 0, 0, tzinfo=tz)
+    month_end_local = datetime(year, month, days_in_month, 23, 59, 59, tzinfo=tz)
+
+    start_y, start_m = _shift_year_month(year, month, -(rm - 1))
+    range_start_local = datetime(start_y, start_m, 1, 0, 0, 0, tzinfo=tz)
+    range_start_utc = range_start_local.astimezone(timezone.utc)
+    range_end_utc = month_end_local.astimezone(timezone.utc)
+
+    # Pre-parse trades with UTC timestamps for fast window matching
+    parsed_trades: list[tuple[datetime, ClosedTradeRecord]] = []
+    for t in trades:
+        dt = _parse_iso_utc(t.time_utc)
+        if dt is not None:
+            parsed_trades.append((dt, t))
+
+    # Filter & enrich events inside [range_start_utc, range_end_utc]
+    enriched_all: list[dict[str, Any]] = []
+    event_trade_map: dict[str, list[ClosedTradeRecord]] = {}
+
+    for ev in events:
+        ev_dt = _parse_iso_utc(str(ev.get("event_time_utc") or ""))
+        if ev_dt is None:
+            continue
+        if not (range_start_utc <= ev_dt <= range_end_utc):
+            continue
+
+        lo = ev_dt - timedelta(minutes=pre_min)
+        hi = ev_dt + timedelta(minutes=win_min)
+        matched = [t for (tdt, t) in parsed_trades if lo <= tdt <= hi]
+        matched.sort(key=lambda x: x.time_utc, reverse=True)
+
+        ev_id = str(ev.get("event_id") or "")
+        cat = str(ev.get("category") or "OTHER_HIGH").upper()
+        title = str(ev.get("title") or "")
+        prev_v = str(ev.get("previous") or "")
+        cons_v = str(ev.get("consensus") or "")
+        act_v = str(ev.get("actual") or "")
+        notes_v = str(ev.get("notes") or "")
+
+        ev_stats = compute_trade_stats(matched)
+        buy_tr = [t for t in matched if str(t.side).upper() == "BUY"]
+        sell_tr = [t for t in matched if str(t.side).upper() == "SELL"]
+        surprise = evaluate_news_surprise(prev_v, cons_v, act_v, category=cat, title=title)
+
+        ev_local = ev_dt.astimezone(tz)
+        event_trade_map[ev_id] = matched
+        enriched_all.append(
+            {
+                "event_id": ev_id,
+                "event_time_utc": ev_dt.strftime("%Y-%m-%dT%H:%M:%S+00:00"),
+                "date_local": ev_local.strftime("%Y-%m-%d"),
+                "time_local": ev_local.strftime("%H:%M"),
+                "datetime_local": ev_local.strftime("%Y-%m-%d %H:%M"),
+                "in_selected_month": (ev_local.year == year and ev_local.month == month),
+                "category": cat,
+                "category_label": NEWS_CATEGORY_META.get(cat, {}).get("short", cat),
+                "title": title,
+                "country": str(ev.get("country") or "USD"),
+                "impact": str(ev.get("impact") or "High"),
+                "previous": prev_v,
+                "consensus": cons_v,
+                "actual": act_v,
+                "notes": notes_v,
+                "source": str(ev.get("source") or "feed"),
+                "surprise": surprise,
+                "stats": {
+                    "trades": ev_stats["total_trades"],
+                    "wins": ev_stats["wins"],
+                    "losses": ev_stats["losses"],
+                    "win_rate_pct": ev_stats["win_rate_pct"],
+                    "profit_factor": ev_stats["profit_factor"],
+                    "net_pnl": ev_stats["net_pnl"],
+                    "buy_count": len(buy_tr),
+                    "sell_count": len(sell_tr),
+                    "buy_pnl": round(sum(t.net_pnl for t in buy_tr), 2),
+                    "sell_pnl": round(sum(t.net_pnl for t in sell_tr), 2),
+                },
+                "trades_detail": [
+                    {
+                        "ticket": t.ticket,
+                        "side": str(t.side).upper(),
+                        "volume": round(float(t.volume), 2),
+                        "net_pnl": round(float(t.net_pnl), 2),
+                        "time_local": _to_local(t.time_utc, tz_offset_hours).strftime("%H:%M:%S"),
+                        "date_local": _to_local(t.time_utc, tz_offset_hours).strftime("%Y-%m-%d"),
+                        "comment": str(t.comment or ""),
+                    }
+                    for t in matched[:25]
+                ],
+            }
+        )
+
+    enriched_all.sort(key=lambda e: e["event_time_utc"], reverse=True)
+
+    # Category breakdown (always keep NFP, FOMC, CPI visible + any other active category)
+    cat_events: dict[str, list[dict[str, Any]]] = {c: [] for c in _CORE_NEWS_CATEGORIES}
+    for e in enriched_all:
+        cat_events.setdefault(e["category"], []).append(e)
+
+    ordered_cats = list(_CORE_NEWS_CATEGORIES) + [
+        c for c in sorted(cat_events.keys()) if c not in _CORE_NEWS_CATEGORIES
+    ]
+    by_category: list[dict[str, Any]] = []
+    for cat in ordered_cats:
+        evs = cat_events.get(cat, [])
+        # Deduplicate trades by ticket inside each category (no double-count on same-minute releases)
+        dedup_trades: dict[int, ClosedTradeRecord] = {}
+        traded_ev_count = 0
+        for e in evs:
+            tr_list = event_trade_map.get(e["event_id"], [])
+            if tr_list:
+                traded_ev_count += 1
+            for t in tr_list:
+                dedup_trades[t.ticket] = t
+        unique_list = list(dedup_trades.values())
+        st = compute_trade_stats(unique_list)
+        buy_tr = [t for t in unique_list if str(t.side).upper() == "BUY"]
+        sell_tr = [t for t in unique_list if str(t.side).upper() == "SELL"]
+        meta = NEWS_CATEGORY_META.get(cat, {"label": cat, "short": cat})
+        by_category.append(
+            {
+                "category": cat,
+                "short": meta["short"],
+                "label": meta["label"],
+                "events_count": len(evs),
+                "traded_events_count": traded_ev_count,
+                "trades": st["total_trades"],
+                "wins": st["wins"],
+                "losses": st["losses"],
+                "win_rate_pct": st["win_rate_pct"],
+                "profit_factor": st["profit_factor"],
+                "net_pnl": st["net_pnl"],
+                "avg_pnl": round(st["net_pnl"] / st["total_trades"], 2) if st["total_trades"] > 0 else 0.0,
+                "buy_count": len(buy_tr),
+                "sell_count": len(sell_tr),
+                "buy_pnl": round(sum(t.net_pnl for t in buy_tr), 2),
+                "sell_pnl": round(sum(t.net_pnl for t in sell_tr), 2),
+            }
+        )
+
+    # Filtered events & overall summary (deduplicated by ticket)
+    filtered_events = (
+        enriched_all
+        if cat_filter == "ALL"
+        else [e for e in enriched_all if e["category"] == cat_filter]
+    )
+    overall_dedup: dict[int, ClosedTradeRecord] = {}
+    traded_events_total = 0
+    for e in filtered_events:
+        tr_list = event_trade_map.get(e["event_id"], [])
+        if tr_list:
+            traded_events_total += 1
+        for t in tr_list:
+            overall_dedup[t.ticket] = t
+
+    overall_trades = list(overall_dedup.values())
+    overall_stats = compute_trade_stats(overall_trades)
+    overall_buy = [t for t in overall_trades if str(t.side).upper() == "BUY"]
+    overall_sell = [t for t in overall_trades if str(t.side).upper() == "SELL"]
+
+    traded_cats = [c for c in by_category if c["trades"] > 0]
+    best_cat = max(traded_cats, key=lambda c: c["net_pnl"])["category"] if traded_cats else "-"
+    worst_cat = min(traded_cats, key=lambda c: c["net_pnl"])["category"] if traded_cats else "-"
+
+    # Monthly Calendar grid for the selected month (YYYY-MM)
+    first_weekday = month_start_local.weekday()  # 0=Mon..6=Sun
+    cal_days: dict[str, dict[str, Any]] = {}
+    day_tickets: dict[str, dict[int, ClosedTradeRecord]] = {}
+
+    for e in filtered_events:
+        if not e["in_selected_month"]:
+            continue
+        dk = e["date_local"]
+        entry = cal_days.setdefault(
+            dk,
+            {
+                "date": dk,
+                "day": int(dk.split("-")[2]),
+                "events_count": 0,
+                "categories": [],
+                "titles": [],
+                "has_actual": False,
+                "has_pending": False,
+            },
+        )
+        entry["events_count"] += 1
+        if e["category"] not in entry["categories"]:
+            entry["categories"].append(e["category"])
+        if len(entry["titles"]) < 4:
+            entry["titles"].append(e["title"])
+        if e["actual"]:
+            entry["has_actual"] = True
+        else:
+            entry["has_pending"] = True
+
+        dt_map = day_tickets.setdefault(dk, {})
+        for t in event_trade_map.get(e["event_id"], []):
+            dt_map[t.ticket] = t
+
+    for dk, entry in cal_days.items():
+        d_trades = list(day_tickets.get(dk, {}).values())
+        ds = compute_trade_stats(d_trades)
+        entry["trades"] = ds["total_trades"]
+        entry["wins"] = ds["wins"]
+        entry["losses"] = ds["losses"]
+        entry["net_pnl"] = ds["net_pnl"]
+        entry["win_rate_pct"] = ds["win_rate_pct"]
+
+    return {
+        "month": f"{year:04d}-{month:02d}",
+        "year": year,
+        "month_num": month,
+        "month_label": f"{MONTH_NAMES_ID[month - 1]} {year}",
+        "range_months": rm,
+        "range_label": (
+            f"{MONTH_NAMES_ID[month - 1]} {year}"
+            if rm == 1
+            else f"{MONTH_NAMES_ID[start_m - 1]} {start_y} - {MONTH_NAMES_ID[month - 1]} {year} ({rm} Bln)"
+        ),
+        "category_filter": cat_filter,
+        "window_minutes": win_min,
+        "pre_window_minutes": pre_min,
+        "generated_at_utc": now.isoformat(),
+        "summary": {
+            "total_events": len(filtered_events),
+            "traded_events": traded_events_total,
+            "total_trades": overall_stats["total_trades"],
+            "wins": overall_stats["wins"],
+            "losses": overall_stats["losses"],
+            "breakeven": overall_stats["breakeven"],
+            "win_rate_pct": overall_stats["win_rate_pct"],
+            "profit_factor": overall_stats["profit_factor"],
+            "net_pnl": overall_stats["net_pnl"],
+            "gross_profit": overall_stats["gross_profit"],
+            "gross_loss": overall_stats["gross_loss"],
+            "avg_win": overall_stats["avg_win"],
+            "avg_loss": overall_stats["avg_loss"],
+            "buy_count": len(overall_buy),
+            "sell_count": len(overall_sell),
+            "buy_pnl": round(sum(t.net_pnl for t in overall_buy), 2),
+            "sell_pnl": round(sum(t.net_pnl for t in overall_sell), 2),
+            "best_category": best_cat,
+            "worst_category": worst_cat,
+        },
+        "by_category": by_category,
+        "calendar": {
+            "month": f"{year:04d}-{month:02d}",
+            "month_label": f"{MONTH_NAMES_ID[month - 1]} {year}",
+            "first_weekday": first_weekday,
+            "days_in_month": days_in_month,
+            "days": cal_days,
+        },
+        "events": filtered_events,
     }

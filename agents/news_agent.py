@@ -18,11 +18,133 @@ from models import NewsAssessment
 logger = logging.getLogger("xauusd_bot.news")
 
 FF_CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+FF_CALENDAR_LASTWEEK_URL = "https://nfs.faireconomy.media/ff_calendar_lastweek.json"
+FF_CALENDAR_NEXTWEEK_URL = "https://nfs.faireconomy.media/ff_calendar_nextweek.json"
 GOLD_NEWS_RSS_URL = (
     "https://news.google.com/rss/search?"
     "q=XAUUSD+OR+%22gold+price%22+OR+%22Federal+Reserve%22&hl=en-US&gl=US&ceid=US:en"
 )
 _CALENDAR_CACHE: dict[str, Any] = {"fetched_at": None, "events": []}
+_HIGH_IMPACT_CACHE: dict[str, Any] = {"fetched_at": None, "events": []}
+
+
+def classify_news_category(title: str) -> str:
+    """Classify a USD economic release title into core high-impact trading buckets."""
+    t = (title or "").strip().lower()
+    if any(k in t for k in ("non-farm", "nonfarm", "nfp", "payroll", "unemployment rate", "average hourly earnings")):
+        return "NFP"
+    if any(k in t for k in ("fomc", "federal funds", "fed interest", "powell", "fed chair", "fed press", "beige book")):
+        return "FOMC"
+    if any(k in t for k in ("cpi", "consumer price")):
+        return "CPI"
+    if any(k in t for k in ("pce", "personal consumption")):
+        return "PCE"
+    if any(k in t for k in ("ppi", "producer price")):
+        return "PPI"
+    if any(k in t for k in ("gdp", "gross domestic")):
+        return "GDP"
+    if "ism" in t:
+        return "ISM"
+    if "retail sales" in t:
+        return "RETAIL"
+    if any(k in t for k in ("unemployment claims", "jobless claims")):
+        return "CLAIMS"
+    return "OTHER_HIGH"
+
+
+def normalize_ff_events_for_storage(
+    raw_events: list[dict[str, Any]],
+    *,
+    include_medium: bool = False,
+) -> list[dict[str, Any]]:
+    """Convert raw ForexFactory calendar items into economic_news_events storage records."""
+    allowed_impacts = {"High", "Medium"} if include_medium else {"High"}
+    seen: dict[str, dict[str, Any]] = {}
+    for ev in raw_events or []:
+        if not isinstance(ev, dict):
+            continue
+        if str(ev.get("country", "")).upper() != "USD":
+            continue
+        impact = str(ev.get("impact", "")).strip()
+        if impact not in allowed_impacts:
+            continue
+        title = str(ev.get("title", "")).strip()
+        raw_date = str(ev.get("date", "")).strip()
+        if not title or not raw_date:
+            continue
+        try:
+            ev_dt = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+            if ev_dt.tzinfo is None:
+                ev_dt = ev_dt.replace(tzinfo=timezone.utc)
+            else:
+                ev_dt = ev_dt.astimezone(timezone.utc)
+        except ValueError:
+            continue
+        event_time_utc = ev_dt.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        category = classify_news_category(title)
+        slug = hashlib.sha1(title.lower().encode("utf-8")).hexdigest()[:8]
+        event_id = f"{event_time_utc[:16]}_{category}_{slug}"
+        seen[event_id] = {
+            "event_id": event_id,
+            "event_time_utc": event_time_utc,
+            "category": category,
+            "title": title,
+            "country": "USD",
+            "impact": impact,
+            "previous": str(ev.get("previous") or "").strip(),
+            "consensus": str(ev.get("forecast") or ev.get("consensus") or "").strip(),
+            "actual": str(ev.get("actual") or "").strip(),
+            "notes": "",
+            "source": "feed",
+        }
+    return sorted(seen.values(), key=lambda x: x["event_time_utc"])
+
+
+def fetch_high_impact_usd_events(
+    now_utc: datetime,
+    *,
+    include_adjacent_weeks: bool = True,
+    force_refresh: bool = False,
+) -> list[dict[str, Any]]:
+    """Fetch USD High-Impact events across last/this/next week from ForexFactory JSON feeds."""
+    fetched_at = _HIGH_IMPACT_CACHE.get("fetched_at")
+    if (
+        not force_refresh
+        and fetched_at is not None
+        and (now_utc - fetched_at) < timedelta(minutes=15)
+        and _HIGH_IMPACT_CACHE.get("events")
+    ):
+        return list(_HIGH_IMPACT_CACHE["events"])
+
+    urls = [FF_CALENDAR_URL]
+    if include_adjacent_weeks:
+        urls = [FF_CALENDAR_LASTWEEK_URL, FF_CALENDAR_URL, FF_CALENDAR_NEXTWEEK_URL]
+
+    raw_combined: list[dict[str, Any]] = []
+    this_week_events: list[dict[str, Any]] = []
+    for url in urls:
+        try:
+            resp = requests.get(url, timeout=10)
+            resp.raise_for_status()
+            data = resp.json()
+            if isinstance(data, list):
+                raw_combined.extend(data)
+                if url == FF_CALENDAR_URL:
+                    this_week_events = data
+        except Exception as exc:
+            logger.debug("Gagal fetch kalender %s: %s", url, exc)
+
+    if this_week_events:
+        _CALENDAR_CACHE["fetched_at"] = now_utc
+        _CALENDAR_CACHE["events"] = this_week_events
+
+    normalized = normalize_ff_events_for_storage(raw_combined, include_medium=False)
+    if normalized:
+        _HIGH_IMPACT_CACHE["fetched_at"] = now_utc
+        _HIGH_IMPACT_CACHE["events"] = normalized
+    elif _HIGH_IMPACT_CACHE.get("events"):
+        return list(_HIGH_IMPACT_CACHE["events"])
+    return normalized
 
 SYSTEM_INSTRUCTION = """You are the Macro & News Research Agent for an XAUUSD (Gold) algorithmic trading desk.
 Your job is to evaluate the live economic calendar and recent financial headlines provided to you.
@@ -193,6 +315,10 @@ class NewsResearchAgent:
 
         try:
             calendar_events = fetch_economic_calendar_usd(now_utc, window_hours=24)
+            self.last_high_impact_events = normalize_ff_events_for_storage(
+                _CALENDAR_CACHE.get("events", []),
+                include_medium=False,
+            )
         except Exception as exc:
             logger.warning("Gagal mengambil ForexFactory calendar: %s", exc)
 
@@ -249,6 +375,7 @@ class NewsResearchAgent:
         now_utc = datetime.now(timezone.utc)
         self.last_feed_hash = ""
         self.last_used_llm = False
+        self.last_high_impact_events: list[dict[str, Any]] = []
         if allow_llm and self.gemini is not None and self.settings.use_google_search_tool:
             prompt = (
                 f"Current UTC time: {now_utc.strftime('%Y-%m-%d %H:%M UTC')}.\n"

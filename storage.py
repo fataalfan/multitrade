@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -226,6 +227,22 @@ class BotStorage:
                     meeting_id TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_agent_reports_agent ON agent_reports(agent_id, created_at_utc);
+
+                CREATE TABLE IF NOT EXISTS economic_news_events (
+                    event_id TEXT PRIMARY KEY,
+                    event_time_utc TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    country TEXT NOT NULL DEFAULT 'USD',
+                    impact TEXT NOT NULL DEFAULT 'High',
+                    previous TEXT NOT NULL DEFAULT '',
+                    consensus TEXT NOT NULL DEFAULT '',
+                    actual TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'feed',
+                    updated_at_utc TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_news_events_time ON economic_news_events(event_time_utc, category);
                 """
             )
             cols = {
@@ -1965,3 +1982,141 @@ class BotStorage:
             d["veto"] = bool(d.get("veto"))
             out.append(d)
         return out
+
+    # ── Economic High-Impact News Events (NFP / FOMC / CPI / etc.) ────
+
+    def upsert_news_events(self, events: list[dict[str, Any]]) -> int:
+        """Upsert USD economic news events while preserving manual edits and non-empty actual/notes."""
+        if not events:
+            return 0
+        now_iso = datetime.now(timezone.utc).isoformat()
+        count = 0
+        with self._connect() as conn:
+            for raw in events:
+                if not isinstance(raw, dict):
+                    continue
+                title = str(raw.get("title") or "").strip()
+                raw_time = str(raw.get("event_time_utc") or "").strip()
+                if not title or not raw_time:
+                    continue
+                try:
+                    dt = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    else:
+                        dt = dt.astimezone(timezone.utc)
+                    event_time_utc = dt.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+                except ValueError:
+                    continue
+
+                category = str(raw.get("category") or "OTHER_HIGH").strip().upper() or "OTHER_HIGH"
+                country = str(raw.get("country") or "USD").strip().upper() or "USD"
+                impact = str(raw.get("impact") or "High").strip() or "High"
+                previous = str(raw.get("previous") or "").strip()
+                consensus = str(raw.get("consensus") or raw.get("forecast") or "").strip()
+                actual = str(raw.get("actual") or "").strip()
+                notes = str(raw.get("notes") or "").strip()
+                source = str(raw.get("source") or "feed").strip().lower()
+                if source not in ("feed", "manual"):
+                    source = "feed"
+
+                event_id = str(raw.get("event_id") or "").strip()
+                if not event_id:
+                    slug = hashlib.sha1(title.lower().encode("utf-8")).hexdigest()[:8]
+                    event_id = f"{event_time_utc[:16]}_{category}_{slug}"
+
+                existing = conn.execute(
+                    "SELECT * FROM economic_news_events WHERE event_id = ?",
+                    (event_id,),
+                ).fetchone()
+
+                if existing is not None and source != "manual":
+                    ex = dict(existing)
+                    if ex.get("source") == "manual":
+                        # Never overwrite manual edits from feed, only fill empty actual/prev/cons
+                        title = ex["title"] or title
+                        category = ex["category"] or category
+                        impact = ex["impact"] or impact
+                        previous = ex["previous"] or previous
+                        consensus = ex["consensus"] or consensus
+                        actual = ex["actual"] or actual
+                        notes = ex["notes"] or notes
+                        source = "manual"
+                    else:
+                        previous = previous or str(ex.get("previous") or "")
+                        consensus = consensus or str(ex.get("consensus") or "")
+                        actual = actual or str(ex.get("actual") or "")
+                        notes = notes or str(ex.get("notes") or "")
+
+                conn.execute(
+                    """
+                    INSERT INTO economic_news_events (
+                        event_id, event_time_utc, category, title, country, impact,
+                        previous, consensus, actual, notes, source, updated_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(event_id) DO UPDATE SET
+                        event_time_utc = excluded.event_time_utc,
+                        category = excluded.category,
+                        title = excluded.title,
+                        country = excluded.country,
+                        impact = excluded.impact,
+                        previous = excluded.previous,
+                        consensus = excluded.consensus,
+                        actual = excluded.actual,
+                        notes = excluded.notes,
+                        source = excluded.source,
+                        updated_at_utc = excluded.updated_at_utc
+                    """,
+                    (
+                        event_id,
+                        event_time_utc,
+                        category,
+                        title,
+                        country,
+                        impact,
+                        previous,
+                        consensus,
+                        actual,
+                        notes,
+                        source,
+                        now_iso,
+                    ),
+                )
+                count += 1
+        return count
+
+    def list_news_events(
+        self,
+        *,
+        start_utc: Optional[str] = None,
+        end_utc: Optional[str] = None,
+        category: Optional[str] = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM economic_news_events"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if start_utc:
+            clauses.append("event_time_utc >= ?")
+            params.append(start_utc)
+        if end_utc:
+            clauses.append("event_time_utc <= ?")
+            params.append(end_utc)
+        if category and category.upper() != "ALL":
+            clauses.append("category = ?")
+            params.append(category.upper())
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY event_time_utc DESC LIMIT ?"
+        params.append(max(1, min(2000, limit)))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_news_event(self, event_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM economic_news_events WHERE event_id = ?",
+                (event_id.strip(),),
+            )
+            return cur.rowcount > 0

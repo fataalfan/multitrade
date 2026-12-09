@@ -640,12 +640,49 @@
     }
     .daily-bar-lbl { font-family: var(--mono); font-size: 9px; color: var(--muted); white-space: nowrap; }
 
+    /* ================= NEWS STATISTICS SUB-PANEL ================= */
+    .news-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+    .news-kpis .card { margin-bottom: 0; padding: 11px 13px; }
+    .news-kpis .kpi-val { font-size: 18px; }
+    .news-cat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 10px; margin-bottom: 12px; }
+    .news-cat-card {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 11px 12px; cursor: pointer; transition: border-color 0.15s, background 0.15s;
+    }
+    .news-cat-card:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+    .news-cat-card.active { border-color: rgba(18, 176, 125, 0.55); background: rgba(18, 176, 125, 0.07); }
+    .news-cal-cell {
+      min-height: 76px; padding: 6px 7px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel-2); display: flex; flex-direction: column; justify-content: space-between;
+      gap: 3px; cursor: pointer; transition: border-color 0.15s, background 0.15s;
+    }
+    .news-cal-cell.empty { cursor: default; opacity: 0.25; }
+    .news-cal-cell.has-news { border-color: rgba(217, 119, 6, 0.42); }
+    .news-cal-cell.pos { border-color: rgba(16, 185, 129, 0.5); background: rgba(16, 185, 129, 0.08); }
+    .news-cal-cell.neg { border-color: rgba(239, 68, 68, 0.48); background: rgba(239, 68, 68, 0.08); }
+    .news-cal-cell.selected { outline: 2px solid var(--accent); outline-offset: -1px; }
+    .news-cal-tags { display: flex; flex-wrap: wrap; gap: 3px; }
+    .news-tag {
+      font-family: var(--mono); font-size: 9.5px; font-weight: 700; padding: 1px 5px;
+      border-radius: 4px; border: 1px solid var(--border-ctrl);
+      background: rgba(255,255,255,0.04); color: var(--text); letter-spacing: 0.2px;
+    }
+    .news-tag.nfp { border-color: rgba(217, 119, 6, 0.55); color: #FBBF24; background: rgba(217, 119, 6, 0.12); }
+    .news-tag.fomc { border-color: rgba(239, 68, 68, 0.55); color: #FCA5A5; background: rgba(239, 68, 68, 0.12); }
+    .news-tag.cpi { border-color: rgba(16, 185, 129, 0.55); color: #6EE7B7; background: rgba(16, 185, 129, 0.12); }
+    .news-tag.pce, .news-tag.ppi { border-color: rgba(148, 163, 184, 0.45); color: #E2E8F0; background: rgba(148, 163, 184, 0.1); }
+    .news-trades-drawer {
+      margin-top: 6px; padding: 7px 9px; border-radius: 7px;
+      background: #070B14; border: 1px solid var(--border); font-size: 11px;
+    }
+
     @media (max-width: 1420px) {
       .topbar { flex-wrap: wrap; row-gap: 8px; }
     }
     @media (max-width: 1240px) {
       .skill-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .stats-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .news-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     @media (max-width: 1080px) {
       .kpis, .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -738,11 +775,13 @@
       #bulk-sltp-bar .bt-field input { flex: 1; width: auto !important; min-width: 0; }
       .cal-cell { height: 56px; padding: 4px; }
       .cal-pnl { font-size: 10px; }
+      .news-cal-cell { min-height: 60px; padding: 4px; }
+      .news-tag { font-size: 8.5px; padding: 1px 3px; }
     }
     @media (max-width: 640px) {
-      .kpis, .stats-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-      .kpis .card, .stats-kpis .card { padding: 10px 11px; }
-      .kpi-val, .stats-kpis .kpi-val { font-size: clamp(15px, 4.4vw, 19px); word-break: break-word; }
+      .kpis, .stats-kpis, .news-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .kpis .card, .stats-kpis .card, .news-kpis .card { padding: 10px 11px; }
+      .kpi-val, .stats-kpis .kpi-val, .news-kpis .kpi-val { font-size: clamp(15px, 4.4vw, 19px); word-break: break-word; }
       .kpi-sub { font-size: 10.5px; }
       .skill-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
       .skill-mini { padding: 8px 9px; }
@@ -1445,8 +1484,15 @@
         </section>
       </div>
 
-      <!-- ================= TAB 5: STATISTIK AKUN REALTIME ================= -->
+      <!-- ================= TAB 5: STATISTIK AKUN & STATISTIK NEWS ================= -->
       <div class="tab-pane" id="tab-stats">
+        <div class="subtabs">
+          <button type="button" class="subtab-btn active" onclick="switchSubTab('stats', 'stats-account', this)">Statistik Akun &amp; Performa</button>
+          <button type="button" class="subtab-btn" onclick="switchSubTab('stats', 'stats-news', this)">Statistik News (NFP, FOMC, CPI)</button>
+        </div>
+
+        <!-- SUB-TAB 5A: STATISTIK AKUN REALTIME -->
+        <div class="sub-pane active" id="sub-stats-account">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span style="font-size:12px;font-weight:700;color:var(--white);letter-spacing:0.3px;">STATISTIK AKUN &amp; PERFORMA</span>
@@ -1657,8 +1703,228 @@
             </table>
           </div>
         </section>
+        </div><!-- /sub-stats-account -->
+
+        <!-- SUB-TAB 5B: STATISTIK NEWS HIGH-IMPACT (NFP, FOMC, CPI) -->
+        <div class="sub-pane" id="sub-stats-news">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:12px;font-weight:700;color:var(--white);letter-spacing:0.3px;">STATISTIK TRADING HIGH-IMPACT NEWS</span>
+              <span class="pill amber" id="ns-range-pill">3 Bln</span>
+              <span class="kpi-sub mono" id="ns-updated-at">-</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+              <div class="seg-group" id="ns-months-btns">
+                <button type="button" class="seg-btn" data-months="1" onclick="setNewsRangeMonths(1, this)">1 Bln</button>
+                <button type="button" class="seg-btn active" data-months="3" onclick="setNewsRangeMonths(3, this)">3 Bln</button>
+                <button type="button" class="seg-btn" data-months="6" onclick="setNewsRangeMonths(6, this)">6 Bln</button>
+                <button type="button" class="seg-btn" data-months="12" onclick="setNewsRangeMonths(12, this)">12 Bln</button>
+              </div>
+              <select id="ns-window-sel" onchange="onNewsWindowChange()" style="padding:5px 8px;font-size:11.5px;" title="Rentang waktu pencocokan order dari jam rilis news">
+                <option value="30">Window -30m / +30m</option>
+                <option value="60" selected>Window -30m / +60m</option>
+                <option value="120">Window -30m / +120m</option>
+                <option value="240">Window -30m / +240m</option>
+              </select>
+              <button type="button" id="btn-sync-news-cal" style="padding:5px 10px;font-size:11.5px;" onclick="syncNewsCalendarNow()">Sync Kalender</button>
+              <button type="button" class="primary" style="padding:5px 10px;font-size:11.5px;" onclick="openNewsEventModal()">+ Catat Event News</button>
+              <button type="button" style="padding:5px 10px;font-size:11.5px;" onclick="loadNewsStatistics(true)">Refresh</button>
+            </div>
+          </div>
+
+          <!-- FILTER KATEGORI HIGH-IMPACT NEWS -->
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+            <div class="seg-group" id="ns-cat-filter-btns" style="flex-wrap:wrap;">
+              <button type="button" class="seg-btn active" data-cat="ALL" onclick="setNewsCategoryFilter('ALL', this)">Semua</button>
+              <button type="button" class="seg-btn" data-cat="NFP" onclick="setNewsCategoryFilter('NFP', this)">NFP</button>
+              <button type="button" class="seg-btn" data-cat="FOMC" onclick="setNewsCategoryFilter('FOMC', this)">FOMC</button>
+              <button type="button" class="seg-btn" data-cat="CPI" onclick="setNewsCategoryFilter('CPI', this)">CPI</button>
+              <button type="button" class="seg-btn" data-cat="PCE" onclick="setNewsCategoryFilter('PCE', this)">PCE</button>
+              <button type="button" class="seg-btn" data-cat="PPI" onclick="setNewsCategoryFilter('PPI', this)">PPI</button>
+              <button type="button" class="seg-btn" data-cat="GDP" onclick="setNewsCategoryFilter('GDP', this)">GDP</button>
+              <button type="button" class="seg-btn" data-cat="ISM" onclick="setNewsCategoryFilter('ISM', this)">ISM</button>
+              <button type="button" class="seg-btn" data-cat="RETAIL" onclick="setNewsCategoryFilter('RETAIL', this)">RETAIL</button>
+              <button type="button" class="seg-btn" data-cat="CLAIMS" onclick="setNewsCategoryFilter('CLAIMS', this)">CLAIMS</button>
+            </div>
+            <span class="kpi-sub" id="ns-window-hint">Mencocokkan order closed di sekitar jam rilis high-impact USD</span>
+          </div>
+
+          <!-- 4 KPI UTAMA STATISTIK NEWS -->
+          <section class="news-kpis">
+            <div class="card">
+              <h2>Net PnL Saat News</h2>
+              <div class="kpi-val" id="ns-net-pnl">-</div>
+              <div class="kpi-sub" id="ns-gross-sub">Gross: - / -</div>
+            </div>
+            <div class="card">
+              <h2>Win Rate &amp; PF News</h2>
+              <div class="kpi-val" id="ns-wr">-</div>
+              <div class="kpi-sub" id="ns-pf-sub">PF: 0.00 · 0W / 0L</div>
+            </div>
+            <div class="card">
+              <h2>Event Diikuti / Total</h2>
+              <div class="kpi-val" id="ns-events-cnt">0 / 0</div>
+              <div class="kpi-sub" id="ns-best-worst-cat">Terbaik: - · Terlemah: -</div>
+            </div>
+            <div class="card">
+              <h2>Buy vs Sell Saat News</h2>
+              <div class="kpi-val" id="ns-bs-ratio">0B / 0S</div>
+              <div class="kpi-sub" id="ns-bs-pnl">BUY: - · SELL: -</div>
+            </div>
+          </section>
+
+          <!-- PERBANDINGAN PERFORMA PER KATEGORI NEWS (NFP, FOMC, CPI, DLL) -->
+          <section class="card">
+            <h2>
+              <span>Perbandingan Kategori High-Impact News (NFP · FOMC · CPI · Lainnya)</span>
+              <span class="kpi-sub" style="text-transform:none;letter-spacing:0;">Klik kartu untuk memfilter kategori</span>
+            </h2>
+            <div class="news-cat-grid" id="ns-category-cards">
+              <div class="empty">Memuat statistik kategori news...</div>
+            </div>
+          </section>
+
+          <!-- KALENDER NEWS HIGH-IMPACT (GESER BULAN SEPERTI RECAP CALENDAR) -->
+          <section class="card">
+            <h2>
+              <span>Kalender News &amp; PnL Bulanan</span>
+              <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <span class="pill green" id="ns-day-filter-pill" style="display:none;cursor:pointer;" onclick="clearNewsSelectedDate()" title="Klik untuk tampilkan semua tanggal"></span>
+                <button type="button" style="padding:3px 9px;font-size:11px;" onclick="shiftNewsMonth(-1)">Prev</button>
+                <button type="button" style="padding:3px 9px;font-size:11px;" onclick="resetNewsMonth()">Bulan Ini</button>
+                <button type="button" style="padding:3px 9px;font-size:11px;" onclick="shiftNewsMonth(1)">Next</button>
+                <span class="pill" id="ns-cal-month-label">-</span>
+              </span>
+            </h2>
+            <div class="cal-head">
+              <div>Sen</div><div>Sel</div><div>Rab</div><div>Kam</div><div>Jum</div><div>Sab</div><div>Min</div>
+            </div>
+            <div class="cal-grid" id="ns-calendar-grid">
+              <div class="empty" style="grid-column:1 / -1;">Memuat kalender news...</div>
+            </div>
+          </section>
+
+          <!-- TABEL RILIS NEWS LENGKAP: PREV, CONS, ACT, HASIL & TRADE -->
+          <section class="card">
+            <h2>
+              <span>Riwayat &amp; Jadwal Rilis News (PREV · CONS · ACT &amp; Hasil Trade Anda)</span>
+              <span class="pill" id="ns-events-table-badge">0 event</span>
+            </h2>
+            <div class="scroll-box" style="max-height:480px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Waktu (WIB)</th>
+                    <th>Kategori</th>
+                    <th>Event &amp; Keterangan</th>
+                    <th>PREV</th>
+                    <th>CONS</th>
+                    <th>ACT</th>
+                    <th>Hasil / Dampak</th>
+                    <th>Trade &amp; PnL</th>
+                    <th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="ns-events-body">
+                  <tr><td colspan="9" class="empty">Memuat data rilis news...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div><!-- /sub-stats-news -->
       </div>
     </main>
+  </div>
+
+  <!-- MODAL CATAT / EDIT EVENT NEWS (PREV / CONS / ACT) -->
+  <div class="modal-backdrop" id="news-event-modal">
+    <div class="modal-card" style="max-width:620px;">
+      <div class="modal-head">
+        <div>
+          <strong style="font-size:14.5px;" id="ne-modal-title">Catat Event High-Impact News</strong>
+          <div class="kpi-sub">Simpan atau perbarui nilai PREV, CONS (Consensus/Forecast), ACT (Actual), serta catatan trading Anda.</div>
+        </div>
+        <button type="button" onclick="closeNewsEventModal()">Tutup</button>
+      </div>
+      <input type="hidden" id="ne-event-id" value="" />
+      <datalist id="ne-title-presets">
+        <option value="Non-Farm Employment Change"></option>
+        <option value="Unemployment Rate"></option>
+        <option value="Average Hourly Earnings m/m"></option>
+        <option value="FOMC Statement"></option>
+        <option value="Federal Funds Rate"></option>
+        <option value="FOMC Press Conference"></option>
+        <option value="CPI m/m"></option>
+        <option value="CPI y/y"></option>
+        <option value="Core CPI m/m"></option>
+        <option value="Core PCE Price Index m/m"></option>
+        <option value="PPI m/m"></option>
+        <option value="Advance GDP q/q"></option>
+        <option value="ISM Manufacturing PMI"></option>
+        <option value="ISM Services PMI"></option>
+        <option value="Core Retail Sales m/m"></option>
+        <option value="Unemployment Claims"></option>
+      </datalist>
+      <div class="acc-form-grid">
+        <div style="grid-column:1 / -1;">
+          <label for="ne-title">Nama Event News</label>
+          <input type="text" id="ne-title" list="ne-title-presets" placeholder="Misal: Non-Farm Employment Change / FOMC Statement / CPI m/m" />
+        </div>
+        <div>
+          <label for="ne-category">Kategori News</label>
+          <select id="ne-category" style="width:100%;padding:7px 9px;">
+            <option value="AUTO">Auto-Deteksi dari Nama Event</option>
+            <option value="NFP">NFP (Non-Farm Payrolls)</option>
+            <option value="FOMC">FOMC / Federal Reserve</option>
+            <option value="CPI">CPI (Inflasi Konsumen)</option>
+            <option value="PCE">PCE (Inflasi Fed)</option>
+            <option value="PPI">PPI (Harga Produsen)</option>
+            <option value="GDP">GDP (Pertumbuhan AS)</option>
+            <option value="ISM">ISM PMI</option>
+            <option value="RETAIL">US Retail Sales</option>
+            <option value="CLAIMS">Jobless Claims</option>
+            <option value="OTHER_HIGH">High-Impact USD Lainnya</option>
+          </select>
+        </div>
+        <div>
+          <label for="ne-impact">Tingkat Impact</label>
+          <select id="ne-impact" style="width:100%;padding:7px 9px;">
+            <option value="High" selected>High Impact</option>
+            <option value="Medium">Medium Impact</option>
+          </select>
+        </div>
+        <div>
+          <label for="ne-date">Tanggal Rilis (WIB)</label>
+          <input type="date" id="ne-date" style="width:100%;padding:7px 9px;" />
+        </div>
+        <div>
+          <label for="ne-time">Jam Rilis (WIB)</label>
+          <input type="time" id="ne-time" value="19:30" style="width:100%;padding:7px 9px;" />
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px;">
+        <div>
+          <label for="ne-prev" style="display:block;font-size:11px;color:var(--muted);margin-bottom:4px;">PREV (Sebelumnya)</label>
+          <input type="text" id="ne-prev" placeholder="Misal: 185K / 3.2%" style="width:100%;padding:7px 9px;" />
+        </div>
+        <div>
+          <label for="ne-cons" style="display:block;font-size:11px;color:var(--muted);margin-bottom:4px;">CONS (Konsensus)</label>
+          <input type="text" id="ne-cons" placeholder="Misal: 190K / 3.1%" style="width:100%;padding:7px 9px;" />
+        </div>
+        <div>
+          <label for="ne-act" style="display:block;font-size:11px;color:var(--muted);margin-bottom:4px;">ACT (Aktual)</label>
+          <input type="text" id="ne-act" placeholder="Misal: 227K / 3.3%" style="width:100%;padding:7px 9px;" />
+        </div>
+      </div>
+      <div style="margin-top:10px;">
+        <label for="ne-notes" style="display:block;font-size:11px;color:var(--muted);margin-bottom:4px;">Keterangan / Evaluasi News</label>
+        <input type="text" id="ne-notes" placeholder="Misal: Spike awal 180p lalu reversal bullish setelah press conference Powell" style="width:100%;padding:7px 9px;" />
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">
+        <button type="button" onclick="closeNewsEventModal()">Batal</button>
+        <button type="button" class="primary" id="btn-save-news-event" onclick="saveNewsEventModal()">Simpan Event</button>
+      </div>
+    </div>
   </div>
 
   <!-- BANNER DETAIL MODAL -->
@@ -2032,8 +2298,13 @@
         loadAgentMessages(selectedAgentId);
         loadAgentWorkspace(selectedAgentId);
       } else if (tabName === "stats") {
-        loadStatistics(true);
-        setTimeout(() => drawEquityCurve(), 60);
+        const newsPane = document.getElementById("sub-stats-news");
+        if (newsPane && newsPane.classList.contains("active")) {
+          loadNewsStatistics(true);
+        } else {
+          loadStatistics(true);
+          setTimeout(() => drawEquityCurve(), 60);
+        }
       }
     }
 
@@ -2045,6 +2316,11 @@
       if (btnEl) btnEl.classList.add("active");
       if (subId === "dash-recap") loadPnlRecap();
       if (subId === "dash-live") setTimeout(() => drawMarketChart(), 50);
+      if (subId === "stats-account") {
+        loadStatistics(true);
+        setTimeout(() => drawEquityCurve(), 60);
+      }
+      if (subId === "stats-news") loadNewsStatistics(true);
     }
 
     (function restoreTab() {
@@ -5708,6 +5984,389 @@
       }
     })();
 
+    /* ================= STATISTIK NEWS (NFP, FOMC, CPI) ================= */
+    let newsStatsMonth = null;
+    let newsStatsMonths = 3;
+    let newsStatsCategory = "ALL";
+    let newsStatsWindowMin = 60;
+    let newsStatsSelectedDate = null;
+    let latestNewsStatsData = null;
+    let _newsStatsInFlight = false;
+    const expandedNewsEventIds = new Set();
+
+    function setNewsRangeMonths(monthsVal, btnEl) {
+      newsStatsMonths = Number(monthsVal || 3);
+      document.querySelectorAll("#ns-months-btns .seg-btn").forEach(b => {
+        b.classList.toggle("active", Number(b.getAttribute("data-months")) === newsStatsMonths);
+      });
+      loadNewsStatistics(true);
+    }
+
+    function setNewsCategoryFilter(cat, btnEl) {
+      newsStatsCategory = String(cat || "ALL").toUpperCase();
+      document.querySelectorAll("#ns-cat-filter-btns .seg-btn").forEach(b => {
+        b.classList.toggle("active", b.getAttribute("data-cat") === newsStatsCategory);
+      });
+      loadNewsStatistics(true);
+    }
+
+    function onNewsWindowChange() {
+      const sel = document.getElementById("ns-window-sel");
+      newsStatsWindowMin = Number((sel && sel.value) || 60);
+      loadNewsStatistics(true);
+    }
+
+    function shiftNewsMonth(delta) {
+      const base = newsStatsMonth || (latestNewsStatsData && latestNewsStatsData.month);
+      let y, m;
+      if (base && /^\d{4}-\d{2}$/.test(base)) {
+        const parts = base.split("-");
+        y = Number(parts[0]);
+        m = Number(parts[1]);
+      } else {
+        const now = new Date();
+        y = now.getFullYear();
+        m = now.getMonth() + 1;
+      }
+      const d = new Date(Date.UTC(y, (m - 1) + Number(delta), 1));
+      newsStatsMonth = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+      newsStatsSelectedDate = null;
+      loadNewsStatistics(true);
+    }
+
+    function resetNewsMonth() {
+      newsStatsMonth = null;
+      newsStatsSelectedDate = null;
+      loadNewsStatistics(true);
+    }
+
+    function selectNewsCalendarDate(dateStr) {
+      newsStatsSelectedDate = (newsStatsSelectedDate === dateStr) ? null : dateStr;
+      if (latestNewsStatsData) renderNewsStatistics(latestNewsStatsData);
+    }
+
+    function clearNewsSelectedDate() {
+      newsStatsSelectedDate = null;
+      if (latestNewsStatsData) renderNewsStatistics(latestNewsStatsData);
+    }
+
+    function toggleNewsTradesDrawer(eventId) {
+      if (expandedNewsEventIds.has(eventId)) expandedNewsEventIds.delete(eventId);
+      else expandedNewsEventIds.add(eventId);
+      if (latestNewsStatsData) renderNewsStatistics(latestNewsStatsData);
+    }
+
+    async function loadNewsStatistics(force = false) {
+      if (_newsStatsInFlight && !force) return;
+      _newsStatsInFlight = true;
+      try {
+        const params = new URLSearchParams({
+          months: String(newsStatsMonths),
+          category: newsStatsCategory,
+          window_min: String(newsStatsWindowMin),
+        });
+        if (newsStatsMonth) params.set("month", newsStatsMonth);
+        const data = await apiFetch(`/api/news-statistics?${params.toString()}`);
+        latestNewsStatsData = data;
+        renderNewsStatistics(data);
+      } catch (err) {
+        if (force) showToast("Gagal memuat statistik news: " + err.message, true);
+      } finally {
+        _newsStatsInFlight = false;
+      }
+    }
+
+    async function syncNewsCalendarNow() {
+      const btn = document.getElementById("btn-sync-news-cal");
+      if (btn) { btn.disabled = true; btn.textContent = "Menyinkronkan..."; }
+      try {
+        const res = await apiFetch("/api/news-statistics/sync", { method: "POST" });
+        showToast(`Sinkronisasi kalender USD selesai (${res.synced_count || 0} event diperbarui, total ${res.stored_events_total || 0}).`);
+        await loadNewsStatistics(true);
+      } catch (err) {
+        showToast("Gagal sinkronisasi kalender: " + err.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Sync Kalender"; }
+      }
+    }
+
+    function _newsTagClass(cat) {
+      const c = String(cat || "").toLowerCase();
+      if (["nfp", "fomc", "cpi", "pce", "ppi"].includes(c)) return c;
+      return "";
+    }
+
+    function renderNewsStatistics(d) {
+      if (!d) return;
+      const s = d.summary || {};
+      const byCat = d.by_category || [];
+      const cal = d.calendar || {};
+      const allEvents = d.events || [];
+
+      const rangePill = document.getElementById("ns-range-pill");
+      if (rangePill) rangePill.textContent = d.range_label || `${d.range_months || newsStatsMonths} Bln`;
+      const updEl = document.getElementById("ns-updated-at");
+      if (updEl) updEl.textContent = "Update: " + new Date().toLocaleTimeString("id-ID");
+      const winHint = document.getElementById("ns-window-hint");
+      if (winHint) {
+        winHint.textContent = `Window order: -${d.pre_window_minutes || 30}m s/d +${d.window_minutes || 60}m dari jam rilis · Total tersimpan: ${d.stored_events_total || 0} event`;
+      }
+
+      // 4 KPI Cards
+      const pnlVal = Number(s.net_pnl || 0);
+      const pnlEl = document.getElementById("ns-net-pnl");
+      pnlEl.textContent = fmtMoney(pnlVal, true);
+      pnlEl.className = "kpi-val " + (pnlVal > 0 ? "pos" : pnlVal < 0 ? "neg" : "");
+      document.getElementById("ns-gross-sub").textContent =
+        `Gross Profit: ${fmtMoney(s.gross_profit || 0, true)} · Loss: ${fmtMoney(-(s.gross_loss || 0), true)}`;
+
+      const wrEl = document.getElementById("ns-wr");
+      wrEl.textContent = `${Number(s.win_rate_pct || 0).toFixed(1)}%`;
+      wrEl.className = "kpi-val " + (Number(s.win_rate_pct || 0) >= 50 ? "pos" : (s.total_trades > 0 ? "neg" : ""));
+      document.getElementById("ns-pf-sub").textContent =
+        `PF: ${Number(s.profit_factor || 0).toFixed(2)} · ${s.wins || 0}W / ${s.losses || 0}L (${s.total_trades || 0} trade)`;
+
+      document.getElementById("ns-events-cnt").textContent = `${s.traded_events || 0} / ${s.total_events || 0}`;
+      document.getElementById("ns-best-worst-cat").textContent =
+        `Terbaik: ${s.best_category || "-"} · Terlemah: ${s.worst_category || "-"}`;
+
+      document.getElementById("ns-bs-ratio").textContent = `${s.buy_count || 0}B / ${s.sell_count || 0}S`;
+      document.getElementById("ns-bs-pnl").textContent =
+        `BUY: ${fmtMoney(s.buy_pnl || 0, true)} · SELL: ${fmtMoney(s.sell_pnl || 0, true)}`;
+
+      // Category comparison cards (NFP, FOMC, CPI, etc.)
+      const catBox = document.getElementById("ns-category-cards");
+      if (!byCat.length) {
+        catBox.innerHTML = `<div class="empty">Belum ada kategori event news pada periode ini.</div>`;
+      } else {
+        catBox.innerHTML = byCat.map(c => {
+          const isAct = newsStatsCategory === c.category;
+          const pnlCls = Number(c.net_pnl || 0) > 0 ? "pos" : (Number(c.net_pnl || 0) < 0 ? "neg" : "");
+          const wrPct = Math.min(100, Math.max(0, Number(c.win_rate_pct || 0)));
+          const barCol = wrPct >= 50 ? "green" : (c.trades > 0 ? "red" : "slate");
+          const tagCls = _newsTagClass(c.category);
+          return `
+            <div class="news-cat-card ${isAct ? "active" : ""}" onclick="setNewsCategoryFilter('${escapeHtml(c.category)}')">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
+                <span class="news-tag ${tagCls}">${escapeHtml(c.short || c.category)}</span>
+                <span class="mono" style="font-size:10.5px;color:var(--muted);">${c.traded_events_count}/${c.events_count} event</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-dim);margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(c.label)}</div>
+              <div class="mono ${pnlCls}" style="font-size:15.5px;font-weight:700;margin-bottom:4px;">${fmtMoney(c.net_pnl || 0, true)}</div>
+              <div class="kpi-sub mono" style="margin-bottom:5px;">WR ${wrPct.toFixed(1)}% · PF ${Number(c.profit_factor || 0).toFixed(2)} · ${c.trades}t (${c.wins}W/${c.losses}L)</div>
+              <div class="bar-track" style="margin:0 0 5px;"><div class="bar-fill ${barCol}" style="width:${wrPct}%"></div></div>
+              <div class="kpi-sub mono" style="font-size:10px;">BUY ${c.buy_count} (${fmtMoney(c.buy_pnl || 0, true)}) · SELL ${c.sell_count} (${fmtMoney(c.sell_pnl || 0, true)})</div>
+            </div>`;
+        }).join("");
+      }
+
+      // Monthly News Calendar Grid
+      document.getElementById("ns-cal-month-label").textContent = cal.month_label || d.month_label || "-";
+      const dayFilterPill = document.getElementById("ns-day-filter-pill");
+      if (dayFilterPill) {
+        if (newsStatsSelectedDate) {
+          dayFilterPill.style.display = "inline-flex";
+          dayFilterPill.textContent = `Tanggal: ${newsStatsSelectedDate} (Klik reset)`;
+        } else {
+          dayFilterPill.style.display = "none";
+        }
+      }
+
+      const calGrid = document.getElementById("ns-calendar-grid");
+      const firstW = Number(cal.first_weekday || 0);
+      const daysInMonth = Number(cal.days_in_month || 30);
+      const dayMap = cal.days || {};
+      const ymPrefix = cal.month || d.month || "";
+      let calHtml = "";
+      for (let i = 0; i < firstW; i++) {
+        calHtml += `<div class="news-cal-cell empty"></div>`;
+      }
+      for (let day = 1; day <= daysInMonth; day++) {
+        const dk = `${ymPrefix}-${String(day).padStart(2, "0")}`;
+        const info = dayMap[dk];
+        let cls = "news-cal-cell";
+        if (info) {
+          cls += " has-news";
+          if (info.trades > 0) cls += Number(info.net_pnl || 0) >= 0 ? " pos" : " neg";
+        }
+        if (newsStatsSelectedDate === dk) cls += " selected";
+
+        const tagsHtml = info
+          ? (info.categories || []).slice(0, 3).map(ct => `<span class="news-tag ${_newsTagClass(ct)}">${escapeHtml(ct)}</span>`).join("")
+          : "";
+        const pnlLine = info && info.trades > 0
+          ? `<div class="cal-pnl mono ${Number(info.net_pnl) >= 0 ? "pos" : "neg"}">${fmtMoney(info.net_pnl, true)}</div><div class="kpi-sub mono" style="font-size:9.5px;">${info.trades}t · ${info.wins}W/${info.losses}L</div>`
+          : (info ? `<div class="kpi-sub" style="font-size:9.5px;">${info.events_count} rilis</div>` : "");
+        const tip = info ? `${dk}: ${(info.titles || []).join(" | ")}` : dk;
+
+        calHtml += `
+          <div class="${cls}" onclick="selectNewsCalendarDate('${dk}')" title="${escapeHtml(tip)}">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="mono" style="font-size:11px;font-weight:700;color:${info ? "var(--white)" : "var(--muted)"};">${day}</span>
+              ${info ? `<span class="mono" style="font-size:9.5px;color:var(--muted);">${info.events_count}x</span>` : ""}
+            </div>
+            <div class="news-cal-tags">${tagsHtml}</div>
+            <div>${pnlLine}</div>
+          </div>`;
+      }
+      calGrid.innerHTML = calHtml;
+
+      // Full Events Table (PREV / CONS / ACT / Surprise / Trades)
+      const visibleEvents = newsStatsSelectedDate
+        ? allEvents.filter(e => e.date_local === newsStatsSelectedDate)
+        : allEvents;
+
+      document.getElementById("ns-events-table-badge").textContent = newsStatsSelectedDate
+        ? `${visibleEvents.length} event pada ${newsStatsSelectedDate}`
+        : `${visibleEvents.length} event (${d.range_label || ""})`;
+
+      const tbody = document.getElementById("ns-events-body");
+      if (!visibleEvents.length) {
+        tbody.innerHTML = `<tr><td colspan="9" class="empty">Belum ada event news tersimpan untuk periode ini. Klik "Sync Kalender" untuk menarik jadwal ForexFactory USD atau "+ Catat Event News" untuk mencatat histori NFP/FOMC/CPI.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = visibleEvents.map(ev => {
+        const sur = ev.surprise || {};
+        const st = ev.stats || {};
+        const tagCls = _newsTagClass(ev.category);
+        const surPillCls = sur.tone === "bullish" ? "green" : (sur.tone === "bearish" ? "red" : (sur.status === "INLINE" ? "amber" : ""));
+        const pnlCls = Number(st.net_pnl || 0) > 0 ? "pos" : (Number(st.net_pnl || 0) < 0 ? "neg" : "");
+        const isExpanded = expandedNewsEventIds.has(ev.event_id);
+        const tradesHtml = (isExpanded && (ev.trades_detail || []).length)
+          ? `<div class="news-trades-drawer">${ev.trades_detail.map(tr => `
+              <div style="display:flex;justify-content:space-between;gap:8px;padding:2px 0;border-bottom:1px solid rgba(255,255,255,0.04);">
+                <span class="mono">#${tr.ticket} · <b class="${tr.side === "BUY" ? "pos" : "neg"}">${escapeHtml(tr.side)}</b> ${Number(tr.volume).toFixed(2)}L · ${escapeHtml(tr.time_local)}</span>
+                <span class="mono ${Number(tr.net_pnl) >= 0 ? "pos" : "neg"}"><b>${fmtMoney(tr.net_pnl, true)}</b></span>
+              </div>`).join("")}</div>`
+          : "";
+
+        return `
+          <tr>
+            <td class="mono" style="white-space:nowrap;">
+              <div style="color:var(--white);font-weight:600;">${escapeHtml(ev.date_local)}</div>
+              <div class="kpi-sub">${escapeHtml(ev.time_local)} WIB</div>
+            </td>
+            <td>
+              <span class="news-tag ${tagCls}">${escapeHtml(ev.category)}</span>
+              <div class="kpi-sub" style="font-size:10px;margin-top:2px;">${escapeHtml(ev.impact || "High")}</div>
+            </td>
+            <td style="min-width:190px;max-width:290px;">
+              <div style="font-weight:600;color:var(--white);font-size:12px;">${escapeHtml(ev.title)}</div>
+              ${ev.notes ? `<div class="kpi-sub" style="color:var(--text-dim);margin-top:2px;">${escapeHtml(ev.notes)}</div>` : ""}
+              ${tradesHtml}
+            </td>
+            <td class="mono" style="color:var(--text-dim);">${escapeHtml(ev.previous || "-")}</td>
+            <td class="mono" style="color:var(--text);">${escapeHtml(ev.consensus || "-")}</td>
+            <td class="mono" style="font-weight:700;color:${ev.actual ? "var(--white)" : "var(--muted)"};">${escapeHtml(ev.actual || "-")}</td>
+            <td style="min-width:155px;">
+              <span class="pill ${surPillCls}" style="font-size:10px;">${escapeHtml(sur.label || "Belum Rilis")}</span>
+              <div class="kpi-sub" style="font-size:10.5px;margin-top:3px;">${escapeHtml(sur.xau_bias || "-")}</div>
+            </td>
+            <td style="min-width:140px;">
+              ${st.trades > 0
+                ? `<div class="mono ${pnlCls}" style="font-weight:700;">${fmtMoney(st.net_pnl, true)}</div>
+                   <div class="kpi-sub mono">${st.trades}t · ${st.wins}W/${st.losses}L · WR ${Number(st.win_rate_pct || 0).toFixed(0)}%</div>
+                   <button type="button" style="padding:2px 7px;font-size:10px;margin-top:4px;" onclick="toggleNewsTradesDrawer('${escapeHtml(ev.event_id)}')">${isExpanded ? "Tutup Order" : "Lihat Order"}</button>`
+                : `<span class="kpi-sub">Tidak ada order</span>`}
+            </td>
+            <td style="white-space:nowrap;">
+              <button type="button" style="padding:3px 8px;font-size:11px;" onclick="openNewsEventModal('${escapeHtml(ev.event_id)}')">Edit</button>
+              <button type="button" style="padding:3px 8px;font-size:11px;margin-left:4px;" onclick="deleteNewsEvent('${escapeHtml(ev.event_id)}')">Hapus</button>
+            </td>
+          </tr>`;
+      }).join("");
+    }
+
+    function openNewsEventModal(eventId = "") {
+      const modal = document.getElementById("news-event-modal");
+      const titleHead = document.getElementById("ne-modal-title");
+      const ev = eventId && latestNewsStatsData
+        ? (latestNewsStatsData.events || []).find(x => x.event_id === eventId)
+        : null;
+
+      if (ev) {
+        titleHead.textContent = "Edit Event News & Nilai PREV / CONS / ACT";
+        document.getElementById("ne-event-id").value = ev.event_id || "";
+        document.getElementById("ne-title").value = ev.title || "";
+        document.getElementById("ne-category").value = ev.category || "AUTO";
+        document.getElementById("ne-impact").value = ev.impact || "High";
+        document.getElementById("ne-date").value = ev.date_local || "";
+        document.getElementById("ne-time").value = ev.time_local || "19:30";
+        document.getElementById("ne-prev").value = ev.previous || "";
+        document.getElementById("ne-cons").value = ev.consensus || "";
+        document.getElementById("ne-act").value = ev.actual || "";
+        document.getElementById("ne-notes").value = ev.notes || "";
+      } else {
+        titleHead.textContent = "Catat Event High-Impact News Baru";
+        const todayIso = new Date().toISOString().slice(0, 10);
+        document.getElementById("ne-event-id").value = "";
+        document.getElementById("ne-title").value = "";
+        document.getElementById("ne-category").value = newsStatsCategory !== "ALL" ? newsStatsCategory : "AUTO";
+        document.getElementById("ne-impact").value = "High";
+        document.getElementById("ne-date").value = newsStatsSelectedDate || todayIso;
+        document.getElementById("ne-time").value = "19:30";
+        document.getElementById("ne-prev").value = "";
+        document.getElementById("ne-cons").value = "";
+        document.getElementById("ne-act").value = "";
+        document.getElementById("ne-notes").value = "";
+      }
+      modal.classList.add("open");
+    }
+
+    function closeNewsEventModal() {
+      document.getElementById("news-event-modal").classList.remove("open");
+    }
+
+    async function saveNewsEventModal() {
+      const title = document.getElementById("ne-title").value.trim();
+      const dateLocal = document.getElementById("ne-date").value.trim();
+      const timeLocal = document.getElementById("ne-time").value.trim() || "19:30";
+      if (!title || !dateLocal) {
+        showToast("Nama event dan tanggal rilis wajib diisi.", true);
+        return;
+      }
+      const btn = document.getElementById("btn-save-news-event");
+      btn.disabled = true;
+      btn.textContent = "Menyimpan...";
+      try {
+        await apiFetch("/api/news-statistics/events", {
+          method: "POST",
+          body: JSON.stringify({
+            event_id: document.getElementById("ne-event-id").value.trim() || null,
+            title,
+            category: document.getElementById("ne-category").value,
+            date_local: dateLocal,
+            time_local: timeLocal,
+            impact: document.getElementById("ne-impact").value,
+            previous: document.getElementById("ne-prev").value.trim(),
+            consensus: document.getElementById("ne-cons").value.trim(),
+            actual: document.getElementById("ne-act").value.trim(),
+            notes: document.getElementById("ne-notes").value.trim(),
+          }),
+        });
+        showToast("Event news & data PREV/CONS/ACT tersimpan.");
+        closeNewsEventModal();
+        await loadNewsStatistics(true);
+      } catch (err) {
+        showToast("Gagal menyimpan event: " + err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Simpan Event";
+      }
+    }
+
+    async function deleteNewsEvent(eventId) {
+      if (!confirm("Hapus event news ini dari catatan statistik?")) return;
+      try {
+        await apiFetch(`/api/news-statistics/events/${encodeURIComponent(eventId)}`, { method: "DELETE" });
+        showToast("Event news dihapus.");
+        await loadNewsStatistics(true);
+      } catch (err) {
+        showToast("Gagal menghapus event: " + err.message, true);
+      }
+    }
+
     initBacktestControls();
     loadAuthStatus();
     loadOverview();
@@ -5718,7 +6377,10 @@
     setInterval(loadLivePulse, 1000);
     setInterval(loadOverview, 3000);
     setInterval(() => {
-      if (document.getElementById("tab-stats").classList.contains("active")) loadStatistics();
+      if (document.getElementById("tab-stats").classList.contains("active")) {
+        if (document.getElementById("sub-stats-news").classList.contains("active")) loadNewsStatistics();
+        else loadStatistics();
+      }
     }, 3000);
     setInterval(() => {
       if (document.getElementById("tab-dashboard").classList.contains("active")) {

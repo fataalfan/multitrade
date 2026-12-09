@@ -161,6 +161,11 @@ class TradingOrchestrator:
         )
         if getattr(agent, "last_feed_hash", ""):
             self.storage.set_json_state("news_feed_hash", agent.last_feed_hash)
+        if getattr(agent, "last_high_impact_events", None):
+            try:
+                self.storage.upsert_news_events(agent.last_high_impact_events)
+            except Exception:
+                pass
         self.storage.save_news_assessment(assessment)
 
         flipped = prev_news is not None and (
