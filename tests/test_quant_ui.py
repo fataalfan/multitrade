@@ -103,7 +103,8 @@ class TestQuantDarkUIRedesign(unittest.TestCase):
             self.assertIn("btn-sidebar-collapse", html)
             self.assertIn("sidebar-collapsed", html)
             self.assertIn("side-company-card", html)
-            self.assertIn("AI-Driven Precision. Trader-Defined Control.", html)
+            self.assertIn("AI-Driven Precision.", html)
+            self.assertIn("Trader-Defined Control.", html)
 
     def test_bulk_modify_sl_tp_api(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

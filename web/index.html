@@ -106,12 +106,31 @@
     .brand h1 { margin: 0; font-size: 13.5px; font-weight: 700; letter-spacing: 0.45px; color: var(--text); white-space: nowrap; }
     .brand small { display: block; font-size: 10px; color: var(--muted); letter-spacing: 0.35px; white-space: nowrap; }
     .sidebar-collapse-btn {
-      width: 26px; height: 26px; padding: 0; border-radius: 7px; flex-shrink: 0;
-      display: inline-flex; align-items: center; justify-content: center;
-      background: transparent; border: 1px solid var(--border); color: var(--icon); cursor: pointer;
-      transition: background 0.14s, border-color 0.14s, transform 0.18s ease;
+      position: fixed;
+      left: 214px;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 60;
+      width: 22px;
+      height: 38px;
+      padding: 0;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--panel);
+      border: 1px solid var(--border-strong);
+      color: var(--icon);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+      cursor: pointer;
+      transition: left 0.18s ease, background 0.14s, border-color 0.14s, color 0.14s;
     }
-    .sidebar-collapse-btn:hover { background: var(--hover); border-color: var(--border-strong); color: var(--text); }
+    .sidebar-collapse-btn:hover {
+      background: var(--hover);
+      border-color: rgba(18, 176, 125, 0.65);
+      color: var(--white);
+    }
+    .sidebar-collapse-btn:hover .ico { stroke: var(--green-bright); }
     .sidebar-collapse-btn svg { transition: transform 0.18s ease; }
 
     /* ULTRA-COMPACT COMPANY PROFILE CARD IN SIDEBAR SPACE */
@@ -136,11 +155,13 @@
       font-size: 11px; font-weight: 700; letter-spacing: 0.55px; color: var(--text); line-height: 1.1;
     }
     .side-company-sub {
-      font-size: 10.5px; font-weight: 500; color: var(--text-dim); line-height: 1.35;
+      display: flex; flex-direction: column; gap: 1px;
+      font-size: 10px; font-weight: 500; color: var(--text-dim); line-height: 1.38;
     }
     .side-company-meta {
-      font-family: var(--mono); font-size: 9.5px; color: var(--muted);
-      border-top: 1px solid var(--border); padding-top: 5px; letter-spacing: 0.2px;
+      font-family: var(--mono); font-size: 9px; color: var(--muted);
+      border-top: 1px solid var(--border); padding-top: 5px; letter-spacing: 0.15px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
 
     /* MAIN */
@@ -782,10 +803,11 @@
         width: 100%;
       }
       body.sidebar-collapsed .brand {
-        flex-direction: column;
         justify-content: center;
-        gap: 8px;
         padding: 2px 0 10px;
+      }
+      body.sidebar-collapsed .sidebar-collapse-btn {
+        left: 64px;
       }
       body.sidebar-collapsed .brand-text,
       body.sidebar-collapsed .sec-title,
@@ -939,9 +961,6 @@
               <small id="sidebar-subtitle">XAUUSD QUANT DESK</small>
             </div>
           </div>
-          <button type="button" id="btn-sidebar-collapse" class="sidebar-collapse-btn" onclick="toggleSidebarCollapse()" title="Lipat / Perluas Sidebar" aria-label="Lipat atau perluas sidebar">
-            <svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
-          </button>
           <button type="button" class="icon-btn drawer-close-btn" onclick="closeMobileDrawer()" aria-label="Tutup menu">
             <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
@@ -994,8 +1013,11 @@
           <div class="side-company-logo"><img src="/assets/multi-trade-mark.png" alt="MULTITRADE" /></div>
           <div class="side-company-title"><span style="color:#E2E8F0;">MULTI</span><span style="color:#12B07D;">TRADE</span></div>
         </div>
-        <div class="side-company-sub">AI-Driven Precision. Trader-Defined Control.</div>
-        <div class="side-company-meta">Quant XAUUSD · Gatekeeper FSM</div>
+        <div class="side-company-sub">
+          <span>AI-Driven Precision.</span>
+          <span>Trader-Defined Control.</span>
+        </div>
+        <div class="side-company-meta">Quant XAUUSD · 4-Layer FSM</div>
       </div>
 
       <div class="side-footer">
@@ -1016,6 +1038,9 @@
         </button>
       </div>
     </aside>
+    <button type="button" id="btn-sidebar-collapse" class="sidebar-collapse-btn" onclick="toggleSidebarCollapse()" title="Lipat / Perluas Sidebar" aria-label="Lipat atau perluas sidebar">
+      <svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+    </button>
 
     <!-- MAIN CONTENT -->
     <main class="workspace">
