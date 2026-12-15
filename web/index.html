@@ -2394,9 +2394,23 @@
       const box = document.getElementById("banner-detail-body");
       const notes = (latestOverview && latestOverview.readiness_notes) || [];
       const news = latestOverview && latestOverview.news;
+      const gk = (latestOverview && latestOverview.smc_state && latestOverview.smc_state.gatekeeper) || null;
       let html = notes.length
         ? notes.map(n => `<div class="lesson-item"><div style="font-size:12.5px;color:var(--text);">${escapeHtml(n)}</div></div>`).join("")
         : `<div class="lesson-item"><div style="font-size:12.5px;color:var(--green);">Semua sistem aktif dan siap trading.</div></div>`;
+      if (gk) {
+        const armed = gk.armed_retrace;
+        const armedLine = armed
+          ? `<div class="mono" style="font-size:11.5px;color:var(--amber);margin-top:4px;">Armed Retrace ${escapeHtml(armed.side)} @ ${Number(armed.target_price).toFixed(2)} (TTL ${armed.expires_in_sec}s) · ${escapeHtml(armed.note || "")}</div>`
+          : "";
+        html += `
+          <div class="lesson-item">
+            <div class="sec-title" style="padding:0;margin-bottom:4px;">Decision Gatekeeper Anti-Pucuk &amp; Pipeline 4-Layer (${gk.enabled ? "AKTIF" : "OFF"})</div>
+            <div class="mono" style="font-size:11.5px;color:var(--text);">Stage: <b>${escapeHtml(gk.stage || "BIAS_READY")}</b> · Regime: <b>${escapeHtml(gk.htf_regime || "-")}</b> · Skor: <b>${Number(gk.last_score || 0).toFixed(2)}</b> · Ext: <b>${Number(gk.last_extension_ratio || 0).toFixed(2)}x ATR</b></div>
+            ${gk.last_reason ? `<div style="font-size:11.5px;color:var(--text-dim);margin-top:3px;">${escapeHtml(gk.last_reason)}</div>` : ""}
+            ${armedLine}
+          </div>`;
+      }
       if (news) {
         html += `
           <div class="lesson-item">
@@ -2804,6 +2818,19 @@
           { k: "time_stop_total_seconds", label: "Time-Stop Maksimal tanpa BE+ (detik)", t: "num", step: 5 },
           { k: "session_start_utc", label: "Jam Mulai Sesi (UTC 0-23; 21 = 04:00 WIB)", t: "num", step: 1 },
           { k: "session_end_utc", label: "Jam Selesai Sesi (UTC 0-24; 21 = 24 Jam)", t: "num", step: 1 },
+        ],
+      },
+      {
+        title: "Decision Gatekeeper Anti-Pucuk & Pipeline 4-Layer",
+        fields: [
+          { k: "gatekeeper_enabled", label: "Aktifkan Gatekeeper Anti-Pucuk & 4-Layer Aggregator", t: "bool" },
+          { k: "gatekeeper_max_extension_atr", label: "Maks. Extension Ratio |Price-EMA21|/ATR14 (Tahan Pucuk)", t: "num", step: 0.05 },
+          { k: "gatekeeper_exhaustion_body_atr", label: "Batas Candle Exhaustion Impulsif (x ATR14)", t: "num", step: 0.05 },
+          { k: "gatekeeper_min_opposing_atr", label: "Min. Ruang Gerak ke Resistance/Support Lawan (x ATR_M5)", t: "num", step: 0.1 },
+          { k: "gatekeeper_min_layer_atr", label: "Anti-Stacking: Jarak Minimal Antar-Posisi Aktif (x ATR_M5)", t: "num", step: 0.1 },
+          { k: "gatekeeper_retrace_ttl_bars", label: "TTL Armed Retrace & Memori Sentuhan POI (candle M1)", t: "num", step: 1 },
+          { k: "gatekeeper_min_confluence_score", label: "Ambang Skor Konfluensi Minimal 4-Layer (0.40 - 0.95)", t: "num", step: 0.02 },
+          { k: "gatekeeper_conflict_margin", label: "Conflict Margin Veto Satu Klaster (0.05 - 0.60)", t: "num", step: 0.02 },
         ],
       },
     ];
@@ -3388,6 +3415,10 @@
           latestOverview.cooldown = pulse.cooldown || null;
           latestOverview.scheduler = pulse.scheduler || latestOverview.scheduler;
           latestOverview.pnl = pulse.pnl || latestOverview.pnl;
+          if (pulse.gatekeeper) {
+            if (!latestOverview.smc_state) latestOverview.smc_state = {};
+            latestOverview.smc_state.gatekeeper = pulse.gatekeeper;
+          }
           if (!latestOverview.mt5_live) latestOverview.mt5_live = {};
           latestOverview.mt5_live.connected = mt5.connected;
           latestOverview.mt5_live.error = mt5.error;
@@ -3895,6 +3926,21 @@
         const btNote = p.bt_trades ? ` · BT ${p.bt_win_rate_pct}% (${p.bt_trades}t)` : "";
         const modesTxt = [c.use_in_aggressive ? "Agresif" : "", c.use_in_conservative ? "AI" : ""].filter(Boolean).join(", ") || "Off";
         const isMgmt = (c.id === "tp_trailing" || c.id === "layering");
+        const layerMap = {
+          momentum_ema: "L1 Regime & Bias",
+          smc: "L2 Zona POI (M15/M1)",
+          snr: "L2 Zona POI (H4/H1)",
+          rbr_dbd: "L2 Zona POI (Merged SMC)",
+          price_action: "L3 Trigger Presisi",
+          candlestick_patterns: "L3 Trigger Presisi",
+          chart_patterns: "L3 Trigger Presisi",
+          strict_execution_rules: "L4 Gate Full-Pipeline",
+          layering: "L4 Eksekusi & Risk",
+          tp_trailing: "L4 Eksekusi & Risk",
+          arbitrade: "Isolated Track",
+          aggressive_velocity_fsm: "Isolated Track",
+        };
+        const layerLbl = layerMap[c.id] || "L3 Custom Trigger";
         const statusDot = `<button type="button" class="dot-btn" onclick="event.stopPropagation();toggleCategoryEnabled('${escapeHtml(c.id)}', ${!c.enabled})" title="Klik untuk ${c.enabled ? "nonaktifkan" : "aktifkan"} skill"><span class="dot ${c.enabled ? "green" : "red"}"></span><span>${c.enabled ? "Aktif" : "Off"}</span></button>`;
         return `
           <div class="cat-card ${isSel ? "selected" : ""}" onclick="selectCategory('${escapeHtml(c.id)}', false)">
@@ -3909,8 +3955,8 @@
                 : `<span><span class="cat-meta-lbl">WR Harian:</span>${escapeHtml(dWr)}</span><span><span class="cat-meta-lbl">WR Total:</span>${escapeHtml(tWr)}</span>`}
             </div>
             <div class="cat-meta-line mono" style="font-size:11px;color:var(--muted);">
-              <span><span class="cat-meta-lbl">Bobot:</span>${c.weight}/10</span>
-              <span><span class="cat-meta-lbl">Mode:</span>${escapeHtml(modesTxt)}${escapeHtml(btNote)}</span>
+              <span><span class="cat-meta-lbl">Layer:</span>${escapeHtml(layerLbl)}</span>
+              <span><span class="cat-meta-lbl">Bobot:</span>${c.weight}/10 · ${escapeHtml(modesTxt)}${escapeHtml(btNote)}</span>
             </div>
           </div>`;
       }).join("");

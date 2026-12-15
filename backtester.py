@@ -19,9 +19,16 @@ from aggressive_fsm.models import OpenPositionState, TickEvent
 from agents.risk_agent import MoneyManagementAgent
 from analytics import compute_trade_stats
 from config import Settings
+from decision_gatekeeper import (
+    DecisionGatekeeper,
+    GateAction,
+    SKILL_CLUSTER_MAP,
+    gatekeeper_config_from_settings,
+)
 from models import ClosedTradeRecord
 from mt5_bridge import MT5Bridge, SymbolSpec
 from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
+from smc import detect_structure_bias
 from storage import BotStorage
 from strategies import (
     StrategyTrigger,
@@ -73,6 +80,8 @@ class HistoricalBacktester:
         self.storage = storage
         self.risk_agent = MoneyManagementAgent(settings)
         self.skill_manager = SkillManager(settings)
+        self._bt_gatekeeper = DecisionGatekeeper(gatekeeper_config_from_settings(settings))
+        self._bt_struct_cache: dict[str, tuple[int, Any]] = {}
 
     @staticmethod
     def _calc_pnl(
@@ -117,106 +126,124 @@ class HistoricalBacktester:
         point: float,
         used_ids: set[str],
     ) -> Optional[StrategyTrigger]:
-        for cat in cats:
+        use_gk = len(cats) > 2 and self.settings.gatekeeper_enabled
+        bar_ts = int(m1_rates[-1]["time"]) if m1_rates else int(datetime.now(timezone.utc).timestamp())
+        sim_now = datetime.fromtimestamp(bar_ts, tz=timezone.utc)
+        has_zone_cats = any(SKILL_CLUSTER_MAP.get(str(c.get("id", ""))) == "ZONE" for c in cats)
+
+        def _run_one(cat: dict[str, Any]) -> Optional[StrategyTrigger]:
             cid = str(cat.get("id", ""))
-            trig: Optional[StrategyTrigger] = None
             if cid == "strict_execution_rules":
-                trig = evaluate_strict_execution_rules(
-                    cat=cat,
-                    h4_rates=h4_rates,
-                    h1_rates=h1_rates,
-                    m15_rates=m15_rates,
-                    bid=bid,
-                    ask=ask,
-                    point=point,
-                    used_zone_ids=used_ids,
+                return evaluate_strict_execution_rules(
+                    cat=cat, h4_rates=h4_rates, h1_rates=h1_rates, m15_rates=m15_rates,
+                    bid=bid, ask=ask, point=point, used_zone_ids=used_ids,
                 )
-            elif cid == "smc":
-                trig = evaluate_smc_category(
-                    cat=cat,
-                    h1_rates=h1_rates,
-                    m5_rates=m5_rates,
-                    m1_rates=m1_rates,
-                    bid=bid,
-                    ask=ask,
-                    prev_bid=prev_bid,
-                    prev_ask=prev_ask,
-                    point=point,
-                    used_zone_ids=used_ids,
+            if cid == "smc":
+                return evaluate_smc_category(
+                    cat=cat, h1_rates=h1_rates, m5_rates=m5_rates, m1_rates=m1_rates, m15_rates=m15_rates,
+                    bid=bid, ask=ask, prev_bid=prev_bid, prev_ask=prev_ask, point=point, used_zone_ids=used_ids,
                 )
-            elif cid == "snr":
-                trig = evaluate_snr_category(
-                    cat=cat,
-                    h1_rates=h1_rates,
-                    m5_rates=m5_rates,
-                    m1_rates=m1_rates,
-                    bid=bid,
-                    ask=ask,
-                    prev_bid=prev_bid,
-                    prev_ask=prev_ask,
-                    point=point,
-                    used_zone_ids=used_ids,
+            if cid == "snr":
+                return evaluate_snr_category(
+                    cat=cat, h1_rates=h1_rates, m5_rates=m5_rates, m1_rates=m1_rates, h4_rates=h4_rates,
+                    bid=bid, ask=ask, prev_bid=prev_bid, prev_ask=prev_ask, point=point, used_zone_ids=used_ids,
                 )
-            elif cid == "price_action":
-                trig = evaluate_price_action_category(
-                    cat=cat,
-                    m1_rates=m1_rates,
-                    bid=bid,
-                    ask=ask,
-                    prev_bid=prev_bid,
-                    prev_ask=prev_ask,
-                    used_zone_ids=used_ids,
-                )
-            elif cid == "momentum_ema":
-                trig = evaluate_momentum_ema_category(
-                    cat=cat,
-                    m1_rates=m1_rates,
-                    bid=bid,
-                    ask=ask,
-                    prev_bid=prev_bid,
-                    prev_ask=prev_ask,
-                    point=point,
-                    used_zone_ids=used_ids,
-                )
-            elif cid == "chart_patterns":
-                trig = evaluate_chart_patterns_category(
-                    cat=cat,
-                    h1_rates=h1_rates,
-                    m5_rates=m5_rates,
-                    m1_rates=m1_rates,
-                    bid=bid,
-                    ask=ask,
-                    point=point,
-                    used_zone_ids=used_ids,
-                )
-            elif cid == "candlestick_patterns":
-                trig = evaluate_candlestick_patterns_category(
-                    cat=cat,
-                    m5_rates=m5_rates,
-                    m1_rates=m1_rates,
-                    bid=bid,
-                    ask=ask,
-                    prev_bid=prev_bid,
-                    prev_ask=prev_ask,
-                    point=point,
-                    used_zone_ids=used_ids,
-                )
-            elif cid == "rbr_dbd":
-                trig = evaluate_rbr_dbd_category(
-                    cat=cat,
-                    h1_rates=h1_rates,
-                    m5_rates=m5_rates,
-                    m1_rates=m1_rates,
+            if cid == "rbr_dbd":
+                return evaluate_rbr_dbd_category(
+                    cat=cat, h1_rates=h1_rates, m5_rates=m5_rates, m1_rates=m1_rates,
                     trading_mode=self.storage.get_trading_mode(self.settings.default_trading_mode),
-                    bid=bid,
-                    ask=ask,
-                    prev_bid=prev_bid,
-                    prev_ask=prev_ask,
-                    point=point,
-                    used_zone_ids=used_ids,
+                    bid=bid, ask=ask, prev_bid=prev_bid, prev_ask=prev_ask, point=point, used_zone_ids=used_ids,
                 )
+            if cid == "momentum_ema":
+                return evaluate_momentum_ema_category(
+                    cat=cat, m1_rates=m1_rates, bid=bid, ask=ask,
+                    prev_bid=prev_bid, prev_ask=prev_ask, point=point, used_zone_ids=used_ids,
+                )
+            if cid == "price_action":
+                return evaluate_price_action_category(
+                    cat=cat, m1_rates=m1_rates, bid=bid, ask=ask,
+                    prev_bid=prev_bid, prev_ask=prev_ask, used_zone_ids=used_ids,
+                )
+            if cid == "candlestick_patterns":
+                return evaluate_candlestick_patterns_category(
+                    cat=cat, m5_rates=m5_rates, m1_rates=m1_rates, bid=bid, ask=ask,
+                    prev_bid=prev_bid, prev_ask=prev_ask, point=point, used_zone_ids=used_ids,
+                )
+            if cid == "chart_patterns":
+                return evaluate_chart_patterns_category(
+                    cat=cat, h1_rates=h1_rates, m5_rates=m5_rates, m1_rates=m1_rates,
+                    bid=bid, ask=ask, point=point, used_zone_ids=used_ids,
+                )
+            return None
+
+        if not use_gk:
+            for cat in cats:
+                trig = _run_one(cat)
+                if trig is not None:
+                    return trig
+            return None
+
+        # Hierarchical 4-Layer scan: run Layer 1/2/FullPipeline first; only run heavy Layer-3 geometry if Zone is active!
+        raw_triggers: list[StrategyTrigger] = []
+        zone_touched_now = False
+        for cat in cats:
+            cl = SKILL_CLUSTER_MAP.get(str(cat.get("id", "")), "TRIGGER")
+            if cl == "TRIGGER":
+                continue
+            trig = _run_one(cat)
             if trig is not None:
-                return trig
+                raw_triggers.append(trig)
+                if cl in ("ZONE", "FULL_PIPELINE"):
+                    zone_touched_now = True
+
+        should_eval_triggers = (
+            not has_zone_cats
+            or zone_touched_now
+            or self._bt_gatekeeper.has_active_zone_memory(sim_now, used_ids)
+        )
+        if should_eval_triggers:
+            for cat in cats:
+                if SKILL_CLUSTER_MAP.get(str(cat.get("id", "")), "TRIGGER") == "TRIGGER":
+                    trig = _run_one(cat)
+                    if trig is not None:
+                        raw_triggers.append(trig)
+
+        if not raw_triggers and self._bt_gatekeeper.get_armed_retrace(sim_now) is None:
+            return None
+
+        h1_key = int(h1_rates[-1]["time"]) if h1_rates else 0
+        c_h1 = self._bt_struct_cache.get("H1")
+        if c_h1 is None or c_h1[0] != h1_key:
+            c_h1 = (h1_key, detect_structure_bias(h1_rates, left=2, right=2))
+            self._bt_struct_cache["H1"] = c_h1
+        m5_key = int(m5_rates[-1]["time"]) if m5_rates else 0
+        c_m5 = self._bt_struct_cache.get("M5")
+        if c_m5 is None or c_m5[0] != m5_key:
+            c_m5 = (m5_key, detect_structure_bias(m5_rates, left=2, right=2))
+            self._bt_struct_cache["M5"] = c_m5
+
+        dec = self._bt_gatekeeper.evaluate(
+            now_utc=sim_now,
+            raw_triggers=raw_triggers,
+            enabled_category_ids=[str(c.get("id", "")) for c in cats],
+            h4_rates=h4_rates,
+            h1_rates=h1_rates,
+            m15_rates=m15_rates,
+            m5_rates=m5_rates,
+            m1_rates=m1_rates,
+            h1_struct=c_h1[1],
+            m5_struct=c_m5[1],
+            bid=bid,
+            ask=ask,
+            prev_bid=prev_bid,
+            prev_ask=prev_ask,
+            point=point,
+            digits=2,
+            open_positions=(),
+            used_zone_ids=used_ids,
+        )
+        if dec.action == GateAction.MARKET_EXEC and dec.trigger is not None:
+            return dec.trigger
         return None
 
     def _load_data(

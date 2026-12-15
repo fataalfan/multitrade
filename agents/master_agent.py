@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from agents.team_protocol import AgentReport, GMDecision
 from config import Settings
+from decision_gatekeeper import SKILL_CLUSTER_MAP
 from gemini_client import GeminiStructuredClient, llm_agent
 from models import NewsAssessment
 from storage import BotStorage
@@ -658,19 +659,42 @@ class MasterAgent:
                 reasons.append(f"Rentetan loss {streak}x (batas {limit}) -> istirahat dulu")
 
         if skill_votes:
-            aligned = sum(float(v.get("weight", 0)) for v in skill_votes.values() if v.get("side") == side_u)
-            opposed = sum(
-                float(v.get("weight", 0))
-                for v in skill_votes.values()
-                if v.get("side") and v.get("side") != side_u
-            )
-            if opposed > 0 and opposed >= aligned * float(prof["max_opposition_ratio"]):
+            # Cluster Max-Pooling (MAX per 4-Layer cluster instead of linear SUM) + Intra-Cluster Conflict Veto
+            cluster_aligned: dict[str, float] = {}
+            cluster_opposed: dict[str, float] = {}
+            intra_conflicts: list[str] = []
+            conflict_margin_w = float(getattr(self.settings, "gatekeeper_conflict_margin", 0.25)) * 10.0
+
+            for sid_k, v in skill_votes.items():
+                v_side = v.get("side")
+                if not v_side:
+                    continue
+                cl = str(v.get("cluster") or SKILL_CLUSTER_MAP.get(str(sid_k), f"CUSTOM_{sid_k}"))
+                w = float(v.get("weight", 0))
+                if v_side == side_u:
+                    cluster_aligned[cl] = max(cluster_aligned.get(cl, 0.0), w)
+                else:
+                    cluster_opposed[cl] = max(cluster_opposed.get(cl, 0.0), w)
+
+            for cl in set(cluster_aligned) & set(cluster_opposed):
+                if abs(cluster_aligned[cl] - cluster_opposed[cl]) < max(1.5, conflict_margin_w):
+                    intra_conflicts.append(cl)
+
+            aligned = sum(cluster_aligned.values())
+            opposed = sum(cluster_opposed.values())
+            if intra_conflicts:
                 veto = True
                 reasons.append(
-                    f"Skill saling bertentangan (searah bobot {aligned:.0f} vs berlawanan {opposed:.0f})"
+                    f"Konflik internal klaster {', '.join(sorted(intra_conflicts))} "
+                    f"(MAX searah {aligned:.0f} vs lawan {opposed:.0f})"
+                )
+            elif opposed > 0 and opposed >= aligned * float(prof["max_opposition_ratio"]):
+                veto = True
+                reasons.append(
+                    f"Skill antar-klaster bertentangan (MAX searah {aligned:.0f} vs berlawanan {opposed:.0f})"
                 )
             else:
-                reasons.append(f"Konsensus skill: searah {aligned:.0f} vs berlawanan {opposed:.0f}")
+                reasons.append(f"Konsensus klaster (MAX-pool): searah {aligned:.0f} vs berlawanan {opposed:.0f}")
 
         action: Literal["APPROVE", "REDUCE", "VETO"]
         if veto:

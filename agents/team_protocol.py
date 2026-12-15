@@ -8,6 +8,12 @@ from typing import Any, Literal, Optional, Sequence
 from pydantic import BaseModel, Field
 
 from config import Settings
+from decision_gatekeeper import (
+    SKILL_CLUSTER_MAP,
+    SkillSignal,
+    _skill_weight_to_confidence,
+    evaluate_non_overlapping_decision,
+)
 from models import MarketSnapshot, NewsAssessment, TradeSignal
 from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
 from strategies import (
@@ -156,13 +162,13 @@ def _eval_one_skill(
     m1 = rates_by_tf.get("M1") or ()
     if cid == "smc" and h1 and m5 and m1:
         return evaluate_smc_category(
-            cat=cat, h1_rates=h1, m5_rates=m5, m1_rates=m1,
+            cat=cat, h1_rates=h1, m5_rates=m5, m1_rates=m1, m15_rates=m15,
             bid=bid, ask=ask, prev_bid=prev_bid, prev_ask=prev_ask,
             point=point, used_zone_ids=used_ids,
         )
     if cid == "snr" and h1 and m5 and m1:
         return evaluate_snr_category(
-            cat=cat, h1_rates=h1, m5_rates=m5, m1_rates=m1,
+            cat=cat, h1_rates=h1, m5_rates=m5, m1_rates=m1, h4_rates=h4,
             bid=bid, ask=ask, prev_bid=prev_bid, prev_ask=prev_ask,
             point=point, used_zone_ids=used_ids,
         )
@@ -234,12 +240,53 @@ def evaluate_skill_board(
 
     votes: dict[str, dict[str, Any]] = {}
     triggers: list[StrategyTrigger] = []
-    buy_w = 0.0
-    sell_w = 0.0
-    total_w = sum(max(1, int(c.get("weight", 5))) for c in cats) or 1
+    skill_signals: list[SkillSignal] = []
+
+    # Structural Layer-1 Bias from H1/M5 snapshot trend labels
+    h1_side = _structure_side(snapshot.h1.trend_label)
+    m5_side = _structure_side(snapshot.m5.trend_label)
+    htf_regime: Literal["TRENDING", "RANGING"] = (
+        "TRENDING" if (h1_side is not None and m5_side in (h1_side, None)) else "RANGING"
+    )
+    if h1_side is not None:
+        struct_conf = 0.90 if m5_side == h1_side else (0.78 if m5_side is None else 0.65)
+        skill_signals.append(
+            SkillSignal(
+                skill_id="htf_structure",
+                name="HTF Structure Bias",
+                cluster="BIAS",
+                direction=h1_side,
+                confidence=struct_conf,
+                reason=f"H1={snapshot.h1.trend_label}, M5={snapshot.m5.trend_label}",
+            )
+        )
+    elif m5_side is not None:
+        skill_signals.append(
+            SkillSignal(
+                skill_id="htf_structure",
+                name="M5 Structure Bias",
+                cluster="BIAS",
+                direction=m5_side,
+                confidence=0.74,
+                reason=f"H1=NEUTRAL, M5={snapshot.m5.trend_label}",
+            )
+        )
+
+    # Compute cluster-capped max possible weight (MAX per cluster, NOT linear SUM!)
+    cluster_cap_map: dict[str, int] = {}
+    for cat in cats:
+        cl = SKILL_CLUSTER_MAP.get(str(cat.get("id") or ""), "TRIGGER")
+        w = max(1, int(cat.get("weight", 5)))
+        cluster_cap_map[cl] = max(cluster_cap_map.get(cl, 0), w)
+    total_w = sum(cluster_cap_map.values()) or 1
+
+    cluster_buy_max: dict[str, float] = {}
+    cluster_sell_max: dict[str, float] = {}
 
     for cat in cats:
+        cid = str(cat["id"])
         w = int(cat.get("weight", 5))
+        cl = SKILL_CLUSTER_MAP.get(cid, "TRIGGER")
         trig: Optional[StrategyTrigger] = None
         try:
             trig = _eval_one_skill(
@@ -254,33 +301,80 @@ def evaluate_skill_board(
                 used_ids=used,
             )
         except Exception as exc:
-            logger.debug("Skill '%s' error skipped cleanly: %s", cat.get("id"), exc)
+            logger.debug("Skill '%s' error skipped cleanly: %s", cid, exc)
         if trig is not None:
             triggers.append(trig)
             if trig.side == "BUY":
-                buy_w += float(w)
+                cluster_buy_max[cl] = max(cluster_buy_max.get(cl, 0.0), float(w))
             else:
-                sell_w += float(w)
-            votes[str(cat["id"])] = {
+                cluster_sell_max[cl] = max(cluster_sell_max.get(cl, 0.0), float(w))
+            q_bonus = 0.04 if ("OB+FVG" in trig.reason or "STRICT" in trig.reason) else 0.0
+            skill_signals.append(
+                SkillSignal(
+                    skill_id=cid,
+                    name=str(cat.get("name") or cid),
+                    cluster=cl,
+                    direction=trig.side,
+                    confidence=_skill_weight_to_confidence(w, bonus=q_bonus),
+                    reason=trig.reason,
+                    trigger=trig,
+                )
+            )
+            votes[cid] = {
                 "side": trig.side,
                 "weight": w,
+                "cluster": cl,
                 "reason": trig.reason,
                 "zone_id": trig.zone_id,
             }
         else:
-            votes[str(cat["id"])] = {"side": None, "weight": w}
+            votes[cid] = {"side": None, "weight": w, "cluster": cl}
+
+    # Max-pooled cluster totals prevent 3 candle skills from triple-counting
+    buy_w = sum(cluster_buy_max.values())
+    sell_w = sum(cluster_sell_max.values())
+
+    enabled_clusters: set[str] = {"BIAS"}
+    for cat in cats:
+        cl = SKILL_CLUSTER_MAP.get(str(cat["id"]))
+        if cl in ("ZONE", "TRIGGER"):
+            enabled_clusters.add(cl)
+
+    conflict_margin = float(getattr(settings, "gatekeeper_conflict_margin", 0.25))
+    min_conf_score = float(getattr(settings, "gatekeeper_min_confluence_score", 0.70))
+    layered = evaluate_non_overlapping_decision(
+        skill_signals,
+        conflict_margin=conflict_margin,
+        min_score=min_conf_score,
+        htf_regime=htf_regime,
+        enabled_clusters=enabled_clusters,
+    )
 
     dominant_side: Optional[Literal["BUY", "SELL"]] = None
     best_trigger: Optional[StrategyTrigger] = None
-    if buy_w > sell_w and buy_w > 0:
-        dominant_side = "BUY"
-        best_trigger = next((t for t in triggers if t.side == "BUY"), None)
-    elif sell_w > buy_w and sell_w > 0:
-        dominant_side = "SELL"
-        best_trigger = next((t for t in triggers if t.side == "SELL"), None)
+    if layered.code.startswith("VETO"):
+        # Hard conflict inside a cluster or lower layer fighting top-down Bias -> NO_TRADE
+        dominant_side = None
+        best_trigger = None
+    elif layered.approved and layered.direction in ("BUY", "SELL"):
+        dominant_side = layered.direction  # type: ignore[assignment]
+        best_trigger = layered.representative_trigger
+    elif buy_w > sell_w and buy_w > 0 and not (sell_w > 0 and abs(buy_w - sell_w) / float(total_w) < 0.15):
+        # Partial layer signal (e.g. Zone touched awaiting trigger) only if it does not oppose Layer-1 Bias
+        if h1_side in (None, "BUY"):
+            dominant_side = "BUY"
+            best_trigger = layered.representative_trigger or next((t for t in triggers if t.side == "BUY"), None)
+    elif sell_w > buy_w and sell_w > 0 and not (buy_w > 0 and abs(buy_w - sell_w) / float(total_w) < 0.15):
+        if h1_side in (None, "SELL"):
+            dominant_side = "SELL"
+            best_trigger = layered.representative_trigger or next((t for t in triggers if t.side == "SELL"), None)
 
     net_ratio = (buy_w - sell_w) / float(total_w)
-    triggered_strength = min(1.0, max(buy_w, sell_w) / float(max(8, min(total_w, 20))))
+    triggered_strength = (
+        layered.score
+        if layered.score > 0
+        else min(1.0, max(buy_w, sell_w) / float(max(8, min(total_w, 20))))
+    )
 
     return {
         "mode": mode_u,
@@ -294,6 +388,16 @@ def evaluate_skill_board(
         "triggered_strength": round(triggered_strength, 3),
         "best_trigger": best_trigger,
         "triggers_count": len(triggers),
+        "layered": {
+            "approved": layered.approved,
+            "direction": layered.direction,
+            "score": layered.score,
+            "threshold": layered.threshold,
+            "code": layered.code,
+            "reason": layered.reason,
+            "stage": layered.stage.value,
+            "clusters": layered.cluster_summary,
+        },
     }
 
 

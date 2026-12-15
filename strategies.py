@@ -47,15 +47,18 @@ def evaluate_smc_category(
     prev_ask: Optional[float],
     point: float,
     used_zone_ids: set[str],
+    m15_rates: Sequence[dict] = (),
 ) -> Optional[StrategyTrigger]:
-    """Evaluate SMC category (BOS/CHoCH + OB/FVG POI) respecting category params."""
+    """Evaluate SMC micro structure (M15/M5/M1 BOS/CHoCH + OB/FVG POI + absorbed RBR/DBD base retest)."""
     params = cat.get("params") or {}
     require_htf = bool(params.get("require_htf_alignment", False))
     require_overlap = bool(params.get("require_ob_fvg_overlap", False))
     check_opp = bool(params.get("check_opposing_m5", False))
+    absorb_rbr_dbd = bool(params.get("absorb_rbr_dbd", True))
     tol = float(params.get("poi_tolerance_points", 25)) * point
 
     h1_struct = detect_structure_bias(h1_rates, left=2, right=2)
+    m15_struct = detect_structure_bias(m15_rates, left=2, right=2) if len(m15_rates) >= 12 else None
     m5_struct = detect_structure_bias(m5_rates, left=2, right=2)
 
     if require_htf:
@@ -65,6 +68,8 @@ def evaluate_smc_category(
     else:
         if m5_struct.bias in ("BULLISH", "BEARISH"):
             bias = m5_struct.bias
+        elif m15_struct is not None and m15_struct.bias in ("BULLISH", "BEARISH"):
+            bias = m15_struct.bias
         elif h1_struct.bias in ("BULLISH", "BEARISH"):
             bias = h1_struct.bias
         else:
@@ -74,20 +79,68 @@ def evaluate_smc_category(
     if check_opp and is_in_opposing_m5_zone(ref, m5_rates, bias):
         return None
 
-    # 1. Strict OB + FVG overlap POIs
-    pois = find_active_poi_zones(m1_rates, bias, used_zone_ids, lookback=80)
-    for poi in pois:
-        if (poi.low - tol) <= ref <= (poi.high + tol):
-            return StrategyTrigger(
-                category_id=cat["id"],
-                category_name=cat["name"],
-                side="BUY" if bias == "BULLISH" else "SELL",
-                zone_id=poi.zone_id,
-                sl_anchor_low=poi.ob_low,
-                sl_anchor_high=poi.ob_high,
-                reason=f"SMC OB+FVG POI ({poi.low:.2f}-{poi.high:.2f}) | H1={h1_struct.bias} M5={m5_struct.bias}",
-                weight=int(cat.get("weight", 9)),
+    # 1. Strict OB + FVG overlap POIs across M15 -> M5 -> M1 micro hierarchy
+    for tf_lbl, tf_rates in (("M15", m15_rates), ("M5", m5_rates), ("M1", m1_rates)):
+        if len(tf_rates) < 10:
+            continue
+        pois = find_active_poi_zones(tf_rates, bias, used_zone_ids, lookback=80)
+        for poi in pois:
+            zid = poi.zone_id if tf_lbl == "M1" else f"{tf_lbl}_{poi.zone_id}"
+            if zid in used_zone_ids:
+                continue
+            in_poi = (poi.low - tol) <= ref <= (poi.high + tol)
+            if not in_poi and m1_rates:
+                cur_b = m1_rates[-1]
+                c_hi, c_lo = float(cur_b["high"]), float(cur_b["low"])
+                wick_touched = c_lo <= (poi.high + tol) and c_hi >= (poi.low - tol)
+                max_rej_reach = max((poi.high - poi.low) * 0.85, tol * 2.5)
+                if wick_touched:
+                    if bias == "BULLISH" and (poi.low - tol) <= ref <= (poi.high + tol + max_rej_reach):
+                        in_poi = True
+                    elif bias == "BEARISH" and (poi.low - tol - max_rej_reach) <= ref <= (poi.high + tol):
+                        in_poi = True
+            if in_poi:
+                return StrategyTrigger(
+                    category_id=cat["id"],
+                    category_name=cat["name"],
+                    side="BUY" if bias == "BULLISH" else "SELL",
+                    zone_id=zid,
+                    sl_anchor_low=poi.ob_low,
+                    sl_anchor_high=poi.ob_high,
+                    reason=f"SMC {tf_lbl} OB+FVG POI ({poi.low:.2f}-{poi.high:.2f}) | H1={h1_struct.bias} M5={m5_struct.bias}",
+                    weight=int(cat.get("weight", 9)),
+                )
+
+    # 1b. Absorbed RBR/DBD Base Retest (merged into SMC micro zone map to prevent OB overlap)
+    if absorb_rbr_dbd:
+        for tf_lbl, tf_rates in (("M5", m5_rates), ("M1", m1_rates)):
+            if len(tf_rates) < 18:
+                continue
+            rbr_match = detect_rbr_dbd_signal(
+                rates=tf_rates,
+                tf_label=tf_lbl,
+                trading_mode="CONSERVATIVE",  # Retest inside base only (never chase leg-out top!)
+                bid=bid,
+                ask=ask,
+                prev_bid=prev_bid,
+                prev_ask=prev_ask,
+                point=point,
+                used_zone_ids=used_zone_ids,
+                params={},
             )
+            if rbr_match is not None:
+                expected_side = "BUY" if bias == "BULLISH" else "SELL"
+                if rbr_match.side == expected_side:
+                    return StrategyTrigger(
+                        category_id=cat["id"],
+                        category_name=cat["name"],
+                        side=rbr_match.side,
+                        zone_id=f"SMC_{rbr_match.zone_id}",
+                        sl_anchor_low=rbr_match.sl_anchor_low,
+                        sl_anchor_high=rbr_match.sl_anchor_high,
+                        reason=f"SMC+Base {rbr_match.reason} | H1={h1_struct.bias}",
+                        weight=int(cat.get("weight", 9)),
+                    )
 
     if require_overlap:
         return None
@@ -99,7 +152,18 @@ def evaluate_smc_category(
         zid = f"SMC_{z.kind}_{bias}_{z.time}"
         if zid in used_zone_ids:
             continue
-        if (z.low - tol) <= ref <= (z.high + tol):
+        in_zone = (z.low - tol) <= ref <= (z.high + tol)
+        if not in_zone and m1_rates:
+            cur_b = m1_rates[-1]
+            c_hi, c_lo = float(cur_b["high"]), float(cur_b["low"])
+            wick_touched = c_lo <= (z.high + tol) and c_hi >= (z.low - tol)
+            max_rej_reach = max((z.high - z.low) * 0.85, tol * 2.5)
+            if wick_touched:
+                if bias == "BULLISH" and (z.low - tol) <= ref <= (z.high + tol + max_rej_reach):
+                    in_zone = True
+                elif bias == "BEARISH" and (z.low - tol - max_rej_reach) <= ref <= (z.high + tol):
+                    in_zone = True
+        if in_zone:
             if bias == "BULLISH" and prev_ask is not None and ask < prev_ask:
                 continue
             if bias == "BEARISH" and prev_bid is not None and bid > prev_bid:
@@ -129,18 +193,26 @@ def evaluate_snr_category(
     prev_ask: Optional[float],
     point: float,
     used_zone_ids: set[str],
+    h4_rates: Sequence[dict] = (),
 ) -> Optional[StrategyTrigger]:
-    """Evaluate Support & Resistance (SNR) bounces on M5/H1 swing levels."""
+    """Evaluate major Support & Resistance (SNR) levels on H4/H1 (with M5 fallback only on short series)."""
     params = cat.get("params") or {}
     tol = float(params.get("zone_tolerance_points", 35)) * point
     lookback = int(params.get("lookback_bars", 80))
     req_bounce = bool(params.get("require_bounce_confirmation", True))
+    include_m5_minor = bool(params.get("include_m5_minor", False))
 
-    m5_slice = m5_rates[-lookback:] if len(m5_rates) > lookback else m5_rates
-    swings = detect_swings(m5_slice, left=2, right=2)
-    h1_swings = detect_swings(h1_rates[-60:], left=2, right=2)
+    h4_swings = detect_swings(h4_rates[-80:], left=2, right=2) if len(h4_rates) >= 12 else []
+    h1_swings = detect_swings(h1_rates[-80:], left=2, right=2) if len(h1_rates) >= 8 else []
 
-    all_swings = swings[-10:] + h1_swings[-4:]
+    major_swings = h4_swings[-6:] + h1_swings[-8:]
+    if len(major_swings) >= 4 and not include_m5_minor:
+        # Dedicated H4/H1 major boundary territory (prevents overlap with M15/M1 SMC micro zones)
+        all_swings = major_swings
+    else:
+        m5_slice = m5_rates[-lookback:] if len(m5_rates) > lookback else m5_rates
+        m5_swings = detect_swings(m5_slice, left=2, right=2)
+        all_swings = m5_swings[-10:] + major_swings
     supports = [s for s in all_swings if s.kind == "LOW"]
     resistances = [s for s in all_swings if s.kind == "HIGH"]
 
@@ -206,8 +278,23 @@ def evaluate_price_action_category(
     o, h, l, c = float(last_c["open"]), float(last_c["high"]), float(last_c["low"]), float(last_c["close"])
     po, pc = float(prev_c["open"]), float(prev_c["close"])
     body = abs(c - o)
+    full_range = h - l
     upper_wick = h - max(o, c)
     lower_wick = min(o, c) - l
+
+    # Filter M1 micro-doji dead noise and climactic exhaustion bars (reduces M1 false signals)
+    atr_m1 = 0.0
+    if len(m1_rates) >= 20:
+        closed_m1 = m1_rates[:-1]
+        atr_m1 = compute_atr(
+            [float(r["high"]) for r in closed_m1],
+            [float(r["low"]) for r in closed_m1],
+            [float(r["close"]) for r in closed_m1],
+            14,
+        )
+        if atr_m1 > 0 and full_range < 0.25 * atr_m1:
+            return None
+    is_exhaustion_bar = atr_m1 > 0 and body > 1.85 * atr_m1
 
     if allow_pinbar and lower_wick >= max(body, 0.05) * min_wick_ratio and c >= o:
         zid = f"PA_PIN_BUY_{t}"
@@ -237,7 +324,7 @@ def evaluate_price_action_category(
                 weight=int(cat.get("weight", 7)),
             )
 
-    if allow_engulfing and pc < po and c > o and c > po and o <= pc + 0.15:
+    if allow_engulfing and not is_exhaustion_bar and pc < po and c > o and c > po and o <= pc + 0.15:
         zid = f"PA_ENG_BUY_{t}"
         if zid not in used_zone_ids and (prev_ask is None or ask >= prev_ask):
             return StrategyTrigger(
@@ -251,7 +338,7 @@ def evaluate_price_action_category(
                 weight=int(cat.get("weight", 7)),
             )
 
-    if allow_engulfing and pc > po and c < o and c < po and o >= pc - 0.15:
+    if allow_engulfing and not is_exhaustion_bar and pc > po and c < o and c < po and o >= pc - 0.15:
         zid = f"PA_ENG_SELL_{t}"
         if zid not in used_zone_ids and (prev_bid is None or bid <= prev_bid):
             return StrategyTrigger(

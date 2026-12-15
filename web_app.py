@@ -212,6 +212,14 @@ class GuardrailsUpdateRequest(BaseModel):
     session_start_utc: Optional[int] = None
     session_end_utc: Optional[int] = None
     dry_run: Optional[bool] = None
+    gatekeeper_enabled: Optional[bool] = None
+    gatekeeper_max_extension_atr: Optional[float] = None
+    gatekeeper_exhaustion_body_atr: Optional[float] = None
+    gatekeeper_min_opposing_atr: Optional[float] = None
+    gatekeeper_min_layer_atr: Optional[float] = None
+    gatekeeper_retrace_ttl_bars: Optional[int] = None
+    gatekeeper_conflict_margin: Optional[float] = None
+    gatekeeper_min_confluence_score: Optional[float] = None
 
 
 _SESSION_COOKIE_NAME = "mt5_session"
@@ -953,6 +961,14 @@ def create_app(
                 "max_open_positions": rcfg.max_open_positions,
                 "max_spread_points": rcfg.max_spread_points,
                 "min_rr_ratio": rcfg.min_rr_ratio,
+                "gatekeeper_enabled": rcfg.gatekeeper_enabled,
+                "gatekeeper_max_extension_atr": rcfg.gatekeeper_max_extension_atr,
+                "gatekeeper_exhaustion_body_atr": rcfg.gatekeeper_exhaustion_body_atr,
+                "gatekeeper_min_opposing_atr": rcfg.gatekeeper_min_opposing_atr,
+                "gatekeeper_min_layer_atr": rcfg.gatekeeper_min_layer_atr,
+                "gatekeeper_retrace_ttl_bars": rcfg.gatekeeper_retrace_ttl_bars,
+                "gatekeeper_conflict_margin": rcfg.gatekeeper_conflict_margin,
+                "gatekeeper_min_confluence_score": rcfg.gatekeeper_min_confluence_score,
                 "session_utc": session_utc_label,
                 "session_wib": session_wib_label,
                 "models": {
@@ -969,6 +985,7 @@ def create_app(
             "scheduler": sched,
             "cooldown": cooldown_info,
             "readiness_notes": blockers,
+            "gatekeeper": (smc_state or {}).get("gatekeeper") if isinstance(smc_state, dict) else None,
             "mt5_live": mt5_live,
             "smc_state": smc_state,
             "fsm_state": storage.get_fsm_state(),
@@ -1073,6 +1090,7 @@ def create_app(
             "scheduler": sched,
             "cooldown": cooldown_info,
             "readiness_notes": blockers,
+            "gatekeeper": (smc_state or {}).get("gatekeeper") if isinstance(smc_state, dict) else None,
             "mt5_live": {
                 "connected": mt5_live.get("connected"),
                 "error": mt5_live.get("error"),

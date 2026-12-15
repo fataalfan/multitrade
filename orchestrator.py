@@ -29,6 +29,13 @@ from cost_governor import (
     CostGovernor,
     install_usage_sink,
 )
+from decision_gatekeeper import (
+    GateAction,
+    MarketState,
+    anti_pucuk_gatekeeper,
+    check_anti_stacking_guard,
+    gatekeeper_config_from_settings,
+)
 from gemini_client import GeminiStructuredClient
 from models import ExecutionResult, NewsAssessment, PnLSnapshot, RiskDecision, TradeSignal
 from mt5_bridge import MT5Bridge
@@ -321,6 +328,11 @@ class TradingOrchestrator:
                     "M5": self.mt5.get_rates("M5", bars=120),
                     "M1": self.mt5.get_rates("M1", bars=120),
                 }
+                try:
+                    rates_by_tf["H4"] = self.mt5.get_rates("H4", bars=160)
+                    rates_by_tf["M15"] = self.mt5.get_rates("M15", bars=120)
+                except Exception:
+                    pass
             except Exception:
                 rates_by_tf = {}
         skill_board = evaluate_skill_board(
@@ -599,6 +611,52 @@ class TradingOrchestrator:
                                 "reason": f"{risk.reason} | Master Agent REDUCE x{verdict.lot_multiplier}",
                             }
                         )
+
+        # Final Anti-Pucuk & Global Anti-Stacking Decision Gatekeeper before OrderSend
+        if risk.approved and signal.action in ("BUY", "SELL") and self.settings.gatekeeper_enabled:
+            gk_cfg = gatekeeper_config_from_settings(self.settings)
+            ref_gk_px = snapshot.ask if signal.action == "BUY" else snapshot.bid
+            atr_m5_val = float(snapshot.m5.atr_14 or 0.0)
+            stack_ok, stack_msg = check_anti_stacking_guard(
+                side=signal.action,
+                ref_price=ref_gk_px,
+                open_positions=open_positions,
+                atr_m5=atr_m5_val,
+                point=spec.point,
+                now_utc=now_utc,
+                cfg=gk_cfg,
+                last_open_time=last_trade_time,
+            )
+            if not stack_ok:
+                risk = risk.model_copy(update={"approved": False, "reason": f"Decision Gatekeeper: {stack_msg}"})
+            else:
+                ema21_ref = float(snapshot.m5.ema_slow or snapshot.m1.ema_slow or ref_gk_px)
+                atr_ref = float(atr_m5_val if atr_m5_val > 0 else (snapshot.m1.atr_14 or 1.0))
+                last_body_m5 = abs(float(snapshot.m5.last_close) - float(snapshot.m5.last_open))
+                h1_tr = str(snapshot.h1.trend_label).upper()
+                m5_tr = str(snapshot.m5.trend_label).upper()
+                is_trending = h1_tr in ("BULLISH", "BEARISH") and m5_tr in (h1_tr, "NEUTRAL")
+                sw_hi = float(snapshot.h1.swing_high or (ref_gk_px + 3.0 * atr_ref))
+                sw_lo = float(snapshot.h1.swing_low or (ref_gk_px - 3.0 * atr_ref))
+                gk_state = MarketState(
+                    direction=signal.action,
+                    price=ref_gk_px,
+                    ema21=ema21_ref,
+                    atr14=atr_ref,
+                    last_candle_body=last_body_m5,
+                    swing_high_htf=max(sw_hi, sw_lo + 0.01),
+                    swing_low_htf=min(sw_lo, sw_hi - 0.01),
+                    dist_to_opposing_poi=999.0,
+                    htf_regime="TRENDING" if is_trending else "RANGING",
+                    sweep_confirmed=True if is_trending else bool(skill_board.get("triggers_count", 0) > 0),
+                    retrace_zone_price=round(ema21_ref, spec.digits),
+                    skill_score=max(float(signal.confidence), gk_cfg.min_confluence_score),
+                    atr14_m5=atr_ref,
+                )
+                g_act, g_msg, _ = anti_pucuk_gatekeeper(gk_state, gk_cfg)
+                if g_act != GateAction.MARKET_EXEC:
+                    logger.info("[Gatekeeper:CONSERVATIVE] Tahan order %s | %s", signal.action, g_msg)
+                    risk = risk.model_copy(update={"approved": False, "reason": f"Decision Gatekeeper: {g_msg}"})
 
         self.storage.update_agent_status(
             "execution_risk",

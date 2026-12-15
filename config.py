@@ -117,6 +117,16 @@ class Settings:
     time_stop_no_progress_seconds: int = _get_int("TIME_STOP_NO_PROGRESS_SECONDS", 60)
     time_stop_total_seconds: int = _get_int("TIME_STOP_TOTAL_SECONDS", 240)
 
+    # Anti-Pucuk Decision Gatekeeper & 4-Layer Non-Overlapping Skill Pipeline
+    gatekeeper_enabled: bool = _get_bool("GATEKEEPER_ENABLED", True)
+    gatekeeper_max_extension_atr: float = _get_float("GATEKEEPER_MAX_EXTENSION_ATR", 1.35)
+    gatekeeper_exhaustion_body_atr: float = _get_float("GATEKEEPER_EXHAUSTION_BODY_ATR", 1.80)
+    gatekeeper_min_opposing_atr: float = _get_float("GATEKEEPER_MIN_OPPOSING_ATR", 1.50)
+    gatekeeper_min_layer_atr: float = _get_float("GATEKEEPER_MIN_LAYER_ATR", 1.00)
+    gatekeeper_retrace_ttl_bars: int = _get_int("GATEKEEPER_RETRACE_TTL_BARS", 5)
+    gatekeeper_conflict_margin: float = _get_float("GATEKEEPER_CONFLICT_MARGIN", 0.25)
+    gatekeeper_min_confluence_score: float = _get_float("GATEKEEPER_MIN_CONFLUENCE_SCORE", 0.70)
+
     # Session window (UTC): default 21:00-21:00 UTC = 04:00-04:00 WIB (full market hours Mon-Fri)
     session_start_utc: int = _get_int("SESSION_START_UTC", 21)
     session_end_utc: int = _get_int("SESSION_END_UTC", 21)
@@ -214,6 +224,14 @@ GUARDRAIL_FIELD_SPECS: dict[str, tuple[str, float, float]] = {
     "session_start_utc": ("int", 0, 23),
     "session_end_utc": ("int", 0, 24),
     "dry_run": ("bool", 0, 1),
+    "gatekeeper_enabled": ("bool", 0, 1),
+    "gatekeeper_max_extension_atr": ("float", 0.5, 4.0),
+    "gatekeeper_exhaustion_body_atr": ("float", 0.8, 5.0),
+    "gatekeeper_min_opposing_atr": ("float", 0.3, 5.0),
+    "gatekeeper_min_layer_atr": ("float", 0.2, 5.0),
+    "gatekeeper_retrace_ttl_bars": ("int", 1, 20),
+    "gatekeeper_conflict_margin": ("float", 0.05, 0.60),
+    "gatekeeper_min_confluence_score": ("float", 0.40, 0.95),
 }
 
 
@@ -226,6 +244,15 @@ _GUARDRAIL_KEY_ALIASES: dict[str, str] = {
     "daily_loss_limit_pct": "max_daily_loss_pct",
     "cooldown_seconds": "trade_cooldown_seconds",
     "cooldown_minutes": "trade_cooldown_minutes",
+    "anti_pucuk": "gatekeeper_enabled",
+    "extension_ratio": "gatekeeper_max_extension_atr",
+    "max_extension_atr": "gatekeeper_max_extension_atr",
+    "exhaustion_atr": "gatekeeper_exhaustion_body_atr",
+    "min_opposing_room_atr": "gatekeeper_min_opposing_atr",
+    "min_layer_atr_m5": "gatekeeper_min_layer_atr",
+    "retrace_ttl": "gatekeeper_retrace_ttl_bars",
+    "conflict_margin": "gatekeeper_conflict_margin",
+    "min_confluence_score": "gatekeeper_min_confluence_score",
 }
 
 

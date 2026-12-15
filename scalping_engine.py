@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from agents.master_agent import (
     MasterAgent,
@@ -14,6 +14,15 @@ from agents.master_agent import (
 )
 from agents.risk_agent import MoneyManagementAgent
 from config import Settings
+from decision_gatekeeper import (
+    DecisionGatekeeper,
+    GateAction,
+    GatekeeperDecision,
+    SKILL_CLUSTER_MAP,
+    _compute_tf_atr_ema21,
+    check_anti_stacking_guard,
+    gatekeeper_config_from_settings,
+)
 from models import ExecutionResult, RiskDecision, TradeSignal
 from mt5_bridge import MT5Bridge, SymbolSpec
 from skill_manager import MANAGEMENT_CATEGORY_IDS, SkillManager
@@ -87,6 +96,8 @@ class SMCScalpingEngine:
         self._last_diag_saved_at: Optional[datetime] = None
         self._logged_zone_rejects: dict[str, datetime] = {}
         self._wait_log_interval_seconds: int = 300
+        self._gatekeeper = DecisionGatekeeper(gatekeeper_config_from_settings(settings))
+        self._last_gate_decision: Optional[GatekeeperDecision] = None
     def refresh_smc_context(self, now_utc: datetime, force: bool = False) -> None:
         """Refresh H1/M5/M1 bars, SMC structure, and category readiness safely."""
         if (
@@ -164,9 +175,15 @@ class SMCScalpingEngine:
                 for p in pois[:6]
             ],
         }
-        for k in ("aggressive_wait_category", "aggressive_wait_reason", "aggressive_wait_updated_at_utc"):
+        for k in (
+            "aggressive_wait_category",
+            "aggressive_wait_reason",
+            "aggressive_wait_updated_at_utc",
+            "gatekeeper",
+        ):
             if k in prev_smc:
                 smc_payload[k] = prev_smc[k]
+        smc_payload["gatekeeper"] = self._gatekeeper.status_snapshot(now_utc)
         self.storage.save_smc_state(smc_payload)
 
     def _sync_closed_positions(self, open_tickets: set[int], now_utc: datetime) -> None:
@@ -605,6 +622,7 @@ class SMCScalpingEngine:
                 h1_rates=self._h1_rates,
                 m5_rates=self._m5_rates,
                 m1_rates=self._m1_rates,
+                m15_rates=self._m15_rates,
                 bid=bid,
                 ask=ask,
                 prev_bid=self._prev_bid,
@@ -618,6 +636,7 @@ class SMCScalpingEngine:
                 h1_rates=self._h1_rates,
                 m5_rates=self._m5_rates,
                 m1_rates=self._m1_rates,
+                h4_rates=self._h4_rates,
                 bid=bid,
                 ask=ask,
                 prev_bid=self._prev_bid,
@@ -697,6 +716,48 @@ class SMCScalpingEngine:
             )
         return None
 
+    def _collect_raw_triggers(
+        self,
+        *,
+        bid: float,
+        ask: float,
+        point: float,
+        used_ids: set[str],
+        now_utc: Optional[datetime] = None,
+    ) -> list[StrategyTrigger]:
+        """Collect triggers hierarchically: Layer 1/2/FullPipeline first, Layer 3 only when Zone is active."""
+        cats = self._active_entry_categories()
+        has_zone_cats = any(SKILL_CLUSTER_MAP.get(str(c.get("id", ""))) == "ZONE" for c in cats)
+        out: list[StrategyTrigger] = []
+        zone_touched_now = False
+
+        for cat in cats:
+            cl = SKILL_CLUSTER_MAP.get(str(cat.get("id", "")), "TRIGGER")
+            if self.settings.gatekeeper_enabled and cl == "TRIGGER":
+                continue
+            try:
+                trig = self._eval_category(cat, bid=bid, ask=ask, point=point, used_ids=used_ids)
+                if trig is not None:
+                    out.append(trig)
+                    if cl in ("ZONE", "FULL_PIPELINE"):
+                        zone_touched_now = True
+            except Exception as exc:
+                logger.debug("[Scalper] Skill '%s' skipped on error: %s", cat.get("id"), exc)
+
+        if self.settings.gatekeeper_enabled:
+            now = now_utc or datetime.now(timezone.utc)
+            if not has_zone_cats or zone_touched_now or self._gatekeeper.has_active_zone_memory(now, used_ids):
+                for cat in cats:
+                    if SKILL_CLUSTER_MAP.get(str(cat.get("id", "")), "TRIGGER") != "TRIGGER":
+                        continue
+                    try:
+                        trig = self._eval_category(cat, bid=bid, ask=ask, point=point, used_ids=used_ids)
+                        if trig is not None:
+                            out.append(trig)
+                    except Exception as exc:
+                        logger.debug("[Scalper] Trigger skill '%s' skipped on error: %s", cat.get("id"), exc)
+        return out
+
     def _evaluate_categories(
         self,
         *,
@@ -704,14 +765,46 @@ class SMCScalpingEngine:
         ask: float,
         point: float,
         used_ids: set[str],
+        now_utc: Optional[datetime] = None,
+        open_positions: Sequence[dict[str, Any]] = (),
+        digits: int = 2,
     ) -> Optional[StrategyTrigger]:
         if not (self._h1_rates and self._m5_rates and self._m1_rates):
             return None
 
-        for cat in self._active_entry_categories():
-            trig = self._eval_category(cat, bid=bid, ask=ask, point=point, used_ids=used_ids)
-            if trig is not None:
-                return trig
+        now = now_utc or datetime.now(timezone.utc)
+        active_cats = self._active_entry_categories()
+        raw_triggers = self._collect_raw_triggers(
+            bid=bid, ask=ask, point=point, used_ids=used_ids, now_utc=now
+        )
+        self._gatekeeper.update_config(gatekeeper_config_from_settings(self.settings))
+
+        if not self.settings.gatekeeper_enabled:
+            self._last_gate_decision = None
+            return raw_triggers[0] if raw_triggers else None
+        dec = self._gatekeeper.evaluate(
+            now_utc=now,
+            raw_triggers=raw_triggers,
+            enabled_category_ids=[str(c["id"]) for c in active_cats],
+            h4_rates=self._h4_rates,
+            h1_rates=self._h1_rates,
+            m15_rates=self._m15_rates,
+            m5_rates=self._m5_rates,
+            m1_rates=self._m1_rates,
+            h1_struct=self._h1_struct,
+            m5_struct=self._m5_struct,
+            bid=bid,
+            ask=ask,
+            prev_bid=self._prev_bid,
+            prev_ask=self._prev_ask,
+            point=point,
+            digits=digits,
+            open_positions=open_positions,
+            used_zone_ids=used_ids,
+        )
+        self._last_gate_decision = dec
+        if dec.action == GateAction.MARKET_EXEC and dec.trigger is not None:
+            return dec.trigger
         return None
 
     def _collect_skill_votes(
@@ -722,16 +815,21 @@ class SMCScalpingEngine:
         point: float,
         used_ids: set[str],
     ) -> dict[str, dict[str, Any]]:
-        """Ask every enabled entry skill which side it currently favours (used by the Master Agent)."""
+        """Ask every enabled entry skill which side it currently favours (cluster-tagged for MAX-pooling)."""
         votes: dict[str, dict[str, Any]] = {}
         for cat in self._active_entry_categories():
+            cid = str(cat["id"])
             side: Optional[str] = None
             try:
                 trig = self._eval_category(cat, bid=bid, ask=ask, point=point, used_ids=used_ids)
                 side = trig.side if trig is not None else None
             except Exception:
                 side = None
-            votes[str(cat["id"])] = {"side": side, "weight": int(cat.get("weight", 5))}
+            votes[cid] = {
+                "side": side,
+                "weight": int(cat.get("weight", 5)),
+                "cluster": SKILL_CLUSTER_MAP.get(cid, "TRIGGER"),
+            }
         return votes
 
     def step_once(self, now_utc: Optional[datetime] = None) -> Optional[dict[str, Any]]:
@@ -751,6 +849,7 @@ class SMCScalpingEngine:
                 self.settings = new_settings
                 self.risk_agent.settings = new_settings
                 self._master.settings = new_settings
+                self._gatekeeper.update_config(gatekeeper_config_from_settings(new_settings))
                 self._spec = None
                 self._last_smc_refresh = None
 
@@ -874,6 +973,22 @@ class SMCScalpingEngine:
             return None
 
         side = str(plan["side"])
+        ref_layer_px = ask if side == "BUY" else bid
+        atr_m5_layer, _ = _compute_tf_atr_ema21(self._m5_rates)
+        stack_ok, stack_reason = check_anti_stacking_guard(
+            side=side,  # type: ignore[arg-type]
+            ref_price=ref_layer_px,
+            open_positions=open_positions,
+            atr_m5=atr_m5_layer,
+            point=spec.point,
+            now_utc=now,
+            cfg=gatekeeper_config_from_settings(self.settings),
+            last_open_time=self._gatekeeper._last_open_time,
+        )
+        if not stack_ok:
+            logger.debug("[Layering] Blocked by Anti-Stacking Guard: %s", stack_reason)
+            return None
+
         if bool(layer_params["require_htf_alignment"]):
             needed_bias = "BULLISH" if side == "BUY" else "BEARISH"
             if self._h1_struct.bias != needed_bias or self._m5_struct.bias != needed_bias:
@@ -947,6 +1062,7 @@ class SMCScalpingEngine:
         self._last_layer_time = now
         zone_id = f"LAYER_{plan['layer_num']}_{int(now.timestamp())}"
         if execution.executed and execution.ticket:
+            self._gatekeeper.notify_order_executed(now)
             self.storage.record_scalp_open(
                 ticket=execution.ticket,
                 zone_id=zone_id,
@@ -1019,6 +1135,7 @@ class SMCScalpingEngine:
             state["aggressive_wait_category"] = category_key
             state["aggressive_wait_reason"] = risk_reason or analyst_reason
             state["aggressive_wait_updated_at_utc"] = now.isoformat()
+            state["gatekeeper"] = self._gatekeeper.status_snapshot(now)
             self.storage.save_smc_state(state)
 
         should_log = False
@@ -1244,13 +1361,51 @@ class SMCScalpingEngine:
             return None
 
         used_ids = self.storage.get_used_poi_ids()
-        trig = self._evaluate_categories(
-            bid=bid,
-            ask=ask,
-            point=spec.point,
-            used_ids=used_ids,
-        )
+        self._last_gate_decision = None
+        try:
+            trig = self._evaluate_categories(
+                bid=bid,
+                ask=ask,
+                point=spec.point,
+                used_ids=used_ids,
+                now_utc=now,
+                open_positions=open_positions,
+                digits=spec.digits,
+            )
+        except TypeError:
+            # Backward-compatible call when a unit test monkey-patches _evaluate_categories(bid, ask, point, used_ids)
+            trig = self._evaluate_categories(
+                bid=bid,
+                ask=ask,
+                point=spec.point,
+                used_ids=used_ids,
+            )
         if trig is None:
+            gdec = self._last_gate_decision
+            if gdec is not None and gdec.code not in ("WAIT_NO_BIAS", "WAIT_ZONE_POI"):
+                # Shadow logging for Gatekeeper vetoes, cluster conflicts, and Armed Retrace setups (PDF Phase 2)
+                g_trig = gdec.trigger
+                z_key = (
+                    f"GK:{gdec.code}:{g_trig.zone_id if g_trig else round(bid, 0)}"
+                    if (gdec.action in (GateAction.REJECT, GateAction.PLACE_LIMIT_RETRACE) or gdec.code.startswith("ARMED"))
+                    else None
+                )
+                self._record_aggressive_wait(
+                    now=now,
+                    symbol=spec.name,
+                    category_key=f"GK_{gdec.code}",
+                    setup_name=f"Gatekeeper_{gdec.stage.value}",
+                    analyst_reason=(
+                        f"[{gdec.stage.value}] {gdec.reason}"
+                        + (f" | Kandidat: {g_trig.category_name} ({g_trig.reason})" if g_trig else "")
+                    ),
+                    risk_reason=gdec.reason,
+                    action=g_trig.side if (g_trig and gdec.action == GateAction.PLACE_LIMIT_RETRACE) else "WAIT",
+                    ref_price=gdec.target_price or bid,
+                    zone_key=z_key,
+                )
+                return None
+
             cat_ids = [str(c["id"]) for c in active_cats]
             cat_label = ", ".join(cat_ids)
             strict_only_note = (
@@ -1259,21 +1414,49 @@ class SMCScalpingEngine:
                 if cat_ids == ["strict_execution_rules"]
                 else ""
             )
+            gk_note = f" | {gdec.reason}" if gdec is not None else ""
             self._record_aggressive_wait(
                 now=now,
                 symbol=spec.name,
                 category_key="NO_SETUP",
                 setup_name="Aggressive_ScanWait",
                 analyst_reason=(
-                    f"Memindai {len(active_cats)} skill agresif aktif [{cat_label}] @ Bid={bid:.2f}/Ask={ask:.2f}: "
-                    f"belum ada trigger setup valid (H1={self._h1_struct.bias}, M5={self._m5_struct.bias}, POI={len(self._active_pois)})."
-                    f"{strict_only_note}"
+                    f"Memindai {len(active_cats)} skill 4-Layer aktif [{cat_label}] @ Bid={bid:.2f}/Ask={ask:.2f}: "
+                    f"belum ada trigger setup valid (H1={self._h1_struct.bias}, M5={self._m5_struct.bias}, POI={len(self._active_pois)})"
+                    f"{gk_note}.{strict_only_note}"
                 ),
                 risk_reason=(
-                    f"WAIT: Belum ada setup entry dari skill [{cat_label}] (spread {spread_pts} pts)."
-                    f"{strict_only_note}"
+                    f"WAIT: {gdec.reason if gdec is not None else f'Belum ada setup entry dari skill [{cat_label}]'} "
+                    f"(spread {spread_pts} pts).{strict_only_note}"
                 ),
                 ref_price=bid,
+            )
+            return None
+
+        # Global Anti-Stacking Guard right before order sizing (protects even direct/overridden triggers)
+        ref_check_px = ask if trig.side == "BUY" else bid
+        atr_m5_entry, _ = _compute_tf_atr_ema21(self._m5_rates)
+        stack_ok, stack_reason = check_anti_stacking_guard(
+            side=trig.side,
+            ref_price=ref_check_px,
+            open_positions=open_positions,
+            atr_m5=atr_m5_entry,
+            point=spec.point,
+            now_utc=now,
+            cfg=gatekeeper_config_from_settings(self.settings),
+            last_open_time=self._gatekeeper._last_open_time,
+        )
+        if not stack_ok:
+            self._record_aggressive_wait(
+                now=now,
+                symbol=spec.name,
+                category_key="GK_VETO_ANTI_STACKING",
+                setup_name=f"{trig.category_id.upper()}_AntiStacking",
+                analyst_reason=f"[{trig.category_name}] {trig.reason}",
+                risk_reason=stack_reason,
+                action="WAIT",
+                ref_price=ref_check_px,
+                zone_key=f"STACK:{trig.side}:{len(open_positions)}",
             )
             return None
 
@@ -1438,6 +1621,7 @@ class SMCScalpingEngine:
 
         if execution.executed or execution.dry_run:
             self.storage.mark_poi_used(trig.zone_id, trig.side)
+            self._gatekeeper.notify_order_executed(now, trig.zone_id)
             self._clear_aggressive_wait()
 
         if execution.executed and execution.ticket:
