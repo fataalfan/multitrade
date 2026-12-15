@@ -1186,11 +1186,15 @@ class SMCScalpingEngine:
         self._last_wait_key = None
         self._last_wait_reason = ""
         state = self.storage.get_smc_state()
-        if state and "aggressive_wait_reason" in state:
-            state.pop("aggressive_wait_category", None)
-            state.pop("aggressive_wait_reason", None)
-            state.pop("aggressive_wait_updated_at_utc", None)
-            self.storage.save_smc_state(state)
+        if state is not None:
+            changed = False
+            for k in ("aggressive_wait_category", "aggressive_wait_reason", "aggressive_wait_updated_at_utc"):
+                if k in state:
+                    state.pop(k, None)
+                    changed = True
+            state["gatekeeper"] = self._gatekeeper.status_snapshot()
+            if changed or "gatekeeper" in state:
+                self.storage.save_smc_state(state)
 
     def _try_entry(
         self,

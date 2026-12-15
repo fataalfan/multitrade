@@ -156,7 +156,8 @@ Focus specifically on high-impact USD and Gold drivers:
 Rules for block_new_trades:
 - Set block_new_trades=true and risk_level='BLACKOUT' ONLY if a Tier-1 US/Fed high-impact event is scheduled within ~30 minutes before or after the current UTC time, or breaking extreme volatility news is actively hitting Gold right now.
 - Otherwise set block_new_trades=false and rate risk_level as LOW, MEDIUM, or HIGH accurately.
-- Be factual and concise; never invent scheduled events."""
+- Be factual and concise; never invent scheduled events.
+- Format upcoming_events strictly as a list of plain text strings (not JSON objects)."""
 
 
 def fetch_economic_calendar_usd(now_utc: datetime, window_hours: int = 24) -> list[dict[str, str]]:

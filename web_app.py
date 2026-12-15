@@ -48,6 +48,7 @@ from config import (
     sanitize_guardrails_payload,
 )
 from cost_governor import CostGovernor, install_usage_sink
+from decision_gatekeeper import _compute_tf_atr_ema21
 from gemini_client import GeminiStructuredClient, llm_agent, resolve_provider_and_base_url
 from indicators import compute_ema_series
 from mt5_bridge import MT5Bridge
@@ -1674,6 +1675,288 @@ def create_app(
             digits=spec.digits,
         )
         vis_times = {int(c["time"]) for c in visible}
+        rt_cfg = _runtime_cfg()
+
+        # Build live Analyst & Gatekeeper Visual Confluence Overlay
+        now_utc = datetime.now(timezone.utc)
+        smc_state = storage.get_smc_state() or {}
+        gk = dict(smc_state.get("gatekeeper") or {}) if isinstance(smc_state.get("gatekeeper"), dict) else {}
+        trading_mode = storage.get_trading_mode(rt_cfg.default_trading_mode)
+        is_paused = storage.is_bot_paused()
+        cur_price = float(tick["bid"])
+        digits = int(spec.digits)
+        point = float(spec.point or 0.01)
+
+        # Dealing Range & Equilibrium 50% (prefer live Gatekeeper range on M1/M5 if in price sync, else chart TF range)
+        tf_window = raw_rates[-36:] if len(raw_rates) >= 36 else raw_rates
+        tf_lo = min((float(r["low"]) for r in tf_window), default=cur_price - 1.0)
+        tf_hi = max((float(r["high"]) for r in tf_window), default=cur_price + 1.0)
+        gk_lo = gk.get("dealing_low")
+        gk_hi = gk.get("dealing_high")
+        use_gk_range = (
+            timeframe in ("M1", "M5")
+            and isinstance(gk_lo, (int, float))
+            and isinstance(gk_hi, (int, float))
+            and float(gk_hi) > float(gk_lo)
+            and float(gk_lo) <= tf_hi + 2.0
+            and float(gk_hi) >= tf_lo - 2.0
+        )
+        deal_lo = round(float(gk_lo), digits) if use_gk_range else round(tf_lo, digits)
+        deal_hi = round(float(gk_hi), digits) if use_gk_range else round(tf_hi, digits)
+        deal_span = max(deal_hi - deal_lo, 1e-6)
+        eq_val = round((deal_lo + deal_hi) / 2.0, digits)
+        pos_pct = round(max(0.0, min(100.0, ((cur_price - deal_lo) / deal_span) * 100.0)), 1)
+        zone_lbl = "DISCOUNT" if pos_pct < 47.0 else ("PREMIUM" if pos_pct > 53.0 else "EQUILIBRIUM")
+
+        # Anti-Pucuk Extension Ratio (EMA21 / ATR14)
+        tf_atr14, tf_ema21 = _compute_tf_atr_ema21(raw_rates)
+        if timeframe == "M1" and isinstance(gk.get("atr14_m1"), (int, float)) and float(gk["atr14_m1"]) > 0 and isinstance(gk.get("ema21"), (int, float)) and float(gk["ema21"]) > 0:
+            ext_atr = float(gk["atr14_m1"])
+            ext_ema = float(gk["ema21"])
+        else:
+            ext_atr = tf_atr14 if tf_atr14 > 0 else 0.5
+            ext_ema = tf_ema21 if tf_ema21 > 0 else cur_price
+        ext_ratio = round(abs(cur_price - ext_ema) / max(ext_atr, 1e-6), 2)
+        max_ext = float(gk.get("max_extension_atr") or rt_cfg.gatekeeper_max_extension_atr)
+        ext_status = "OVEREXTENDED" if ext_ratio > max_ext else ("STRETCHED" if ext_ratio >= max_ext * 0.78 else "SAFE")
+
+        # Structure & Clusters
+        h1_bias = str(smc_state.get("h1_bias") or (struct.bias if timeframe == "H1" else "NEUTRAL")).upper()
+        m5_bias = str(smc_state.get("m5_bias") or (struct.bias if timeframe == "M5" else "NEUTRAL")).upper()
+        htf_regime = str(gk.get("htf_regime") or ("TRENDING" if (h1_bias in ("BULLISH", "BEARISH") and m5_bias == h1_bias) else "RANGING")).upper()
+        clusters_raw = gk.get("clusters") if isinstance(gk.get("clusters"), dict) else {}
+        clusters: dict[str, Any] = {k: v for k, v in clusters_raw.items() if isinstance(v, dict)}
+        if "BIAS" not in clusters:
+            b_dir = "BUY" if h1_bias == "BULLISH" else ("SELL" if h1_bias == "BEARISH" else ("BUY" if m5_bias == "BULLISH" else ("SELL" if m5_bias == "BEARISH" else "NEUTRAL")))
+            clusters["BIAS"] = {"direction": b_dir, "confidence": 0.85 if (h1_bias == m5_bias and b_dir != "NEUTRAL") else (0.72 if b_dir != "NEUTRAL" else 0.0), "skill_id": "htf_structure"}
+
+        # Active Armed Retrace & Touched Zones (adjust TTL slightly by state age if stale)
+        state_age_sec = 0.0
+        upd_raw = smc_state.get("updated_at_utc") or smc_state.get("aggressive_wait_updated_at_utc")
+        if upd_raw:
+            try:
+                upd_dt = datetime.fromisoformat(str(upd_raw).replace("Z", "+00:00"))
+                if upd_dt.tzinfo is None:
+                    upd_dt = upd_dt.replace(tzinfo=timezone.utc)
+                state_age_sec = max(0.0, (now_utc - upd_dt).total_seconds())
+            except ValueError:
+                state_age_sec = 0.0
+
+        armed_retrace = None
+        if isinstance(gk.get("armed_retrace"), dict):
+            ar = dict(gk["armed_retrace"])
+            rem = max(0, int(float(ar.get("expires_in_sec") or 0) - state_age_sec))
+            if rem > 0 and ar.get("target_price"):
+                ar["expires_in_sec"] = rem
+                armed_retrace = ar
+
+        active_touched_zones: list[dict[str, Any]] = []
+        raw_tz = gk.get("active_touched_zones")
+        if isinstance(raw_tz, dict):
+            for z_side, z_info in raw_tz.items():
+                if not isinstance(z_info, dict):
+                    continue
+                rem = max(0, int(float(z_info.get("expires_in_sec") or 0) - state_age_sec))
+                if rem > 0:
+                    active_touched_zones.append({
+                        "side": str(z_info.get("side") or z_side).upper(),
+                        "zone_id": str(z_info.get("zone_id") or ""),
+                        "category_id": str(z_info.get("category_id") or ""),
+                        "category_name": str(z_info.get("category_name") or z_info.get("category_id") or "POI"),
+                        "zone_low": round(float(z_info.get("zone_low") or 0.0), digits),
+                        "zone_high": round(float(z_info.get("zone_high") or 0.0), digits),
+                        "retrace_price": round(float(z_info.get("retrace_price") or 0.0), digits) if z_info.get("retrace_price") else None,
+                        "expires_in_sec": rem,
+                    })
+
+        # Planned Setup (Priority: 1. Armed Retrace -> 2. Pending GM Order -> 3. Recent Analyst/Cycle BUY/SELL)
+        planned_setup: Optional[dict[str, Any]] = None
+        if armed_retrace is not None:
+            side = str(armed_retrace.get("side") or "").upper()
+            ep = float(armed_retrace["target_price"])
+            min_sl_px = rt_cfg.min_sl_points * point
+            max_sl_px = float(rt_cfg.max_sl_price_distance)
+            pad_px = max(0.35 * ext_atr, 15.0 * point)
+            if side == "BUY":
+                anchor_sl = float(armed_retrace.get("sl_anchor_low") or armed_retrace.get("zone_low") or (ep - min_sl_px)) - pad_px
+                sl_dist = min(max_sl_px, max(min_sl_px, abs(ep - anchor_sl)))
+                sl_px = round(ep - sl_dist, digits)
+                tp_px = round(ep + sl_dist * rt_cfg.min_rr_ratio, digits)
+            else:
+                anchor_sl = float(armed_retrace.get("sl_anchor_high") or armed_retrace.get("zone_high") or (ep + min_sl_px)) + pad_px
+                sl_dist = min(max_sl_px, max(min_sl_px, abs(anchor_sl - ep)))
+                sl_px = round(ep + sl_dist, digits)
+                tp_px = round(ep - sl_dist * rt_cfg.min_rr_ratio, digits)
+            planned_setup = {
+                "source": "ARMED_RETRACE",
+                "side": side,
+                "setup_name": str(armed_retrace.get("category_name") or armed_retrace.get("category_id") or "Armed Retrace"),
+                "entry_price": round(ep, digits),
+                "stop_loss": sl_px,
+                "take_profit": tp_px,
+                "rr_ratio": round(rt_cfg.min_rr_ratio, 2),
+                "tolerance_price": float(armed_retrace.get("tolerance_price") or 0.0),
+                "expires_in_sec": int(armed_retrace["expires_in_sec"]),
+                "reason": str(armed_retrace.get("note") or ""),
+            }
+        else:
+            pending_gm = storage.get_json_state("pending_gm_order")
+            if isinstance(pending_gm, dict) and str(pending_gm.get("action") or "").upper() in ("BUY", "SELL"):
+                exp_raw = pending_gm.get("expires_at_utc")
+                still_valid = True
+                rem_gm = 0
+                if exp_raw:
+                    try:
+                        exp_dt = datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00"))
+                        if exp_dt.tzinfo is None:
+                            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                        rem_gm = int((exp_dt - now_utc).total_seconds())
+                        still_valid = rem_gm > 0
+                    except ValueError:
+                        still_valid = False
+                if still_valid and pending_gm.get("entry_price") and pending_gm.get("stop_loss") and pending_gm.get("take_profit"):
+                    ep = float(pending_gm["entry_price"])
+                    sl_px = float(pending_gm["stop_loss"])
+                    tp_px = float(pending_gm["take_profit"])
+                    sl_d = abs(ep - sl_px)
+                    rr = round(abs(tp_px - ep) / sl_d, 2) if sl_d > 0 else 0.0
+                    planned_setup = {
+                        "source": "PENDING_GM",
+                        "side": str(pending_gm["action"]).upper(),
+                        "setup_name": str(pending_gm.get("setup_name") or "GM Pending Setup"),
+                        "entry_price": round(ep, digits),
+                        "stop_loss": round(sl_px, digits),
+                        "take_profit": round(tp_px, digits),
+                        "rr_ratio": rr,
+                        "expires_in_sec": max(0, rem_gm),
+                        "reason": str(pending_gm.get("reasoning") or pending_gm.get("summary") or ""),
+                    }
+
+        if planned_setup is None:
+            # Fallback to latest BUY/SELL Technical Analyst proposal or Cycle run (within 90 mins & near current market)
+            max_plan_dist = max(25.0, ext_atr * 25.0)
+            for cyc in storage.get_recent_cycles(limit=8):
+                act = str(cyc.get("action") or "").upper()
+                if act not in ("BUY", "SELL"):
+                    continue
+                sig = cyc.get("signal") if isinstance(cyc.get("signal"), dict) else {}
+                ep = sig.get("entry_price")
+                sl_px = sig.get("stop_loss")
+                tp_px = sig.get("take_profit")
+                if not (ep and sl_px and tp_px):
+                    continue
+                if abs(float(ep) - cur_price) > max_plan_dist:
+                    continue
+                age_min = 0
+                c_time = cyc.get("created_at_utc")
+                if c_time:
+                    try:
+                        c_dt = datetime.fromisoformat(str(c_time).replace("Z", "+00:00"))
+                        if c_dt.tzinfo is None:
+                            c_dt = c_dt.replace(tzinfo=timezone.utc)
+                        age_min = max(0, int((now_utc - c_dt).total_seconds() // 60))
+                        if age_min > 90:
+                            continue
+                    except ValueError:
+                        pass
+                sl_d = abs(float(ep) - float(sl_px))
+                rr = round(abs(float(tp_px) - float(ep)) / sl_d, 2) if sl_d > 0 else 0.0
+                planned_setup = {
+                    "source": "ANALYST_PLAN",
+                    "side": act,
+                    "setup_name": str(cyc.get("setup_name") or sig.get("setup_name") or "Analyst Plan"),
+                    "entry_price": round(float(ep), digits),
+                    "stop_loss": round(float(sl_px), digits),
+                    "take_profit": round(float(tp_px), digits),
+                    "rr_ratio": rr,
+                    "age_minutes": age_min,
+                    "reason": str(sig.get("reasoning") or ""),
+                }
+                break
+
+        # Opposing Wall (only show if within visible price vicinity)
+        opposing_wall = None
+        opp_px = gk.get("opposing_wall_price")
+        if isinstance(opp_px, (int, float)) and abs(float(opp_px) - cur_price) <= max(25.0, ext_atr * 25.0):
+            opposing_wall = {
+                "price": round(float(opp_px), digits),
+                "dist_atr": gk.get("dist_to_opposing_atr"),
+            }
+
+        # News Status Summary
+        latest_news = storage.get_latest_news()
+        m_cfg_now = merge_master_settings(storage.get_json_state("master_agent_settings"))
+        allow_blackout = bool((m_cfg_now.get("modes") or {}).get(trading_mode, {}).get("allow_news_blackout", False))
+        news_summary = {
+            "risk_level": latest_news.risk_level if latest_news else "LOW",
+            "macro_bias": latest_news.macro_bias if latest_news else "NEUTRAL",
+            "block_new_trades": bool(latest_news.block_new_trades) if latest_news else False,
+            "blackout_overridden": bool(latest_news and latest_news.block_new_trades and allow_blackout),
+        }
+
+        # Clean 1-line live headline of what MultiTrade is actively doing
+        wait_cat = str(smc_state.get("aggressive_wait_category") or "")
+        wait_reason = str(smc_state.get("aggressive_wait_reason") or gk.get("last_reason") or "")
+        gk_stage = str(gk.get("stage") or ("WAIT_RETRACE_OR_SWEEP" if armed_retrace else "BIAS_READY"))
+        if is_paused:
+            headline = "Bot dalam status PAUSE — analisis chart tetap live, eksekusi ditahan."
+        elif armed_retrace is not None:
+            headline = (
+                f"ARMED RETRACE {armed_retrace['side']} @ {float(armed_retrace['target_price']):.{digits}f} "
+                f"(TTL {armed_retrace['expires_in_sec']}s) — menunggu pullback & konfirmasi rejection."
+            )
+        elif active_touched_zones:
+            tz0 = active_touched_zones[0]
+            headline = (
+                f"Harga menyentuh POI {tz0['side']} ({tz0['category_name']} "
+                f"{tz0['zone_low']:.{digits}f}–{tz0['zone_high']:.{digits}f}) — menunggu konfirmasi Layer-3 Trigger."
+            )
+        elif wait_reason:
+            headline = wait_reason[:150]
+        elif h1_bias in ("BULLISH", "BEARISH"):
+            target_zone = "Discount (< Eq 50%)" if h1_bias == "BULLISH" else "Premium (> Eq 50%)"
+            headline = f"Memantau peluang searah H1 {h1_bias} ({htf_regime}) di area {target_zone}."
+        else:
+            headline = f"Memindai struktur {timeframe} & zona POI ({len(pois)} zona aktif)."
+
+        analyst_overlay = {
+            "trading_mode": trading_mode,
+            "paused": is_paused,
+            "stage": gk_stage,
+            "htf_regime": htf_regime,
+            "h1_bias": h1_bias,
+            "m5_bias": m5_bias,
+            "htf_aligned": bool(smc_state.get("htf_aligned", h1_bias in ("BULLISH", "BEARISH") and h1_bias == m5_bias)),
+            "score": round(float(gk.get("last_score") or 0.0), 2),
+            "min_confluence_score": round(float(gk.get("min_confluence_score") or rt_cfg.gatekeeper_min_confluence_score), 2),
+            "dealing_range": {
+                "low": deal_lo,
+                "high": deal_hi,
+                "equilibrium": eq_val,
+                "pos_pct": pos_pct,
+                "zone": zone_lbl,
+                "source": "GATEKEEPER" if use_gk_range else timeframe,
+            },
+            "extension": {
+                "ratio": ext_ratio,
+                "max_ratio": round(max_ext, 2),
+                "ema21": round(ext_ema, digits),
+                "atr14": round(ext_atr, max(digits, 3)),
+                "status": ext_status,
+            },
+            "clusters": clusters,
+            "armed_retrace": armed_retrace,
+            "active_touched_zones": active_touched_zones,
+            "active_pois": (smc_state.get("active_pois") or [])[:5],
+            "opposing_wall": opposing_wall,
+            "planned_setup": planned_setup,
+            "news": news_summary,
+            "wait_category": wait_cat,
+            "wait_reason": wait_reason,
+            "last_action": gk.get("last_action"),
+            "last_code": gk.get("last_code"),
+            "headline": headline,
+        }
 
         return {
             "connected": True,
@@ -1714,6 +1997,7 @@ def create_app(
             "chart_patterns": overlays["chart_patterns"],
             "rbr_dbd": overlays["rbr_dbd_zones"],
             "open_positions": open_positions,
+            "analyst_overlay": analyst_overlay,
         }
 
     @app.get("/api/pnl/recap", dependencies=[Depends(verify_token)])

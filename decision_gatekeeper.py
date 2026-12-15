@@ -814,6 +814,7 @@ class DecisionGatekeeper:
         self._last_open_time: Optional[datetime] = None
         self.last_stage: ExecutionStage = ExecutionStage.BIAS_READY
         self.last_decision: Optional[GatekeeperDecision] = None
+        self._last_visual_context: dict[str, Any] = {}
 
     def has_active_zone_memory(self, now_utc: datetime, used_zone_ids: set[str]) -> bool:
         """Return True if at least one unexpired Layer-2 TouchedZoneMemory is currently active."""
@@ -848,14 +849,23 @@ class DecisionGatekeeper:
             side: {
                 "zone_id": zm.zone_id,
                 "category_id": zm.category_id,
+                "category_name": zm.category_name,
+                "side": zm.side,
                 "zone_low": round(zm.zone_low, 2),
                 "zone_high": round(zm.zone_high, 2),
+                "retrace_price": round(zm.retrace_price, 2),
                 "expires_in_sec": max(0, int((zm.expires_at - now).total_seconds())),
             }
             for side, zm in list(self._zone_memory.items())
             if now <= zm.expires_at
         }
         dec = self.last_decision
+        vis = dict(self._last_visual_context)
+        clusters = (
+            dec.diagnostics.get("clusters")
+            if (dec and isinstance(dec.diagnostics, dict) and dec.diagnostics.get("clusters"))
+            else vis.get("clusters")
+        )
         return {
             "enabled": self.cfg.enabled,
             "stage": self.last_stage.value,
@@ -863,7 +873,14 @@ class DecisionGatekeeper:
                 {
                     "side": armed.side,
                     "target_price": armed.target_price,
+                    "tolerance_price": armed.tolerance_price,
+                    "zone_low": round(armed.zone_low, 2),
+                    "zone_high": round(armed.zone_high, 2),
+                    "sl_anchor_low": round(armed.sl_anchor_low, 2),
+                    "sl_anchor_high": round(armed.sl_anchor_high, 2),
                     "category_id": armed.category_id,
+                    "category_name": armed.category_name,
+                    "skill_score": armed.skill_score,
                     "expires_in_sec": max(0, int((armed.expires_at - now).total_seconds())),
                     "note": armed.gate_note,
                 }
@@ -875,8 +892,41 @@ class DecisionGatekeeper:
             "last_code": dec.code if dec else None,
             "last_reason": dec.reason if dec else None,
             "last_score": dec.score if dec else 0.0,
-            "last_extension_ratio": dec.extension_ratio if dec else 0.0,
-            "htf_regime": dec.htf_regime if dec else "RANGING",
+            "last_extension_ratio": (
+                dec.extension_ratio
+                if (dec and dec.extension_ratio)
+                else float(vis.get("extension_ratio") or 0.0)
+            ),
+            "htf_regime": dec.htf_regime if dec else str(vis.get("htf_regime") or "RANGING"),
+            "dealing_low": vis.get("dealing_low"),
+            "dealing_high": vis.get("dealing_high"),
+            "equilibrium": (
+                dec.equilibrium
+                if (dec and dec.equilibrium is not None)
+                else vis.get("equilibrium")
+            ),
+            "ema21": vis.get("ema21"),
+            "atr14_m1": vis.get("atr14_m1"),
+            "atr14_m5": vis.get("atr14_m5"),
+            "max_extension_atr": self.cfg.max_extension_atr,
+            "min_confluence_score": self.cfg.min_confluence_score,
+            "opposing_wall_price": vis.get("opposing_wall_price"),
+            "dist_to_opposing_atr": (
+                dec.dist_to_opposing_atr
+                if (dec and dec.dist_to_opposing_atr is not None)
+                else vis.get("dist_to_opposing_atr")
+            ),
+            "clusters": clusters or {},
+            "candidate_direction": (
+                armed.side
+                if armed
+                else (dec.trigger.side if (dec and dec.trigger) else vis.get("candidate_direction"))
+            ),
+            "target_price": (
+                armed.target_price
+                if armed
+                else (dec.target_price if dec else None)
+            ),
         }
 
     def _derive_regime_and_bias_signal(
@@ -1106,6 +1156,36 @@ class DecisionGatekeeper:
             m5_struct=m5_struct,
             atr_m5=atr_m5,
         )
+
+        # Always capture live chart-ready visual context (dealing range, Eq 50%, extension, bias)
+        vis_dir: Literal["BUY", "SELL"] = (
+            "BUY"
+            if (struct_bias_sig and struct_bias_sig.direction == "BUY")
+            else ("SELL" if (struct_bias_sig and struct_bias_sig.direction == "SELL") else "BUY")
+        )
+        vis_ref = ask if vis_dir == "BUY" else bid
+        vis_lo, vis_hi = self._compute_dealing_range(
+            htf_regime=htf_regime,
+            direction=vis_dir,
+            h1_rates=h1_rates,
+            m15_rates=m15_rates,
+            m5_rates=m5_rates,
+            m1_rates=m1_rates,
+            ref_price=vis_ref,
+        )
+        self._last_visual_context = {
+            "htf_regime": htf_regime,
+            "dealing_low": round(vis_lo, digits),
+            "dealing_high": round(vis_hi, digits),
+            "equilibrium": round((vis_lo + vis_hi) / 2.0, digits),
+            "ema21": round(eff_ema, digits),
+            "atr14_m1": round(eff_atr, max(digits, 3)),
+            "atr14_m5": round(atr_m5, max(digits, 3)),
+            "extension_ratio": round(abs(vis_ref - eff_ema) / max(eff_atr, 1e-6), 2),
+            "candidate_direction": struct_bias_sig.direction if struct_bias_sig else None,
+            "opposing_wall_price": None,
+            "dist_to_opposing_atr": None,
+        }
 
         # ── Step 0: Check Active Stage-3 Armed Retrace Order (Virtual Limit TTL) ──
         if self._armed_retrace is not None:
@@ -1436,6 +1516,23 @@ class DecisionGatekeeper:
         ext_ratio = round(abs(ref_price - eff_ema) / max(eff_atr, 1e-6), 2)
         eq_val = round((deal_hi + deal_lo) / 2.0, digits)
         opp_atr = round(dist_opp / max(atr_m5 if atr_m5 > 0 else eff_atr, 1e-6), 2)
+        opp_wall_px = (
+            round(ref_price + dist_opp, digits)
+            if (dist_opp < 900.0 and direction == "BUY")
+            else (round(ref_price - dist_opp, digits) if (dist_opp < 900.0 and direction == "SELL") else None)
+        )
+        self._last_visual_context.update(
+            {
+                "dealing_low": round(deal_lo, digits),
+                "dealing_high": round(deal_hi, digits),
+                "equilibrium": eq_val,
+                "extension_ratio": ext_ratio,
+                "candidate_direction": direction,
+                "opposing_wall_price": opp_wall_px,
+                "dist_to_opposing_atr": opp_atr if dist_opp < 900.0 else None,
+                "clusters": layered.cluster_summary,
+            }
+        )
 
         if g_action == GateAction.PLACE_LIMIT_RETRACE and g_price is not None:
             tol_px = max(0.22 * eff_atr, 18.0 * point)

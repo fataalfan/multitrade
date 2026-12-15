@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
-from pydantic import BaseModel, Field
+from typing import Any, Literal, Optional
+from pydantic import BaseModel, Field, field_validator
 
 
 class CandleSummary(BaseModel):
@@ -62,6 +62,43 @@ class NewsAssessment(BaseModel):
     sources_summary: str = Field(
         description="Concise summary of current macro/gold catalysts and why risk_level was chosen."
     )
+
+    @field_validator("upcoming_events", mode="before")
+    @classmethod
+    def _coerce_upcoming_events(cls, value: Any) -> list[str]:
+        """Coerce LLM dict objects or single strings in upcoming_events into readable strings."""
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value.strip()] if value.strip() else []
+        if not isinstance(value, (list, tuple)):
+            return [str(value)]
+        out: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                s = item.strip()
+                if s:
+                    out.append(s)
+            elif isinstance(item, dict):
+                ts = str(item.get("time_utc") or item.get("date") or item.get("published") or "").strip()
+                imp = str(item.get("impact") or "").strip()
+                title = str(item.get("title") or item.get("event") or item.get("name") or "").strip()
+                parts = []
+                if ts:
+                    parts.append(ts)
+                if imp:
+                    parts.append(f"[{imp}]")
+                if title:
+                    parts.append(title)
+                if parts:
+                    out.append(" ".join(parts))
+                else:
+                    compact = ", ".join(f"{k}: {v}" for k, v in item.items() if v not in (None, ""))
+                    if compact:
+                        out.append(compact)
+            elif item is not None:
+                out.append(str(item))
+        return out
 
 
 class TradeSignal(BaseModel):

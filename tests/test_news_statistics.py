@@ -309,6 +309,30 @@ class TestNewsStatisticsAPI(unittest.TestCase):
             self.assertIn("shiftNewsMonth(", html)
             self.assertIn("syncNewsCalendarNow()", html)
 
+    def test_news_assessment_coerces_dict_upcoming_events(self) -> None:
+        from models import NewsAssessment
+
+        na = NewsAssessment.model_validate(
+            {
+                "timestamp_utc": "2026-12-16T00:00:00+00:00",
+                "risk_level": "HIGH",
+                "macro_bias": "NEUTRAL",
+                "block_new_trades": False,
+                "upcoming_events": [
+                    {"time_utc": "2026-12-16 13:30 UTC", "impact": "High", "title": "Core Retail Sales m/m"},
+                    {"time_utc": "2026-12-16 13:30 UTC", "impact": "High", "title": "Retail Sales m/m"},
+                ],
+                "sources_summary": "Retail Sales upcoming",
+            }
+        )
+        self.assertEqual(
+            na.upcoming_events,
+            [
+                "2026-12-16 13:30 UTC [High] Core Retail Sales m/m",
+                "2026-12-16 13:30 UTC [High] Retail Sales m/m",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
