@@ -98,6 +98,13 @@ class TestQuantDarkUIRedesign(unittest.TestCase):
             self.assertIn("bulk-sltp-bar", html)
             self.assertIn("bulkModifyPositions()", html)
 
+            # Fixed collapsible sidebar & ultra-compact MultiTrade company profile card
+            self.assertIn("toggleSidebarCollapse()", html)
+            self.assertIn("btn-sidebar-collapse", html)
+            self.assertIn("sidebar-collapsed", html)
+            self.assertIn("side-company-card", html)
+            self.assertIn("AI-Driven Precision. Trader-Defined Control.", html)
+
     def test_bulk_modify_sl_tp_api(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

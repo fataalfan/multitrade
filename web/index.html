@@ -36,7 +36,7 @@
     * { box-sizing: border-box; }
     html, body {
       max-width: 100%;
-      overflow-x: hidden;
+      overflow-x: clip;
     }
     body {
       margin: 0;
@@ -66,11 +66,12 @@
     .dot.amber { background: var(--amber); box-shadow: 0 0 0 2px rgba(217,119,6,0.18); }
     .dot.muted { background: var(--muted); }
 
-    /* SHELL (SLIM PURE-NAV SIDEBAR) */
+    /* SHELL (FIXED & COLLAPSIBLE QUANT SIDEBAR) */
     .app-shell {
       display: grid;
       grid-template-columns: 214px minmax(0, 1fr);
       min-height: 100vh;
+      transition: grid-template-columns 0.18s ease;
     }
     aside.sidebar {
       background: var(--sidebar);
@@ -79,15 +80,21 @@
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 14px;
-      position: sticky;
+      gap: 12px;
+      position: fixed;
       top: 0;
-      height: 100vh;
+      left: 0;
+      bottom: 0;
+      width: 214px;
+      height: 100dvh;
       overflow-y: auto;
+      overflow-x: hidden;
+      z-index: 45;
+      transition: width 0.18s ease, padding 0.18s ease;
     }
     .brand {
-      display: flex; align-items: center; gap: 9px;
-      padding: 2px 4px 12px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 8px;
+      padding: 2px 2px 12px; border-bottom: 1px solid var(--border);
     }
     .brand-icon {
       width: 34px; height: 34px; border-radius: 9px;
@@ -95,8 +102,53 @@
       display: grid; place-items: center; padding: 4px; flex-shrink: 0;
     }
     .brand-icon img { width: 100%; height: 100%; object-fit: contain; display: block; }
-    .brand h1 { margin: 0; font-size: 13.5px; font-weight: 700; letter-spacing: 0.45px; color: var(--text); }
-    .brand small { display: block; font-size: 10px; color: var(--muted); letter-spacing: 0.35px; }
+    .brand-text { min-width: 0; overflow: hidden; }
+    .brand h1 { margin: 0; font-size: 13.5px; font-weight: 700; letter-spacing: 0.45px; color: var(--text); white-space: nowrap; }
+    .brand small { display: block; font-size: 10px; color: var(--muted); letter-spacing: 0.35px; white-space: nowrap; }
+    .sidebar-collapse-btn {
+      width: 26px; height: 26px; padding: 0; border-radius: 7px; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: transparent; border: 1px solid var(--border); color: var(--icon); cursor: pointer;
+      transition: background 0.14s, border-color 0.14s, transform 0.18s ease;
+    }
+    .sidebar-collapse-btn:hover { background: var(--hover); border-color: var(--border-strong); color: var(--text); }
+    .sidebar-collapse-btn svg { transition: transform 0.18s ease; }
+
+    /* ULTRA-COMPACT COMPANY PROFILE CARD IN SIDEBAR SPACE */
+    .side-company {
+      margin-top: auto;
+      padding: 10px 10px;
+      border-radius: 9px;
+      background: rgba(17, 22, 35, 0.72);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .side-company-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .side-company-logo {
+      width: 22px; height: 22px; border-radius: 6px; padding: 2px; flex-shrink: 0;
+      background: rgba(18, 176, 125, 0.08); border: 1px solid rgba(18, 176, 125, 0.24);
+      display: grid; place-items: center;
+    }
+    .side-company-logo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .side-company-title {
+      font-size: 11px; font-weight: 700; letter-spacing: 0.55px; color: var(--text); line-height: 1.1;
+    }
+    .side-company-sub {
+      font-size: 10.5px; font-weight: 500; color: var(--text-dim); line-height: 1.35;
+    }
+    .side-company-meta {
+      font-family: var(--mono); font-size: 9.5px; color: var(--muted);
+      border-top: 1px solid var(--border); padding-top: 5px; letter-spacing: 0.2px;
+    }
+
+    /* MAIN */
+    main.workspace {
+      grid-column: 2;
+      padding: 10px 18px 40px;
+      min-width: 0;
+    }
 
     .sec-title {
       font-size: 10px; text-transform: uppercase; letter-spacing: 0.9px;
@@ -136,10 +188,6 @@
     .side-link:hover { color: var(--text); background: transparent; border-color: transparent; }
 
     /* MAIN */
-    main.workspace {
-      padding: 10px 18px 40px;
-      min-width: 0;
-    }
 
     /* SLIM 1-LINE TOPBAR */
     .topbar {
@@ -719,8 +767,65 @@
         grid-template-columns: minmax(0, 1fr);
       }
     }
+    @media (min-width: 961px) {
+      body.sidebar-collapsed .app-shell {
+        grid-template-columns: 64px minmax(0, 1fr);
+      }
+      body.sidebar-collapsed aside.sidebar {
+        width: 64px;
+        padding: 12px 8px;
+        align-items: center;
+      }
+      body.sidebar-collapsed aside.sidebar > div:first-child,
+      body.sidebar-collapsed .nav-list,
+      body.sidebar-collapsed .side-footer {
+        width: 100%;
+      }
+      body.sidebar-collapsed .brand {
+        flex-direction: column;
+        justify-content: center;
+        gap: 8px;
+        padding: 2px 0 10px;
+      }
+      body.sidebar-collapsed .brand-text,
+      body.sidebar-collapsed .sec-title,
+      body.sidebar-collapsed .nav-text,
+      body.sidebar-collapsed .nav-badge,
+      body.sidebar-collapsed .side-company,
+      body.sidebar-collapsed .side-footer-details,
+      body.sidebar-collapsed #side-version,
+      body.sidebar-collapsed .side-link-text {
+        display: none;
+      }
+      body.sidebar-collapsed .sidebar-collapse-btn svg {
+        transform: rotate(180deg);
+      }
+      body.sidebar-collapsed .nav-btn {
+        justify-content: center;
+        padding: 9px 0;
+      }
+      body.sidebar-collapsed .nav-btn.active {
+        border-left: 2.5px solid var(--green);
+      }
+      body.sidebar-collapsed .side-footer {
+        align-items: center;
+        padding: 10px 0 2px;
+      }
+      body.sidebar-collapsed .side-footer-row {
+        justify-content: center;
+      }
+      body.sidebar-collapsed .side-link {
+        justify-content: center;
+        padding: 5px;
+      }
+    }
+    @media (max-height: 670px) {
+      .side-company { display: none; }
+    }
     @media (max-width: 960px) {
       .app-shell { grid-template-columns: minmax(0, 1fr); }
+      main.workspace { grid-column: 1; }
+      .sidebar-collapse-btn { display: none; }
       aside.sidebar {
         position: fixed; top: 0; left: 0; bottom: 0; width: 268px; max-width: 82vw; height: 100dvh;
         z-index: 80; transform: translateX(-108%); transition: transform 0.2s ease;
@@ -823,17 +928,20 @@
 <body>
   <div class="drawer-backdrop" id="drawer-backdrop" onclick="closeMobileDrawer()"></div>
   <div class="app-shell">
-    <!-- PURE NAVIGATION SIDEBAR (SLIDE-OVER DRAWER ON MOBILE) -->
-    <aside class="sidebar">
+    <!-- FIXED COLLAPSIBLE NAVIGATION SIDEBAR (SLIDE-OVER DRAWER ON MOBILE) -->
+    <aside class="sidebar" id="app-sidebar">
       <div>
         <div class="brand" style="justify-content:space-between;">
           <div style="display:flex;align-items:center;gap:9px;min-width:0;">
             <div class="brand-icon"><img src="/assets/multi-trade-mark.png" alt="Multi Trade" /></div>
-            <div>
+            <div class="brand-text">
               <h1><span style="color:#E2E8F0;">MULTI</span><span style="color:#12B07D;">TRADE</span></h1>
               <small id="sidebar-subtitle">XAUUSD QUANT DESK</small>
             </div>
           </div>
+          <button type="button" id="btn-sidebar-collapse" class="sidebar-collapse-btn" onclick="toggleSidebarCollapse()" title="Lipat / Perluas Sidebar" aria-label="Lipat atau perluas sidebar">
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
           <button type="button" class="icon-btn drawer-close-btn" onclick="closeMobileDrawer()" aria-label="Tutup menu">
             <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
@@ -842,38 +950,38 @@
         <div style="margin-top:14px;">
           <div class="sec-title">Navigasi</div>
           <nav class="nav-list">
-            <button class="nav-btn active" data-tab="dashboard" onclick="switchTab('dashboard', this)">
+            <button class="nav-btn active" data-tab="dashboard" onclick="switchTab('dashboard', this)" title="Dashboard">
               <span class="nav-lbl">
                 <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
-                <span>Dashboard</span>
+                <span class="nav-text">Dashboard</span>
               </span>
               <span class="nav-badge" id="badge-open-pos">0</span>
             </button>
-            <button class="nav-btn" data-tab="skill" onclick="switchTab('skill', this)">
+            <button class="nav-btn" data-tab="skill" onclick="switchTab('skill', this)" title="Skill (Analyst)">
               <span class="nav-lbl">
                 <svg class="ico" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/><circle cx="12" cy="12" r="3"/></svg>
-                <span>Skill (Analyst)</span>
+                <span class="nav-text">Skill (Analyst)</span>
               </span>
               <span class="nav-badge" id="badge-skills-count">0</span>
             </button>
-            <button class="nav-btn" data-tab="tradelog" onclick="switchTab('tradelog', this)">
+            <button class="nav-btn" data-tab="tradelog" onclick="switchTab('tradelog', this)" title="Trade Log">
               <span class="nav-lbl">
                 <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
-                <span>Trade Log</span>
+                <span class="nav-text">Trade Log</span>
               </span>
               <span class="nav-badge" id="badge-tradelog-count">0</span>
             </button>
-            <button class="nav-btn" data-tab="agent" onclick="switchTab('agent', this)">
+            <button class="nav-btn" data-tab="agent" onclick="switchTab('agent', this)" title="Tim Agent">
               <span class="nav-lbl">
                 <svg class="ico" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                <span>Tim Agent</span>
+                <span class="nav-text">Tim Agent</span>
               </span>
               <span class="nav-badge" id="badge-agents-count">5</span>
             </button>
-            <button class="nav-btn" data-tab="stats" onclick="switchTab('stats', this)">
+            <button class="nav-btn" data-tab="stats" onclick="switchTab('stats', this)" title="Statistik">
               <span class="nav-lbl">
                 <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-                <span>Statistik</span>
+                <span class="nav-text">Statistik</span>
               </span>
               <span class="nav-badge" id="badge-stats-pf">PF -</span>
             </button>
@@ -881,19 +989,30 @@
         </div>
       </div>
 
+      <div class="side-company" id="side-company-card">
+        <div class="side-company-head">
+          <div class="side-company-logo"><img src="/assets/multi-trade-mark.png" alt="MULTITRADE" /></div>
+          <div class="side-company-title"><span style="color:#E2E8F0;">MULTI</span><span style="color:#12B07D;">TRADE</span></div>
+        </div>
+        <div class="side-company-sub">AI-Driven Precision. Trader-Defined Control.</div>
+        <div class="side-company-meta">Quant XAUUSD · Gatekeeper FSM</div>
+      </div>
+
       <div class="side-footer">
         <div class="side-footer-row">
           <span style="display:inline-flex;align-items:center;gap:6px;">
             <span class="dot" id="side-mt5-dot"></span>
-            <span id="side-mt5-status">MT5 Memuat...</span>
+            <span class="side-footer-details" id="side-mt5-status">MT5 Memuat...</span>
           </span>
           <span class="mono" id="side-version">v-</span>
         </div>
-        <div class="side-footer-row" id="side-session-text" style="font-size:10.5px;">Sesi: -</div>
-        <div id="sidebar-guardrails" class="mono" style="font-size:10px;color:var(--muted);">Risk - · DD - · Spread -</div>
-        <button type="button" class="side-link" onclick="openGuardrailsModal()">
+        <div class="side-footer-details">
+          <div class="side-footer-row" id="side-session-text" style="font-size:10.5px;">Sesi: -</div>
+          <div id="sidebar-guardrails" class="mono" style="font-size:10px;color:var(--muted);margin-top:4px;">Risk - · DD - · Spread -</div>
+        </div>
+        <button type="button" class="side-link" onclick="openGuardrailsModal()" title="Guardrails &amp; Risk">
           <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          <span>Guardrails &amp; Risk</span>
+          <span class="side-link-text">Guardrails &amp; Risk</span>
         </button>
       </div>
     </aside>
@@ -2324,6 +2443,22 @@
         "Skill mana yang winrate-nya paling bagus dan mana yang perlu diperketat?"
       ]
     };
+
+    function toggleSidebarCollapse(forceState = null) {
+      const next = forceState !== null ? !!forceState : !document.body.classList.contains("sidebar-collapsed");
+      document.body.classList.toggle("sidebar-collapsed", next);
+      localStorage.setItem("mt5_sidebar_collapsed", next ? "1" : "0");
+      setTimeout(() => {
+        window.dispatchEvent(new Event("resize"));
+        if (typeof _drawTvZoneBoxes === "function") requestAnimationFrame(_drawTvZoneBoxes);
+      }, 200);
+    }
+
+    (function restoreSidebarState() {
+      if (localStorage.getItem("mt5_sidebar_collapsed") === "1") {
+        document.body.classList.add("sidebar-collapsed");
+      }
+    })();
 
     function toggleMobileDrawer(forceState = null) {
       const next = forceState !== null ? !!forceState : !document.body.classList.contains("drawer-open");
