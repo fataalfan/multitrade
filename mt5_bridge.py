@@ -392,6 +392,9 @@ class SymbolSpec:
     trade_stops_level: int = 0
 
 
+_MT5_CONNECT_LOCK = threading.RLock()
+
+
 class MT5Bridge:
     """Encapsulates all communication with the local MetaTrader 5 terminal."""
 
@@ -446,68 +449,92 @@ class MT5Bridge:
 
     def connect(self) -> None:
         """Initialize connection to the local MT5 terminal or remote Linux RPyC bridge."""
-        cli = self.client
+        with _MT5_CONNECT_LOCK:
+            cli = self.client
 
-        init_kwargs: dict[str, Any] = {}
-        if self.settings.mt5_path:
-            init_kwargs["path"] = self.settings.mt5_path
-        if self.settings.mt5_login is not None:
-            init_kwargs["login"] = self.settings.mt5_login
-            init_kwargs["password"] = self.settings.mt5_password
-            init_kwargs["server"] = self.settings.mt5_server
+            base_kwargs: dict[str, Any] = {}
+            if self.settings.mt5_path:
+                base_kwargs["path"] = self.settings.mt5_path
 
-        if not cli.initialize(**init_kwargs):
-            if self.settings.mt5_rpyc_host and "path" in init_kwargs:
-                kw_no_path = {k: v for k, v in init_kwargs.items() if k != "path"}
-                if not cli.initialize(**kw_no_path):
-                    code, msg = cli.last_error()
-                    raise RuntimeError(f"Gagal initialize MT5 RPyC ({code}): {msg}")
-            else:
+            init_kwargs: dict[str, Any] = dict(base_kwargs)
+            if self.settings.mt5_login is not None:
+                init_kwargs["login"] = self.settings.mt5_login
+                init_kwargs["password"] = self.settings.mt5_password
+                init_kwargs["server"] = self.settings.mt5_server
+
+            # Attach first without credentials when warm/remote so we don't spam re-login on every 1s poll
+            attached = False
+            if self.settings.mt5_rpyc_host:
+                attached = bool(cli.initialize())
+            if not attached:
+                attached = bool(cli.initialize(**init_kwargs))
+                if not attached and self.settings.mt5_rpyc_host and "path" in init_kwargs:
+                    kw_no_path = {k: v for k, v in init_kwargs.items() if k != "path"}
+                    attached = bool(cli.initialize(**kw_no_path))
+            if not attached:
                 code, msg = cli.last_error()
-                raise RuntimeError(f"Gagal initialize MT5 ({code}): {msg}")
+                prefix = "Gagal initialize MT5 RPyC" if self.settings.mt5_rpyc_host else "Gagal initialize MT5"
+                raise RuntimeError(f"{prefix} ({code}): {msg}")
 
-        # Ensure shared/warm MT5 terminal actually switched to the requested account!
-        if self.settings.mt5_login is not None:
-            target_login = int(self.settings.mt5_login)
-            target_server = str(self.settings.mt5_server or "").strip()
-            acc = cli.account_info()
-            server_mismatch = bool(
-                acc is not None
-                and target_server
-                and str(getattr(acc, "server", "") or "").strip().lower() != target_server.lower()
-            )
-            if acc is None or int(acc.login) != target_login or server_mismatch:
-                login_fn = getattr(cli, "login", None)
-                if callable(login_fn):
-                    ok_login = login_fn(
-                        target_login,
-                        password=self.settings.mt5_password,
-                        server=target_server,
-                    )
-                    if not ok_login:
-                        code, msg = cli.last_error()
-                        raise RuntimeError(
-                            f"Gagal login akun MT5 #{target_login} ({target_server}) [{code}: {msg}]"
+            # Ensure shared/warm MT5 terminal is actually on the requested account; only switch on mismatch!
+            if self.settings.mt5_login is not None:
+                target_login = int(self.settings.mt5_login)
+                target_server = str(self.settings.mt5_server or "").strip()
+                acc = cli.account_info()
+                server_mismatch = bool(
+                    acc is not None
+                    and target_server
+                    and str(getattr(acc, "server", "") or "").strip().lower() != target_server.lower()
+                )
+                if acc is None or int(acc.login) != target_login or server_mismatch:
+                    login_fn = getattr(cli, "login", None)
+                    if callable(login_fn):
+                        ok_login = login_fn(
+                            target_login,
+                            password=self.settings.mt5_password,
+                            server=target_server,
                         )
-                # Wait up to 5 seconds for terminal64.exe to complete account & currency handshake
-                for _ in range(20):
-                    acc = cli.account_info()
-                    if (
-                        acc is not None
-                        and int(acc.login) == target_login
-                        and str(getattr(acc, "currency", "") or "").strip() != ""
-                    ):
-                        break
-                    time.sleep(0.25)
-                if acc is None or int(acc.login) != target_login:
-                    cur_id = getattr(acc, "login", None) if acc is not None else None
-                    raise RuntimeError(
-                        f"Terminal MT5 belum berpindah ke akun #{target_login} (aktif saat ini: #{cur_id})."
-                    )
+                        if not ok_login:
+                            code, msg = cli.last_error()
+                            raise RuntimeError(
+                                f"Gagal login akun MT5 #{target_login} ({target_server}) [{code}: {msg}]"
+                            )
+                    else:
+                        if not cli.initialize(**init_kwargs):
+                            code, msg = cli.last_error()
+                            raise RuntimeError(
+                                f"Gagal login akun MT5 #{target_login} ({target_server}) [{code}: {msg}]"
+                            )
+                    # Wait up to 6 seconds for terminal64.exe to complete account & currency handshake
+                    for _ in range(24):
+                        acc = cli.account_info()
+                        srv_ok = bool(
+                            acc is not None
+                            and (
+                                not target_server
+                                or str(getattr(acc, "server", "") or "").strip().lower() == target_server.lower()
+                            )
+                        )
+                        if (
+                            acc is not None
+                            and int(acc.login) == target_login
+                            and srv_ok
+                            and str(getattr(acc, "currency", "") or "").strip() != ""
+                        ):
+                            break
+                        time.sleep(0.25)
+                    if acc is None or int(acc.login) != target_login:
+                        cur_id = getattr(acc, "login", None) if acc is not None else None
+                        code, msg = cli.last_error()
+                        err_hint = f" | MT5 last_error=({code}: {msg})" if (code or msg) else ""
+                        raise RuntimeError(
+                            f"Terminal MT5 belum berpindah ke akun #{target_login} (aktif saat ini: #{cur_id}){err_hint}. "
+                            "Pastikan password benar, akun demo belum kedaluwarsa di broker, dan server sudah terdaftar di MT5."
+                        )
 
-        self._connected = True
-        self._enforce_demo_guardrail()
-        self._resolved_symbol = self._resolve_symbol(self.settings.mt5_symbol)
+            self._connected = True
+            self._enforce_demo_guardrail()
+            self._resolved_symbol = self._resolve_symbol(self.settings.mt5_symbol)
 
     def shutdown(self) -> None:
         if self._connected:

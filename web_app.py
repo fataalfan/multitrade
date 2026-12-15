@@ -9,6 +9,7 @@ import hmac
 import math
 import secrets
 import shutil
+import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
@@ -315,7 +316,18 @@ def _read_mt5_live(
     *,
     light: bool = False,
     closed_cache: Optional[dict[str, Any]] = None,
+    switch_in_progress: Optional[threading.Event] = None,
 ) -> dict[str, Any]:
+    if switch_in_progress is not None and switch_in_progress.is_set():
+        return {
+            "connected": False,
+            "error": "Sedang berpindah akun MT5...",
+            "account": None,
+            "open_positions": [],
+            "closed_trades": [],
+            "live_pnl": None,
+            "market": None,
+        }
     bridge = bridge_factory(cfg)
     try:
         bridge.connect()
@@ -650,6 +662,13 @@ def create_app(
     mt5_closed_cache: dict[str, Any] = {}
     mt5_stats_cache: dict[str, Any] = {}
     mt5_news_trades_cache: dict[str, Any] = {}
+    account_switch_lock = threading.Lock()
+    switch_in_progress = threading.Event()
+
+    def _clear_mt5_caches() -> None:
+        mt5_closed_cache.clear()
+        mt5_stats_cache.clear()
+        mt5_news_trades_cache.clear()
 
     def _runtime_cfg() -> Settings:
         resolved = apply_account_profile(cfg, storage.get_active_mt5_account())
@@ -675,15 +694,19 @@ def create_app(
         }
 
     def _verify_mt5_profile(profile_cfg: Settings) -> dict[str, Any]:
-        bridge = mk_bridge(profile_cfg)
-        try:
-            bridge.connect()
-            return bridge.get_account_info()
-        finally:
+        with account_switch_lock:
+            switch_in_progress.set()
+            _clear_mt5_caches()
+            bridge = mk_bridge(profile_cfg)
             try:
-                bridge.shutdown()
-            except Exception:
-                pass
+                bridge.connect()
+                return bridge.get_account_info()
+            finally:
+                switch_in_progress.clear()
+                try:
+                    bridge.shutdown()
+                except Exception:
+                    pass
 
     app = FastAPI(title="XAUUSD Multi-Agent MT5 Dashboard", version="1.1.0")
     password_login_enabled = bool(cfg.web_username and cfg.web_password)
@@ -815,7 +838,12 @@ def create_app(
             else ""
         )
         logs = _tail_lines(rcfg.data_dir / "bot.log", max_lines=100)
-        mt5_live = _read_mt5_live(rcfg, mk_bridge, storage=storage)
+        mt5_live = _read_mt5_live(
+            rcfg,
+            mk_bridge,
+            storage=storage,
+            switch_in_progress=switch_in_progress,
+        )
         sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
         now_utc = datetime.now(timezone.utc)
         in_session = MoneyManagementAgent.is_within_session(
@@ -1018,6 +1046,7 @@ def create_app(
             storage=storage,
             light=True,
             closed_cache=mt5_closed_cache,
+            switch_in_progress=switch_in_progress,
         )
         sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
         in_session = MoneyManagementAgent.is_within_session(
@@ -1514,6 +1543,8 @@ def create_app(
                 account_id=body.account_id,
                 activate=body.activate,
             )
+            if body.activate:
+                _clear_mt5_caches()
             return {"ok": True, "account": saved, "account_info": verified_info}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1577,6 +1608,7 @@ def create_app(
             )
 
         activated = storage.activate_mt5_account(account_id)
+        _clear_mt5_caches()
         return {"ok": True, "account": activated, "account_info": verified_info}
 
     @app.delete("/api/accounts/{account_id}", dependencies=[Depends(verify_token)])
@@ -2198,7 +2230,12 @@ def create_app(
     @app.get("/api/agents", dependencies=[Depends(verify_token)])
     def list_agents() -> dict[str, object]:
         rcfg = _runtime_cfg()
-        mt5_live = _read_mt5_live(rcfg, mk_bridge, storage=storage)
+        mt5_live = _read_mt5_live(
+            rcfg,
+            mk_bridge,
+            storage=storage,
+            switch_in_progress=switch_in_progress,
+        )
         sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
         return {
             "agents": get_agents_roster(rcfg, storage, mt5_live, bool(sched["online"])),
@@ -2224,7 +2261,12 @@ def create_app(
         if agent_id not in AGENT_PROFILES:
             raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' tidak ditemukan.")
         rcfg = _runtime_cfg()
-        mt5_live = _read_mt5_live(rcfg, mk_bridge, storage=storage)
+        mt5_live = _read_mt5_live(
+            rcfg,
+            mk_bridge,
+            storage=storage,
+            switch_in_progress=switch_in_progress,
+        )
         sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
         try:
             res = chat_with_agent(
@@ -2366,6 +2408,7 @@ def create_app(
             await websocket.close(code=1008)
             return
         await websocket.accept()
+        active_epoch = storage.get_mt5_account_epoch()
         bridge = mk_bridge(_runtime_cfg())
         last_tick_key: Optional[tuple[int, float, float]] = None
         prev_bid: Optional[float] = None
@@ -2373,6 +2416,21 @@ def create_app(
             await asyncio.to_thread(bridge.connect)
             spec = await asyncio.to_thread(bridge.get_symbol_spec)
             while True:
+                if switch_in_progress.is_set():
+                    await asyncio.sleep(0.2)
+                    continue
+                cur_epoch = storage.get_mt5_account_epoch()
+                if cur_epoch != active_epoch:
+                    active_epoch = cur_epoch
+                    try:
+                        await asyncio.to_thread(bridge.shutdown)
+                    except Exception:
+                        pass
+                    bridge = mk_bridge(_runtime_cfg())
+                    await asyncio.to_thread(bridge.connect)
+                    spec = await asyncio.to_thread(bridge.get_symbol_spec)
+                    last_tick_key = None
+                    prev_bid = None
                 tick = await asyncio.to_thread(bridge.get_tick, spec)
                 cur_msc = int(tick.get("time_msc") or 0)
                 bid = float(tick["bid"])
