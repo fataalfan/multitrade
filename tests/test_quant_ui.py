@@ -529,6 +529,56 @@ class TestQuantDarkUIRedesign(unittest.TestCase):
             self.assertIn("timeout", str(res["error"]).lower())
             self.assertLess(elapsed, 1.8)
 
+    def test_single_flight_slot_prevents_zombie_pileup_on_stalled_mt5(self) -> None:
+        import threading
+        import time
+        from web_app import _SingleFlightSlot, _read_mt5_live
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = Settings(
+                base_dir=root,
+                data_dir=root / "data",
+                db_path=root / "data" / "sf.db",
+                skills_dir=root / "skills",
+                active_skill_path=root / "skills" / "xauusd_h1_m5_m1_active.md",
+                proposals_dir=root / "skills" / "proposals",
+                backups_dir=root / "skills" / "backups",
+                web_dir=Path(__file__).resolve().parent.parent / "web",
+                gemini_api_key="",
+            )
+            settings.ensure_dirs()
+            settings.active_skill_path.write_text("# Active\n", encoding="utf-8")
+
+            calls = 0
+            gate = threading.Event()
+
+            class _SlowBridge:
+                def __init__(self, _cfg: Any) -> None:
+                    nonlocal calls
+                    calls += 1
+
+                def connect(self) -> None:
+                    gate.wait(timeout=2.5)
+
+                def shutdown(self) -> None:
+                    pass
+
+            slot = _SingleFlightSlot()
+            r1 = _read_mt5_live(settings, _SlowBridge, light=True, flight_slot=slot, timeout_sec=0.5)
+            self.assertFalse(r1["connected"])
+            self.assertEqual(calls, 1)
+
+            # Second caller while first flight already timed out MUST NOT spawn a 2nd MT5 bridge thread
+            t1 = time.monotonic()
+            r2 = _read_mt5_live(settings, _SlowBridge, light=True, flight_slot=slot, timeout_sec=5.0)
+            elapsed2 = time.monotonic() - t1
+            self.assertFalse(r2["connected"])
+            self.assertIn("timeout", str(r2["error"]).lower())
+            self.assertEqual(calls, 1)
+            self.assertLess(elapsed2, 1.2)
+            gate.set()
+
 
 if __name__ == "__main__":
     unittest.main()

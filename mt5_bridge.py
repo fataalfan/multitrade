@@ -396,6 +396,7 @@ class SymbolSpec:
 
 
 _MT5_CONNECT_LOCK = threading.RLock()
+_RESOLVED_SYMBOL_CACHE: dict[tuple[str, int, int, str, str], str] = {}
 
 
 class MT5Bridge:
@@ -483,6 +484,7 @@ class MT5Bridge:
                 raise RuntimeError(f"{prefix} ({code}): {msg}")
 
             # Ensure shared/warm MT5 terminal is actually on the requested account; only switch on mismatch!
+            cached_acc: Any = None
             if self.settings.mt5_login is not None:
                 target_login = int(self.settings.mt5_login)
                 target_server = str(self.settings.mt5_server or "").strip()
@@ -537,12 +539,32 @@ class MT5Bridge:
                             f"Terminal MT5 belum berpindah ke akun #{target_login} (aktif saat ini: #{cur_id}){err_hint}. "
                             "Pastikan password benar, akun demo belum kedaluwarsa di broker, dan server sudah terdaftar di MT5."
                         )
+                cached_acc = acc
 
             self._connected = True
-            self._enforce_demo_guardrail()
-            self._resolved_symbol = self._resolve_symbol(self.settings.mt5_symbol)
+            self._enforce_demo_guardrail(acc=cached_acc)
+            cache_key = self._symbol_cache_key()
+            cached_sym = _RESOLVED_SYMBOL_CACHE.get(cache_key) if cache_key is not None else None
+            if cached_sym:
+                self._resolved_symbol = cached_sym
+            else:
+                self._resolved_symbol = self._resolve_symbol(self.settings.mt5_symbol)
+                if cache_key is not None and self._resolved_symbol:
+                    _RESOLVED_SYMBOL_CACHE[cache_key] = self._resolved_symbol
         finally:
             _MT5_CONNECT_LOCK.release()
+
+    def _symbol_cache_key(self) -> Optional[tuple[str, int, int, str, str]]:
+        host = str(self.settings.mt5_rpyc_host or "").strip()
+        if not host or self.settings.mt5_login is None:
+            return None
+        return (
+            host,
+            int(self.settings.mt5_rpyc_port or 8001),
+            int(self.settings.mt5_login),
+            str(self.settings.mt5_server or "").strip().lower(),
+            str(self.settings.mt5_symbol or "XAUUSD").strip().upper(),
+        )
 
     def shutdown(self) -> None:
         if self._connected:
@@ -552,9 +574,9 @@ class MT5Bridge:
                 pass
             self._connected = False
 
-    def _enforce_demo_guardrail(self) -> None:
+    def _enforce_demo_guardrail(self, acc: Any = None) -> None:
         cli = self.client
-        acc = cli.account_info()
+        acc = acc if acc is not None else cli.account_info()
         if acc is None:
             raise RuntimeError("MT5 belum login ke akun trading.")
         if self.settings.demo_only and acc.trade_mode != cli.ACCOUNT_TRADE_MODE_DEMO:
@@ -680,6 +702,9 @@ class MT5Bridge:
         cli = self.client
         info = cli.symbol_info(self.symbol)
         if info is None:
+            cache_key = self._symbol_cache_key()
+            if cache_key is not None:
+                _RESOLVED_SYMBOL_CACHE.pop(cache_key, None)
             raise RuntimeError(f"Gagal membaca symbol_info untuk {self.symbol}")
 
         # Bitmask: 1 = FOK, 2 = IOC

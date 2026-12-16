@@ -879,6 +879,8 @@ class SMCScalpingEngine:
 
         if self._spec is None:
             with self.lock:
+                if hasattr(self.mt5, "_connected") and not getattr(self.mt5, "_connected", True):
+                    self.mt5.connect()
                 self._spec = self.mt5.get_symbol_spec()
         spec = self._spec
 

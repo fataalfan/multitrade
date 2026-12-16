@@ -6273,7 +6273,7 @@
       ws.onclose = () => {
         wsTickActive = false;
         tickWs = null;
-        setTimeout(connectTickStream, 1500);
+        setTimeout(connectTickStream, 4000);
       };
       ws.onerror = () => {
         wsTickActive = false;
@@ -7604,7 +7604,7 @@
     connectTickStream();
     setInterval(_renderCooldownCountdown, 1000);
     setInterval(loadLivePulse, 1000);
-    setInterval(loadOverview, 3000);
+    setInterval(loadOverview, 6000);
     setInterval(() => {
       if (document.getElementById("tab-stats").classList.contains("active")) {
         if (document.getElementById("sub-stats-news").classList.contains("active")) loadNewsStatistics();
@@ -7619,7 +7619,7 @@
         if (document.getElementById("sub-dash-live").classList.contains("active")) loadMarketChart();
         if (document.getElementById("sub-dash-recap").classList.contains("active")) loadPnlRecap();
       }
-    }, 2000);
+    }, 3000);
   </script>
 </body>
 </html>

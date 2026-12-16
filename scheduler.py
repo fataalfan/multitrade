@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from datetime import datetime, timezone
 
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -21,8 +22,20 @@ def start_scheduler(settings: Settings) -> None:
     """Start the blocking multi-agent trading scheduler + optional SMC sub-second engine."""
     mt5_lock = threading.RLock()
     orch = TradingOrchestrator(settings)
-    with mt5_lock:
-        orch.ensure_mt5_connected()
+    orch.storage.touch_scheduler_heartbeat()
+    for attempt in range(1, 4):
+        try:
+            with mt5_lock:
+                orch.ensure_mt5_connected()
+            break
+        except Exception as exc:
+            logger.warning(
+                "Koneksi awal MT5 saat start scheduler belum siap (percobaan %d/3): %s",
+                attempt,
+                exc,
+            )
+            if attempt < 3:
+                time.sleep(2.0)
 
     hour_str, minute_str = settings.meta_brain_daily_utc.split(":")
     brain_hour = int(hour_str)
@@ -120,6 +133,13 @@ def start_scheduler(settings: Settings) -> None:
 
     orch.storage.touch_scheduler_heartbeat()
     scheduler.add_job(
+        _safe_wrap("heartbeat", orch.storage.touch_scheduler_heartbeat),
+        trigger=IntervalTrigger(seconds=30),
+        id="scheduler_heartbeat_job",
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
         _safe_wrap("trading_cycle", _conservative_cycle),
         trigger=cycle_trigger,
         id="trading_cycle_job",
@@ -128,9 +148,10 @@ def start_scheduler(settings: Settings) -> None:
     )
 
     active_mode = orch.storage.get_trading_mode(settings.default_trading_mode)
+    sym_label = orch.mt5._resolved_symbol or orch.settings.mt5_symbol
     logger.info(
         "Scheduler aktif! Symbol=%s | Mode=%s | SMC_Scalping=%s | DRY_RUN=%s | DEMO_ONLY=%s | News=%sm | MetaBrain=%s UTC",
-        orch.mt5.symbol,
+        sym_label,
         active_mode,
         settings.smc_scalping_enabled,
         settings.dry_run,

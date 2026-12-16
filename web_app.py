@@ -373,8 +373,81 @@ def _build_period_buckets(
     }
 
 
-def _run_with_timeout(fn: Callable[[], Any], timeout_sec: float, timeout_msg: str) -> Any:
+class _FlightCall:
+    """In-flight single-flight execution state shared across concurrent callers."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.timed_out = False
+        self.result: Any = None
+        self.exc: Optional[BaseException] = None
+
+
+class _SingleFlightSlot:
+    """Coalesce concurrent blocking MT5 calls and prevent zombie thread pileups."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._inflight: dict[Any, _FlightCall] = {}
+
+    def is_busy(self) -> bool:
+        with self._lock:
+            return any(not fl.done.is_set() for fl in self._inflight.values())
+
+    def run(
+        self,
+        key: Any,
+        fn: Callable[[], Any],
+        timeout_sec: float,
+        timeout_msg: str,
+    ) -> Any:
+        wait_sec = max(0.5, float(timeout_sec))
+        is_owner = False
+        with self._lock:
+            flight = self._inflight.get(key)
+            if flight is None or flight.done.is_set():
+                flight = _FlightCall()
+                self._inflight[key] = flight
+                is_owner = True
+
+        if is_owner:
+            def _target() -> None:
+                try:
+                    flight.result = fn()
+                except BaseException as exc:
+                    flight.exc = exc
+                finally:
+                    with self._lock:
+                        if self._inflight.get(key) is flight:
+                            self._inflight.pop(key, None)
+                    flight.done.set()
+
+            t = threading.Thread(target=_target, daemon=True)
+            t.start()
+        elif flight.timed_out:
+            # Avoid queuing on a thread that already hung on Wine RPyC; return fast so HTTP never piles up.
+            wait_sec = min(0.6, wait_sec)
+
+        if not flight.done.wait(timeout=wait_sec):
+            flight.timed_out = True
+            raise TimeoutError(timeout_msg)
+        if flight.exc is not None:
+            raise flight.exc
+        return flight.result
+
+
+def _run_with_timeout(
+    fn: Callable[[], Any],
+    timeout_sec: float,
+    timeout_msg: str,
+    *,
+    flight_slot: Optional[_SingleFlightSlot] = None,
+    flight_key: Any = "default",
+) -> Any:
     """Execute a blocking bridge call in a daemon thread so stalled MT5/RPyC never hangs HTTP handlers."""
+    if flight_slot is not None:
+        return flight_slot.run(flight_key, fn, timeout_sec, timeout_msg)
+
     result_box: dict[str, Any] = {}
     err_box: dict[str, BaseException] = {}
     done = threading.Event()
@@ -403,6 +476,7 @@ def _read_mt5_live_sync(
     *,
     light: bool = False,
     closed_cache: Optional[dict[str, Any]] = None,
+    trends_cache: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     bridge = bridge_factory(cfg)
     try:
@@ -414,11 +488,10 @@ def _read_mt5_live_sync(
         acc_key = (int(acc.get("login") or cfg.mt5_login or 0), str(acc.get("server") or cfg.mt5_server or ""))
         open_count = len(open_positions)
         use_cached_closed = (
-            light
-            and closed_cache is not None
+            closed_cache is not None
             and closed_cache.get("key") == acc_key
             and closed_cache.get("open_count") == open_count
-            and (now_mono - float(closed_cache.get("ts", 0.0))) < 6.0
+            and (now_mono - float(closed_cache.get("ts", 0.0))) < 8.0
         )
         if use_cached_closed:
             closed_31d = list(closed_cache["trades"])  # type: ignore[index]
@@ -431,7 +504,16 @@ def _read_mt5_live_sync(
                 closed_cache["trades"] = list(closed_31d)
 
         closed_trades = [t.model_dump() for t in closed_31d]
-        if light and hasattr(bridge, "get_tick") and hasattr(bridge, "get_symbol_spec"):
+        trend_key = (*acc_key, str(acc.get("symbol") or cfg.mt5_symbol))
+        has_fast_tick = hasattr(bridge, "get_tick") and hasattr(bridge, "get_symbol_spec")
+        use_cached_trends = (
+            not light
+            and has_fast_tick
+            and trends_cache is not None
+            and trends_cache.get("key") == trend_key
+            and (now_mono - float(trends_cache.get("ts", 0.0))) < 12.0
+        )
+        if (light and has_fast_tick) or use_cached_trends:
             spec = bridge.get_symbol_spec()
             tick = bridge.get_tick(spec)
             bid_px = float(tick["bid"])
@@ -448,14 +530,11 @@ def _read_mt5_live_sync(
                 "spread_points": spread_pts,
                 "digits": spec.digits,
             }
+            if use_cached_trends and isinstance(trends_cache.get("trends"), dict):
+                market_info.update(trends_cache["trends"])
         else:
             snap = bridge.get_market_snapshot(bars=30)
-            market_info = {
-                "symbol": snap.symbol,
-                "bid": snap.bid,
-                "ask": snap.ask,
-                "spread_points": snap.spread_points,
-                "digits": snap.digits,
+            trends_payload = {
                 "h4_trend": snap.h4.trend_label if snap.h4 else None,
                 "h4_rsi": snap.h4.rsi_14 if snap.h4 else None,
                 "h4_atr": snap.h4.atr_14 if snap.h4 else None,
@@ -466,6 +545,18 @@ def _read_mt5_live_sync(
                 "m5_trend": snap.m5.trend_label,
                 "m5_rsi": snap.m5.rsi_14,
                 "m1_trend": snap.m1.trend_label,
+            }
+            if trends_cache is not None:
+                trends_cache["key"] = trend_key
+                trends_cache["ts"] = now_mono
+                trends_cache["trends"] = dict(trends_payload)
+            market_info = {
+                "symbol": snap.symbol,
+                "bid": snap.bid,
+                "ask": snap.ask,
+                "spread_points": snap.spread_points,
+                "digits": snap.digits,
+                **trends_payload,
             }
 
         now_utc = datetime.now(timezone.utc)
@@ -552,8 +643,10 @@ def _read_mt5_live(
     *,
     light: bool = False,
     closed_cache: Optional[dict[str, Any]] = None,
+    trends_cache: Optional[dict[str, Any]] = None,
+    flight_slot: Optional[_SingleFlightSlot] = None,
     switch_in_progress: Optional[threading.Event] = None,
-    timeout_sec: float = 5.0,
+    timeout_sec: float = 7.0,
 ) -> dict[str, Any]:
     if switch_in_progress is not None and switch_in_progress.is_set():
         return {
@@ -574,9 +667,12 @@ def _read_mt5_live(
                 storage,
                 light=light,
                 closed_cache=closed_cache,
+                trends_cache=trends_cache,
             ),
             timeout_sec=timeout_sec,
             timeout_msg=f"Koneksi MT5 timeout (>{timeout_sec:.0f}s) — dashboard tetap dimuat dari cache.",
+            flight_slot=flight_slot,
+            flight_key=("live", bool(light)),
         )
     except Exception as exc:
         return {
@@ -785,13 +881,17 @@ def create_app(
     skill_mgr = SkillManager(cfg)
     mk_bridge = bridge_factory or MT5Bridge
     mt5_closed_cache: dict[str, Any] = {}
+    mt5_trends_cache: dict[str, Any] = {}
     mt5_stats_cache: dict[str, Any] = {}
     mt5_news_trades_cache: dict[str, Any] = {}
+    mt5_live_slot = _SingleFlightSlot()
+    mt5_chart_slot = _SingleFlightSlot()
     account_switch_lock = threading.Lock()
     switch_in_progress = threading.Event()
 
     def _clear_mt5_caches() -> None:
         mt5_closed_cache.clear()
+        mt5_trends_cache.clear()
         mt5_stats_cache.clear()
         mt5_news_trades_cache.clear()
 
@@ -967,6 +1067,9 @@ def create_app(
             rcfg,
             mk_bridge,
             storage=storage,
+            closed_cache=mt5_closed_cache,
+            trends_cache=mt5_trends_cache,
+            flight_slot=mt5_live_slot,
             switch_in_progress=switch_in_progress,
         )
         sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
@@ -1171,6 +1274,7 @@ def create_app(
             storage=storage,
             light=True,
             closed_cache=mt5_closed_cache,
+            flight_slot=mt5_live_slot,
             switch_in_progress=switch_in_progress,
         )
         sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
@@ -1780,8 +1884,10 @@ def create_app(
         try:
             spec, tick, raw_rates, open_positions = _run_with_timeout(
                 _fetch_chart_mt5,
-                timeout_sec=5.5,
-                timeout_msg="Chart MT5 timeout (>5.5s).",
+                timeout_sec=7.5,
+                timeout_msg="Chart MT5 timeout (>7.5s).",
+                flight_slot=mt5_chart_slot,
+                flight_key=("chart", timeframe, int(bars)),
             )
         except Exception as exc:
             return {"connected": False, "error": str(exc), "timeframe": timeframe}
@@ -2657,6 +2763,9 @@ def create_app(
             rcfg,
             mk_bridge,
             storage=storage,
+            light=True,
+            closed_cache=mt5_closed_cache,
+            flight_slot=mt5_live_slot,
             switch_in_progress=switch_in_progress,
         )
         sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
@@ -2688,6 +2797,9 @@ def create_app(
             rcfg,
             mk_bridge,
             storage=storage,
+            closed_cache=mt5_closed_cache,
+            trends_cache=mt5_trends_cache,
+            flight_slot=mt5_live_slot,
             switch_in_progress=switch_in_progress,
         )
         sched = _compute_scheduler_status(storage.get_scheduler_heartbeat())
@@ -3251,11 +3363,11 @@ def create_app(
         last_tick_key: Optional[tuple[int, float, float]] = None
         prev_bid: Optional[float] = None
         try:
-            await asyncio.to_thread(bridge.connect)
-            spec = await asyncio.to_thread(bridge.get_symbol_spec)
+            await asyncio.wait_for(asyncio.to_thread(bridge.connect), timeout=7.5)
+            spec = await asyncio.wait_for(asyncio.to_thread(bridge.get_symbol_spec), timeout=5.0)
             while True:
-                if switch_in_progress.is_set():
-                    await asyncio.sleep(0.2)
+                if switch_in_progress.is_set() or mt5_live_slot.is_busy() or mt5_chart_slot.is_busy():
+                    await asyncio.sleep(0.35)
                     continue
                 cur_epoch = storage.get_mt5_account_epoch()
                 if cur_epoch != active_epoch:
@@ -3265,11 +3377,11 @@ def create_app(
                     except Exception:
                         pass
                     bridge = mk_bridge(_runtime_cfg())
-                    await asyncio.to_thread(bridge.connect)
-                    spec = await asyncio.to_thread(bridge.get_symbol_spec)
+                    await asyncio.wait_for(asyncio.to_thread(bridge.connect), timeout=7.5)
+                    spec = await asyncio.wait_for(asyncio.to_thread(bridge.get_symbol_spec), timeout=5.0)
                     last_tick_key = None
                     prev_bid = None
-                tick = await asyncio.to_thread(bridge.get_tick, spec)
+                tick = await asyncio.wait_for(asyncio.to_thread(bridge.get_tick, spec), timeout=5.0)
                 cur_msc = int(tick.get("time_msc") or 0)
                 bid = float(tick["bid"])
                 ask = float(tick["ask"])
@@ -3298,7 +3410,7 @@ def create_app(
                             "timestamp_ms": cur_msc,
                         }
                     )
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(0.35)
         except WebSocketDisconnect:
             pass
         except Exception as exc:
