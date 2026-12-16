@@ -572,6 +572,93 @@ class BotStorage:
             )
             return current_equity
 
+    def set_daily_start_equity(
+        self,
+        day_utc: str,
+        equity: float,
+        account_login: Optional[int] = None,
+    ) -> None:
+        key = (
+            f"daily_start_equity:{day_utc}:{int(account_login)}"
+            if account_login is not None
+            else f"daily_start_equity:{day_utc}"
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_state (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, str(round(float(equity), 2))),
+            )
+
+    def refresh_latest_pnl_drawdown(
+        self,
+        *,
+        account_login: Optional[int],
+        today_local: str,
+        tz_offset_hours: int,
+        daily_drawdown_pct: float,
+        daily_realized_pnl: float,
+        daily_total_pnl: float,
+        floating_pnl: float,
+        equity: float,
+        balance: float,
+    ) -> None:
+        """Keep the latest today snapshot's DD in sync when intra-day deposits/withdrawals occur."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, timestamp_utc, payload_json, daily_drawdown_pct FROM pnl_snapshots ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return
+            try:
+                snap = PnLSnapshot.model_validate_json(row["payload_json"])
+            except Exception:
+                return
+            if account_login is not None and snap.account_login is not None and int(snap.account_login) != int(account_login):
+                return
+            try:
+                ts_dt = datetime.fromisoformat(str(snap.timestamp_utc).replace("Z", "+00:00"))
+                if ts_dt.tzinfo is None:
+                    ts_dt = ts_dt.replace(tzinfo=timezone.utc)
+                snap_day = (ts_dt + timedelta(hours=tz_offset_hours)).strftime("%Y-%m-%d")
+            except ValueError:
+                return
+            if snap_day != today_local:
+                return
+            if abs(float(snap.daily_drawdown_pct) - float(daily_drawdown_pct)) < 0.05:
+                return
+            updated = snap.model_copy(
+                update={
+                    "balance": round(float(balance), 2),
+                    "equity": round(float(equity), 2),
+                    "floating_pnl": round(float(floating_pnl), 2),
+                    "daily_realized_pnl": round(float(daily_realized_pnl), 2),
+                    "daily_total_pnl": round(float(daily_total_pnl), 2),
+                    "daily_drawdown_pct": round(float(daily_drawdown_pct), 2),
+                }
+            )
+            conn.execute(
+                """
+                UPDATE pnl_snapshots
+                SET balance = ?, equity = ?, floating_pnl = ?,
+                    daily_realized_pnl = ?, daily_total_pnl = ?,
+                    daily_drawdown_pct = ?, payload_json = ?
+                WHERE id = ?
+                """,
+                (
+                    updated.balance,
+                    updated.equity,
+                    updated.floating_pnl,
+                    updated.daily_realized_pnl,
+                    updated.daily_total_pnl,
+                    updated.daily_drawdown_pct,
+                    updated.model_dump_json(),
+                    int(row["id"]),
+                ),
+            )
+
     def save_skill_proposal(
         self, proposal_id: str, file_path: Path, proposal: SkillProposal
     ) -> None:

@@ -39,6 +39,7 @@ from analytics import (
     build_news_statistics,
     build_period_recaps_and_calendar,
     compute_trade_stats,
+    resolve_daily_drawdown,
 )
 from backtester import HistoricalBacktester
 from config import (
@@ -468,17 +469,30 @@ def _read_mt5_live(
         daily_realized = round(float(periods["daily"]["net_pnl"]), 2)
         daily_total = round(daily_realized + floating_pnl, 2)
         equity = float(acc["equity"])
+        balance_val = round(float(acc["balance"]), 2)
         acc_login = int(acc["login"]) if acc.get("login") is not None else None
-        start_equity = (
-            storage.get_or_set_daily_start_equity(today_local, equity, account_login=acc_login)
-            if storage is not None
-            else equity
+        effective_base, daily_dd_pct = resolve_daily_drawdown(
+            storage=storage,
+            today_local=today_local,
+            equity=equity,
+            daily_total=daily_total,
+            account_login=acc_login,
         )
-        daily_dd_pct = (
-            round(abs(daily_total) / start_equity * 100.0, 2)
-            if start_equity > 0 and daily_total < 0
-            else 0.0
-        )
+        if storage is not None and hasattr(storage, "refresh_latest_pnl_drawdown"):
+            try:
+                storage.refresh_latest_pnl_drawdown(
+                    account_login=acc_login,
+                    today_local=today_local,
+                    tz_offset_hours=tz_offset,
+                    daily_drawdown_pct=daily_dd_pct,
+                    daily_realized_pnl=daily_realized,
+                    daily_total_pnl=daily_total,
+                    floating_pnl=floating_pnl,
+                    equity=equity,
+                    balance=balance_val,
+                )
+            except Exception:
+                pass
         stats = compute_trade_stats(closed_31d)
         live_pnl = {
             "timestamp_utc": now_utc.isoformat(),
@@ -486,8 +500,9 @@ def _read_mt5_live(
             "tz_offset_hours": tz_offset,
             "account_login": acc_login,
             "currency": str(acc.get("currency") or "USD"),
-            "balance": round(float(acc["balance"]), 2),
+            "balance": balance_val,
             "equity": round(equity, 2),
+            "daily_capital_base": effective_base,
             "margin_free": round(float(acc.get("margin_free", equity)), 2),
             "floating_pnl": floating_pnl,
             "daily_realized_pnl": daily_realized,

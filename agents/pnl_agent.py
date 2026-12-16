@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from analytics import _to_local, compute_trade_stats
+from analytics import _to_local, compute_trade_stats, resolve_daily_drawdown
 from config import Settings
 from models import PnLSnapshot
 from mt5_bridge import MT5Bridge
@@ -44,13 +44,13 @@ class PnLAuditorAgent:
         daily_total = round(daily_realized + floating_pnl, 2)
 
         equity = float(acc["equity"])
-        start_equity = self.storage.get_or_set_daily_start_equity(
-            today_local, equity, account_login=acc_login
+        _eff_base, daily_dd_pct = resolve_daily_drawdown(
+            storage=self.storage,
+            today_local=today_local,
+            equity=equity,
+            daily_total=daily_total,
+            account_login=acc_login,
         )
-        if start_equity > 0 and daily_total < 0:
-            daily_dd_pct = round(abs(daily_total) / start_equity * 100.0, 2)
-        else:
-            daily_dd_pct = 0.0
 
         stats = compute_trade_stats(closed_trades)
 

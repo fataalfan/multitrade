@@ -954,7 +954,8 @@ class SMCScalpingEngine:
         if self.storage.is_bot_paused():
             return None
         latest_pnl = self.storage.get_latest_pnl()
-        if latest_pnl and latest_pnl.daily_drawdown_pct >= self.settings.max_daily_loss_pct:
+        eff_dd = self._effective_daily_dd(latest_pnl, account_equity)
+        if latest_pnl and eff_dd >= self.settings.max_daily_loss_pct:
             return None
         latest_news = self.storage.get_latest_news()
         if latest_news and latest_news.block_new_trades and not self._master.allows_news_blackout(mode):
@@ -1233,6 +1234,19 @@ class SMCScalpingEngine:
             last_output=f"{action} ({setup_name}): {analyst_reason[:140]}",
         )
 
+    def _effective_daily_dd(self, latest_pnl: Any, account_equity: float) -> float:
+        """Re-normalize DD if equity jumped significantly due to an intra-day top-up deposit."""
+        if latest_pnl is None:
+            return 0.0
+        dd = float(getattr(latest_pnl, "daily_drawdown_pct", 0.0) or 0.0)
+        snap_eq = float(getattr(latest_pnl, "equity", 0.0) or 0.0)
+        daily_tot = float(getattr(latest_pnl, "daily_total_pnl", 0.0) or 0.0)
+        if daily_tot < 0 and account_equity > 0 and (snap_eq <= 0 or account_equity > snap_eq * 1.15):
+            eff_base = round(account_equity - daily_tot, 2)
+            if eff_base > 0:
+                return round(abs(daily_tot) / eff_base * 100.0, 2)
+        return dd
+
     def _clear_aggressive_wait(self) -> None:
         self._last_wait_key = None
         self._last_wait_reason = ""
@@ -1271,7 +1285,8 @@ class SMCScalpingEngine:
             return None
 
         latest_pnl = self.storage.get_latest_pnl()
-        if latest_pnl and latest_pnl.daily_drawdown_pct >= self.settings.max_daily_loss_pct:
+        eff_dd = self._effective_daily_dd(latest_pnl, account_equity)
+        if latest_pnl and eff_dd >= self.settings.max_daily_loss_pct:
             self._record_aggressive_wait(
                 now=now,
                 symbol=spec.name,
@@ -1279,7 +1294,7 @@ class SMCScalpingEngine:
                 setup_name="Aggressive_KillSwitch",
                 analyst_reason="Mode Agresif dihentikan sementara oleh proteksi drawdown harian.",
                 risk_reason=(
-                    f"Kill-switch aktif: daily drawdown {latest_pnl.daily_drawdown_pct:.2f}% "
+                    f"Kill-switch aktif: daily drawdown {eff_dd:.2f}% "
                     f">= batas {self.settings.max_daily_loss_pct:.2f}%."
                 ),
                 ref_price=bid,

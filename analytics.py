@@ -53,6 +53,54 @@ def _to_local(time_utc_iso: str, tz_offset_hours: int) -> datetime:
     return dt.astimezone(timezone(timedelta(hours=tz_offset_hours)))
 
 
+def resolve_daily_drawdown(
+    *,
+    storage: Any,
+    today_local: str,
+    equity: float,
+    daily_total: float,
+    account_login: Optional[int] = None,
+) -> tuple[float, float]:
+    """Compute (effective_capital_baseline, daily_drawdown_pct) resilient to intra-day deposits & withdrawals.
+
+    Since `equity = balance + credit + floating` and `daily_total = daily_realized + floating`,
+    `equity - daily_total` equals `balance + credit - daily_realized` — i.e. the exact start-of-day
+    capital PLUS all intra-day top-up deposits MINUS any withdrawals. Using this prevents a small
+    first deposit (e.g. 500c) from locking the DD denominator after a subsequent larger top-up (4000+c).
+    """
+    eq_f = float(equity or 0.0)
+    dt_f = float(daily_total or 0.0)
+    implied_base = round(eq_f - dt_f, 2)
+
+    stored_base = (
+        float(
+            storage.get_or_set_daily_start_equity(
+                today_local,
+                implied_base if implied_base > 0 else eq_f,
+                account_login=account_login,
+            )
+        )
+        if storage is not None
+        else (implied_base if implied_base > 0 else eq_f)
+    )
+
+    effective_base = implied_base if implied_base > 0 else stored_base
+    if (
+        storage is not None
+        and implied_base > 0
+        and (stored_base <= 0 or abs(implied_base - stored_base) >= 0.01)
+    ):
+        set_fn = getattr(storage, "set_daily_start_equity", None)
+        if callable(set_fn):
+            set_fn(today_local, implied_base, account_login=account_login)
+
+    if effective_base > 0 and dt_f < 0:
+        dd_pct = round(abs(dt_f) / effective_base * 100.0, 2)
+    else:
+        dd_pct = 0.0
+    return round(effective_base, 2), dd_pct
+
+
 def build_period_recaps_and_calendar(
     trades: Sequence[ClosedTradeRecord],
     *,

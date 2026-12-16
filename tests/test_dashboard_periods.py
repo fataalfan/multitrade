@@ -276,6 +276,124 @@ class TestDashboardPeriodsAndMidnightReset(unittest.TestCase):
             self.assertEqual(perf["total_trades"], 3)
             self.assertAlmostEqual(perf["total_win_rate_pct"], 66.7, places=1)
 
+    def test_intraday_topup_deposit_updates_drawdown_baseline(self) -> None:
+        from agents.pnl_agent import PnLAuditorAgent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = _settings(Path(tmp))
+            storage = BotStorage(settings.db_path)
+            now_utc = datetime.now(timezone.utc)
+            today_iso = now_utc.isoformat()
+
+            state = {"balance": 500.0, "equity": 500.0, "closed": []}
+
+            class _TopupBridge:
+                def __init__(self, cfg: Settings) -> None:
+                    self.settings = cfg
+
+                def connect(self) -> None:
+                    pass
+
+                def shutdown(self) -> None:
+                    pass
+
+                def get_account_info(self) -> dict[str, Any]:
+                    return {
+                        "login": 186228889,
+                        "balance": state["balance"],
+                        "equity": state["equity"],
+                        "margin_free": state["equity"],
+                        "currency": "USC",
+                        "server": "HFMarketsGlobal-Live12",
+                        "is_demo": False,
+                        "algo_trading_enabled": True,
+                    }
+
+                def get_open_positions(self, **_kw) -> list[dict[str, Any]]:
+                    return []
+
+                def get_closed_trades(self, **_kw) -> list[ClosedTradeRecord]:
+                    return list(state["closed"])
+
+                def get_market_snapshot(self, bars: int = 30) -> MarketSnapshot:
+                    def _c(tf: str) -> CandleSummary:
+                        return CandleSummary(
+                            timeframe=tf,
+                            last_close=3700.0,
+                            last_open=3699.0,
+                            last_high=3702.0,
+                            last_low=3698.0,
+                            ema_fast=3700.0,
+                            ema_slow=3698.0,
+                            ema_trend=3690.0,
+                            rsi_14=55.0,
+                            atr_14=1.5,
+                            swing_high=3705.0,
+                            swing_low=3695.0,
+                            trend_label="BULLISH",
+                            recent_candles=[],
+                        )
+
+                    return MarketSnapshot(
+                        symbol="XAUUSDc",
+                        timestamp_utc=today_iso,
+                        bid=3700.0,
+                        ask=3700.3,
+                        spread_points=30,
+                        point=0.01,
+                        digits=2,
+                        h4=_c("H4"),
+                        h1=_c("H1"),
+                        m15=_c("M15"),
+                        m5=_c("M5"),
+                        m1=_c("M1"),
+                    )
+
+                def get_symbol_spec(self) -> SymbolSpec:
+                    return SymbolSpec("XAUUSDc", 2, 0.01, 0.01, 1.0, 0.01, 50.0, 0.01, 1, 10)
+
+            bridge = _TopupBridge(settings)
+            auditor = PnLAuditorAgent(bridge, storage)  # type: ignore[arg-type]
+
+            # Step 1: Initial 500 cent deposit -> baseline recorded as 500
+            snap1 = auditor.run()
+            self.assertEqual(snap1.daily_drawdown_pct, 0.0)
+
+            # Step 2: Trader tops up +4000 cent (total capital = 4500), then loses -250 cent
+            state["balance"] = 4250.0
+            state["equity"] = 4250.0
+            state["closed"] = [
+                ClosedTradeRecord(
+                    ticket=701,
+                    order_id=701,
+                    symbol="XAUUSDc",
+                    side="BUY",
+                    volume=0.05,
+                    price=3700.0,
+                    profit=-250.0,
+                    swap=0.0,
+                    commission=0.0,
+                    net_pnl=-250.0,
+                    time_utc=today_iso,
+                    comment="Scalp_smc",
+                )
+            ]
+
+            # DD must be 250 / 4500 = 5.56% (NOT 250 / 500 = 50.0%)!
+            snap2 = auditor.run()
+            self.assertAlmostEqual(snap2.daily_drawdown_pct, 5.56, places=2)
+
+            # Live web /api/overview must also compute 5.56% even if storage had an older inflated snapshot
+            storage.save_pnl_snapshot(snap2.model_copy(update={"daily_drawdown_pct": 50.0}))
+            client = TestClient(create_app(settings, bridge_factory=_TopupBridge))
+            ov = client.get("/api/overview").json()
+            self.assertAlmostEqual(ov["pnl"]["daily_drawdown_pct"], 5.56, places=2)
+            # Stored latest snapshot also gets healed so Kill-Switch doesn't stay stuck at 50%
+            healed = storage.get_latest_pnl()
+            self.assertIsNotNone(healed)
+            assert healed is not None
+            self.assertAlmostEqual(healed.daily_drawdown_pct, 5.56, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()
