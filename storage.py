@@ -243,6 +243,41 @@ class BotStorage:
                     updated_at_utc TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_news_events_time ON economic_news_events(event_time_utc, category);
+
+                CREATE TABLE IF NOT EXISTS trade_journals (
+                    journal_id TEXT PRIMARY KEY,
+                    ticket INTEGER,
+                    symbol TEXT NOT NULL DEFAULT 'XAUUSD',
+                    side TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'MANUAL',
+                    status TEXT NOT NULL DEFAULT 'OPEN',
+                    volume REAL NOT NULL DEFAULT 0.0,
+                    entry_price REAL,
+                    close_price REAL,
+                    sl_price REAL,
+                    tp_price REAL,
+                    actual_outcome TEXT NOT NULL DEFAULT 'OPEN',
+                    net_pnl REAL,
+                    rr_planned REAL,
+                    rr_realized REAL,
+                    opened_at_utc TEXT NOT NULL,
+                    closed_at_utc TEXT,
+                    duration_seconds REAL,
+                    market_bias TEXT NOT NULL DEFAULT '',
+                    news_condition TEXT NOT NULL DEFAULT '',
+                    market_session TEXT NOT NULL DEFAULT '',
+                    setup_name TEXT NOT NULL DEFAULT '',
+                    entry_reason TEXT NOT NULL DEFAULT '',
+                    exit_notes TEXT NOT NULL DEFAULT '',
+                    emotion_tag TEXT NOT NULL DEFAULT '',
+                    rating INTEGER NOT NULL DEFAULT 0,
+                    comment TEXT NOT NULL DEFAULT '',
+                    user_edited INTEGER NOT NULL DEFAULT 0,
+                    created_at_utc TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_trade_journals_opened ON trade_journals(opened_at_utc DESC);
+                CREATE INDEX IF NOT EXISTS idx_trade_journals_ticket ON trade_journals(ticket);
                 """
             )
             cols = {
@@ -2120,3 +2155,438 @@ class BotStorage:
                 (event_id.strip(),),
             )
             return cur.rowcount > 0
+
+    # ---- Trade Journaling (Auto-Synced Agent & Manual + Trader Edits) ----
+
+    def get_scalp_trades_map(self, limit: int = 500) -> dict[int, dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM scalp_trades ORDER BY opened_at_utc DESC LIMIT ?",
+                (max(1, min(2000, limit)),),
+            ).fetchall()
+        return {int(r["ticket"]): dict(r) for r in rows if r["ticket"] is not None}
+
+    def get_journal_entry(self, journal_id: str) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM trade_journals WHERE journal_id = ?",
+                (journal_id.strip(),),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_journal_by_ticket(self, ticket: int) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM trade_journals WHERE ticket = ? ORDER BY updated_at_utc DESC LIMIT 1",
+                (int(ticket),),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def upsert_auto_journal_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """Auto-create or update a trade journal row from Agent/MT5 execution while preserving user manual edits."""
+        from journal import (
+            classify_actual_outcome,
+            classify_market_session,
+            compute_rr_metrics,
+            parse_utc_iso,
+        )
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        ticket_raw = entry.get("ticket")
+        ticket = int(ticket_raw) if ticket_raw not in (None, "", 0) else None
+        journal_id = str(entry.get("journal_id") or (f"MT5_{ticket}" if ticket else f"AUTO_{int(datetime.now(timezone.utc).timestamp())}")).strip()
+
+        existing = self.get_journal_entry(journal_id)
+        if existing is None and ticket is not None:
+            existing = self.get_journal_by_ticket(ticket)
+            if existing is not None:
+                journal_id = str(existing["journal_id"])
+
+        ex = existing or {}
+        user_edited = int(ex.get("user_edited") or 0) == 1
+
+        symbol = str(entry.get("symbol") or ex.get("symbol") or "XAUUSD").strip()
+        side = str(entry.get("side") or ex.get("side") or "BUY").strip().upper()
+        if side not in ("BUY", "SELL"):
+            side = "BUY"
+        source = str(entry.get("source") or ex.get("source") or "MANUAL").strip().upper()
+        if source not in ("AGENT", "MANUAL"):
+            source = "MANUAL"
+        # Prefer AGENT if either existing or incoming confirmed AGENT (unless user manually switched source)
+        if not user_edited and str(ex.get("source") or "").upper() == "AGENT":
+            source = "AGENT"
+
+        incoming_status = str(entry.get("status") or ex.get("status") or "OPEN").strip().upper()
+        # Never downgrade a CLOSED trade back to OPEN
+        status = "CLOSED" if (str(ex.get("status") or "").upper() == "CLOSED" or incoming_status == "CLOSED") else "OPEN"
+
+        def _fval(key: str, prefer_incoming: bool = True) -> Optional[float]:
+            v_in = entry.get(key)
+            v_ex = ex.get(key)
+            if prefer_incoming:
+                if v_in is not None and float(v_in) != 0.0:
+                    return float(v_in)
+                if v_ex is not None and float(v_ex) != 0.0:
+                    return float(v_ex)
+                return float(v_in) if v_in is not None else (float(v_ex) if v_ex is not None else None)
+            if v_ex is not None and float(v_ex) != 0.0:
+                return float(v_ex)
+            return float(v_in) if v_in is not None else None
+
+        volume = float(entry.get("volume") or ex.get("volume") or 0.0)
+        entry_price = _fval("entry_price", prefer_incoming=not user_edited)
+        close_price = _fval("close_price", prefer_incoming=True) if status == "CLOSED" else _fval("close_price", prefer_incoming=True)
+        sl_price = _fval("sl_price", prefer_incoming=not user_edited)
+        tp_price = _fval("tp_price", prefer_incoming=not user_edited)
+        net_pnl = float(entry["net_pnl"]) if entry.get("net_pnl") is not None else (float(ex["net_pnl"]) if ex.get("net_pnl") is not None else None)
+
+        opened_at_utc = str(entry.get("opened_at_utc") or ex.get("opened_at_utc") or now_iso)
+        closed_at_utc = str(entry.get("closed_at_utc") or ex.get("closed_at_utc") or "") or None
+        if status == "CLOSED" and not closed_at_utc:
+            closed_at_utc = now_iso
+
+        duration_seconds: Optional[float] = None
+        if entry.get("duration_seconds") is not None and float(entry["duration_seconds"]) >= 0:
+            duration_seconds = round(float(entry["duration_seconds"]), 1)
+        elif ex.get("duration_seconds") is not None and status == "CLOSED":
+            duration_seconds = round(float(ex["duration_seconds"]), 1)
+        else:
+            dt_o = parse_utc_iso(opened_at_utc)
+            dt_c = parse_utc_iso(closed_at_utc) if closed_at_utc else None
+            if dt_o and dt_c and dt_c >= dt_o:
+                duration_seconds = round((dt_c - dt_o).total_seconds(), 1)
+
+        in_outcome = str(entry.get("actual_outcome") or "").strip().upper()
+        ex_outcome = str(ex.get("actual_outcome") or "").strip().upper()
+        if user_edited and ex_outcome and ex_outcome != "OPEN" and status == "CLOSED":
+            actual_outcome = ex_outcome
+        elif in_outcome in ("OPEN", "TP", "SL+", "BE", "SL", "MANUAL"):
+            actual_outcome = in_outcome
+        else:
+            actual_outcome = classify_actual_outcome(
+                status=status,
+                side=side,
+                entry_price=entry_price,
+                close_price=close_price,
+                sl_price=sl_price,
+                tp_price=tp_price,
+                net_pnl=net_pnl,
+                exit_reason=entry.get("exit_reason"),
+                close_reason_code=entry.get("close_reason_code"),
+                comment=str(entry.get("comment") or ex.get("comment") or ""),
+                be_locked=bool(entry.get("be_locked")),
+            )
+
+        rr_planned, rr_realized = compute_rr_metrics(
+            side=side,
+            entry_price=entry_price,
+            sl_price=sl_price,
+            tp_price=tp_price,
+            close_price=close_price if status == "CLOSED" else None,
+        )
+
+        # Context & Notes: preserve user-edited or already-populated context!
+        market_session = (
+            str(ex.get("market_session") or "").strip()
+            if (user_edited and str(ex.get("market_session") or "").strip())
+            else (str(entry.get("market_session") or ex.get("market_session") or "").strip() or classify_market_session(opened_at_utc))
+        )
+        market_bias = (
+            str(ex.get("market_bias") or "").strip()
+            if (user_edited or str(ex.get("market_bias") or "").strip())
+            else str(entry.get("market_bias") or "").strip()
+        )
+        news_condition = (
+            str(ex.get("news_condition") or "").strip()
+            if (user_edited or str(ex.get("news_condition") or "").strip())
+            else str(entry.get("news_condition") or "").strip()
+        )
+        setup_name = (
+            str(ex.get("setup_name") or "").strip()
+            if (user_edited and str(ex.get("setup_name") or "").strip())
+            else (str(entry.get("setup_name") or "").strip() or str(ex.get("setup_name") or "").strip())
+        )
+        # Never overwrite an existing non-empty entry_reason or exit_notes!
+        entry_reason = str(ex.get("entry_reason") or "").strip() or str(entry.get("entry_reason") or "").strip()
+        exit_notes = str(ex.get("exit_notes") or "").strip() or str(entry.get("exit_notes") or "").strip()
+        emotion_tag = str(ex.get("emotion_tag") or "").strip() or str(entry.get("emotion_tag") or "").strip()
+        rating = int(ex.get("rating") or entry.get("rating") or 0)
+        comment = str(entry.get("comment") or ex.get("comment") or "").strip()
+        created_at = str(ex.get("created_at_utc") or now_iso)
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO trade_journals (
+                    journal_id, ticket, symbol, side, source, status, volume,
+                    entry_price, close_price, sl_price, tp_price, actual_outcome,
+                    net_pnl, rr_planned, rr_realized,
+                    opened_at_utc, closed_at_utc, duration_seconds,
+                    market_bias, news_condition, market_session,
+                    setup_name, entry_reason, exit_notes, emotion_tag, rating,
+                    comment, user_edited, created_at_utc, updated_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(journal_id) DO UPDATE SET
+                    ticket = COALESCE(excluded.ticket, trade_journals.ticket),
+                    symbol = excluded.symbol,
+                    side = excluded.side,
+                    source = excluded.source,
+                    status = excluded.status,
+                    volume = excluded.volume,
+                    entry_price = excluded.entry_price,
+                    close_price = excluded.close_price,
+                    sl_price = excluded.sl_price,
+                    tp_price = excluded.tp_price,
+                    actual_outcome = excluded.actual_outcome,
+                    net_pnl = excluded.net_pnl,
+                    rr_planned = excluded.rr_planned,
+                    rr_realized = excluded.rr_realized,
+                    opened_at_utc = excluded.opened_at_utc,
+                    closed_at_utc = excluded.closed_at_utc,
+                    duration_seconds = excluded.duration_seconds,
+                    market_bias = excluded.market_bias,
+                    news_condition = excluded.news_condition,
+                    market_session = excluded.market_session,
+                    setup_name = excluded.setup_name,
+                    entry_reason = excluded.entry_reason,
+                    exit_notes = excluded.exit_notes,
+                    emotion_tag = excluded.emotion_tag,
+                    rating = excluded.rating,
+                    comment = excluded.comment,
+                    user_edited = excluded.user_edited,
+                    updated_at_utc = excluded.updated_at_utc
+                """,
+                (
+                    journal_id, ticket, symbol, side, source, status, volume,
+                    entry_price, close_price, sl_price, tp_price, actual_outcome,
+                    net_pnl, rr_planned, rr_realized,
+                    opened_at_utc, closed_at_utc, duration_seconds,
+                    market_bias, news_condition, market_session,
+                    setup_name, entry_reason, exit_notes, emotion_tag, rating,
+                    comment, 1 if user_edited else 0, created_at, now_iso,
+                ),
+            )
+        return self.get_journal_entry(journal_id) or {}
+
+    def create_manual_journal_entry(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Create a brand-new manual trade journal entry initiated directly by the trader."""
+        from journal import classify_market_session, compute_rr_metrics, parse_utc_iso
+
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        ticket_raw = payload.get("ticket")
+        ticket = int(ticket_raw) if ticket_raw not in (None, "", 0) else None
+        jid = str(payload.get("journal_id") or f"MANUAL_{int(now_dt.timestamp() * 1000)}").strip()
+        symbol = str(payload.get("symbol") or "XAUUSD").strip().upper()
+        side = str(payload.get("side") or "BUY").strip().upper()
+        if side not in ("BUY", "SELL"):
+            side = "BUY"
+        source = str(payload.get("source") or "MANUAL").strip().upper()
+        if source not in ("AGENT", "MANUAL"):
+            source = "MANUAL"
+        status = str(payload.get("status") or "CLOSED").strip().upper()
+        if status not in ("OPEN", "CLOSED"):
+            status = "CLOSED"
+        outcome = str(payload.get("actual_outcome") or ("OPEN" if status == "OPEN" else "MANUAL")).strip().upper()
+        if outcome not in ("OPEN", "TP", "SL+", "BE", "SL", "MANUAL"):
+            outcome = "MANUAL"
+
+        def _opt_float(k: str) -> Optional[float]:
+            v = payload.get(k)
+            if v in (None, ""):
+                return None
+            return float(v)
+
+        volume = float(payload.get("volume") or 0.01)
+        entry_price = _opt_float("entry_price")
+        close_price = _opt_float("close_price")
+        sl_price = _opt_float("sl_price")
+        tp_price = _opt_float("tp_price")
+        net_pnl = _opt_float("net_pnl")
+
+        opened_at_utc = str(payload.get("opened_at_utc") or now_iso)
+        closed_at_utc = str(payload.get("closed_at_utc") or (now_iso if status == "CLOSED" else "")) or None
+        duration_seconds = _opt_float("duration_seconds")
+        if duration_seconds is None and opened_at_utc and closed_at_utc:
+            dt_o = parse_utc_iso(opened_at_utc)
+            dt_c = parse_utc_iso(closed_at_utc)
+            if dt_o and dt_c and dt_c >= dt_o:
+                duration_seconds = round((dt_c - dt_o).total_seconds(), 1)
+
+        rr_planned, rr_realized = compute_rr_metrics(
+            side=side,
+            entry_price=entry_price,
+            sl_price=sl_price,
+            tp_price=tp_price,
+            close_price=close_price if status == "CLOSED" else None,
+        )
+        market_session = str(payload.get("market_session") or "").strip() or classify_market_session(opened_at_utc)
+        rating = max(0, min(5, int(payload.get("rating") or 0)))
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO trade_journals (
+                    journal_id, ticket, symbol, side, source, status, volume,
+                    entry_price, close_price, sl_price, tp_price, actual_outcome,
+                    net_pnl, rr_planned, rr_realized,
+                    opened_at_utc, closed_at_utc, duration_seconds,
+                    market_bias, news_condition, market_session,
+                    setup_name, entry_reason, exit_notes, emotion_tag, rating,
+                    comment, user_edited, created_at_utc, updated_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (
+                    jid, ticket, symbol, side, source, status, volume,
+                    entry_price, close_price, sl_price, tp_price, outcome,
+                    net_pnl, rr_planned, rr_realized,
+                    opened_at_utc, closed_at_utc, duration_seconds,
+                    str(payload.get("market_bias") or "").strip(),
+                    str(payload.get("news_condition") or "").strip(),
+                    market_session,
+                    str(payload.get("setup_name") or "").strip(),
+                    str(payload.get("entry_reason") or "").strip(),
+                    str(payload.get("exit_notes") or "").strip(),
+                    str(payload.get("emotion_tag") or "").strip(),
+                    rating,
+                    str(payload.get("comment") or "").strip(),
+                    now_iso, now_iso,
+                ),
+            )
+        return self.get_journal_entry(jid) or {}
+
+    def update_journal_entry(self, journal_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Update an existing journal entry with trader edits and lock user_edited=1."""
+        from journal import compute_rr_metrics
+
+        existing = self.get_journal_entry(journal_id)
+        if existing is None:
+            return None
+
+        merged = dict(existing)
+        allowed_str = {
+            "symbol", "side", "source", "status", "actual_outcome",
+            "opened_at_utc", "closed_at_utc", "market_bias", "news_condition",
+            "market_session", "setup_name", "entry_reason", "exit_notes",
+            "emotion_tag", "comment",
+        }
+        allowed_num = {
+            "volume", "entry_price", "close_price", "sl_price", "tp_price",
+            "net_pnl", "duration_seconds",
+        }
+        for k, v in updates.items():
+            if k in allowed_str and v is not None:
+                val = str(v).strip()
+                if k in ("side", "source", "status", "actual_outcome"):
+                    val = val.upper()
+                merged[k] = val if (val or k not in ("opened_at_utc", "side", "source", "status")) else merged[k]
+            elif k in allowed_num:
+                merged[k] = float(v) if v not in (None, "") else None
+            elif k == "rating" and v is not None:
+                merged["rating"] = max(0, min(5, int(v)))
+
+        if merged.get("side") not in ("BUY", "SELL"):
+            merged["side"] = existing["side"]
+        if merged.get("source") not in ("AGENT", "MANUAL"):
+            merged["source"] = existing["source"]
+        if merged.get("status") not in ("OPEN", "CLOSED"):
+            merged["status"] = existing["status"]
+        if merged.get("actual_outcome") not in ("OPEN", "TP", "SL+", "BE", "SL", "MANUAL"):
+            merged["actual_outcome"] = existing["actual_outcome"]
+
+        rr_planned, rr_realized = compute_rr_metrics(
+            side=str(merged["side"]),
+            entry_price=merged.get("entry_price"),
+            sl_price=merged.get("sl_price"),
+            tp_price=merged.get("tp_price"),
+            close_price=merged.get("close_price") if merged["status"] == "CLOSED" else None,
+        )
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE trade_journals
+                SET symbol = ?, side = ?, source = ?, status = ?, volume = ?,
+                    entry_price = ?, close_price = ?, sl_price = ?, tp_price = ?,
+                    actual_outcome = ?, net_pnl = ?, rr_planned = ?, rr_realized = ?,
+                    opened_at_utc = ?, closed_at_utc = ?, duration_seconds = ?,
+                    market_bias = ?, news_condition = ?, market_session = ?,
+                    setup_name = ?, entry_reason = ?, exit_notes = ?,
+                    emotion_tag = ?, rating = ?, comment = ?,
+                    user_edited = 1, updated_at_utc = ?
+                WHERE journal_id = ?
+                """,
+                (
+                    merged["symbol"], merged["side"], merged["source"], merged["status"],
+                    float(merged.get("volume") or 0.0),
+                    merged.get("entry_price"), merged.get("close_price"),
+                    merged.get("sl_price"), merged.get("tp_price"),
+                    merged["actual_outcome"], merged.get("net_pnl"),
+                    rr_planned, rr_realized,
+                    merged["opened_at_utc"], merged.get("closed_at_utc"),
+                    merged.get("duration_seconds"),
+                    merged.get("market_bias", ""), merged.get("news_condition", ""),
+                    merged.get("market_session", ""), merged.get("setup_name", ""),
+                    merged.get("entry_reason", ""), merged.get("exit_notes", ""),
+                    merged.get("emotion_tag", ""), int(merged.get("rating") or 0),
+                    merged.get("comment", ""), now_iso, journal_id.strip(),
+                ),
+            )
+        return self.get_journal_entry(journal_id)
+
+    def delete_journal_entry(self, journal_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM trade_journals WHERE journal_id = ?",
+                (journal_id.strip(),),
+            )
+            return cur.rowcount > 0
+
+    def list_journal_entries(
+        self,
+        *,
+        days: Optional[int] = None,
+        source: Optional[str] = None,
+        outcome: Optional[str] = None,
+        session: Optional[str] = None,
+        status: Optional[str] = None,
+        missing_reason_only: bool = False,
+        search: Optional[str] = None,
+        limit: int = 300,
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM trade_journals"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if days is not None and days > 0:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))).isoformat()
+            clauses.append("opened_at_utc >= ?")
+            params.append(cutoff)
+        if source and source.upper() in ("AGENT", "MANUAL"):
+            clauses.append("source = ?")
+            params.append(source.upper())
+        if outcome and outcome.upper() != "ALL":
+            clauses.append("actual_outcome = ?")
+            params.append(outcome.upper())
+        if session and session.upper() != "ALL":
+            clauses.append("market_session LIKE ?")
+            params.append(f"%{session.strip()}%")
+        if status and status.upper() in ("OPEN", "CLOSED"):
+            clauses.append("status = ?")
+            params.append(status.upper())
+        if missing_reason_only:
+            clauses.append("TRIM(COALESCE(entry_reason, '')) = ''")
+        if search and search.strip():
+            q = f"%{search.strip()}%"
+            clauses.append(
+                "(CAST(COALESCE(ticket, '') AS TEXT) LIKE ? OR symbol LIKE ? OR setup_name LIKE ? "
+                "OR entry_reason LIKE ? OR exit_notes LIKE ? OR market_bias LIKE ? OR news_condition LIKE ? OR emotion_tag LIKE ?)"
+            )
+            params.extend([q] * 8)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY CASE WHEN status = 'OPEN' THEN 0 ELSE 1 END, opened_at_utc DESC LIMIT ?"
+        params.append(max(1, min(1000, limit)))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]

@@ -731,6 +731,33 @@ class TradingOrchestrator:
             )
 
         self.storage.log_cycle(snapshot.symbol, signal, risk, execution)
+        if execution and execution.executed and execution.ticket:
+            try:
+                news_lbl = (
+                    f"{news.risk_level} · {news.macro_bias}"
+                    + (" (Blackout)" if news.block_new_trades else "")
+                )
+                self.storage.upsert_auto_journal_entry(
+                    {
+                        "ticket": execution.ticket,
+                        "symbol": snapshot.symbol,
+                        "side": signal.action,
+                        "source": "AGENT",
+                        "status": "OPEN",
+                        "volume": risk.lot_size,
+                        "entry_price": float(execution.price or signal.entry_price or snapshot.bid),
+                        "sl_price": signal.stop_loss,
+                        "tp_price": signal.take_profit,
+                        "opened_at_utc": datetime.now(timezone.utc).isoformat(),
+                        "market_bias": f"H1 {signal.h1_bias} / {signal.m5_structure}",
+                        "news_condition": news_lbl,
+                        "setup_name": signal.setup_name,
+                        "entry_reason": signal.reasoning,
+                        "comment": f"AI_{signal.setup_name[:20]}",
+                    }
+                )
+            except Exception:
+                pass
         return {
             "skipped": False,
             "market": snapshot.model_dump(),

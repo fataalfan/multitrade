@@ -885,7 +885,7 @@
       }
       .mobile-bottom-nav {
         position: fixed; left: 0; right: 0; bottom: 0; z-index: 65;
-        display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+        display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
         background: rgba(10, 14, 23, 0.96); backdrop-filter: blur(10px);
         border-top: 1px solid var(--border-strong);
         padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); gap: 2px;
@@ -945,6 +945,41 @@
       .bias-box { padding: 6px 2px; }
       .bias-box .pill { font-size: 9.5px; padding: 2px 4px; }
     }
+    /* JOURNALING CONSOLE */
+    .journal-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+    .journal-filters {
+      display: flex; flex-wrap: wrap; gap: 7px; align-items: center;
+      margin-bottom: 10px; padding: 9px 10px;
+      background: #0B101C; border: 1px solid var(--border); border-radius: 9px;
+    }
+    .journal-filters input[type="text"], .journal-filters select {
+      padding: 5px 8px; font-size: 11.5px; background: var(--panel); border: 1px solid var(--border-ctrl);
+      border-radius: 7px; color: var(--text);
+    }
+    .journal-reason-cell { max-width: 260px; white-space: normal; line-height: 1.4; font-size: 11.5px; color: var(--text-dim); }
+    .journal-reason-empty {
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 6px;
+      background: rgba(217,119,6,0.12); border: 1px dashed rgba(217,119,6,0.48);
+      color: #FBBF24; font-size: 10.5px; cursor: pointer;
+    }
+    .journal-reason-empty:hover { background: rgba(217,119,6,0.22); }
+    .journal-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+    .journal-field label { display: block; font-size: 10.5px; color: var(--muted); margin-bottom: 3px; text-transform: uppercase; letter-spacing: 0.35px; }
+    .journal-field input, .journal-field select, .journal-field textarea {
+      width: 100%; padding: 6px 8px; font-size: 12px; background: #090D16;
+      border: 1px solid var(--border-ctrl); border-radius: 7px; color: var(--text); font-family: inherit;
+    }
+    .journal-field textarea { min-height: 76px; resize: vertical; line-height: 1.45; }
+    @media (max-width: 1240px) {
+      .journal-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 768px) {
+      .journal-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .journal-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 540px) {
+      .journal-form-grid { grid-template-columns: minmax(0, 1fr); }
+    }
   </style>
 </head>
 <body>
@@ -1003,6 +1038,19 @@
                 <span class="nav-text">Statistik</span>
               </span>
               <span class="nav-badge" id="badge-stats-pf">PF -</span>
+            </button>
+          </nav>
+        </div>
+
+        <div style="margin-top:14px;">
+          <div class="sec-title">Management</div>
+          <nav class="nav-list">
+            <button class="nav-btn" data-tab="journal" onclick="switchTab('journal', this)" title="Jurnaling">
+              <span class="nav-lbl">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="16" y2="11"/></svg>
+                <span class="nav-text">Jurnaling</span>
+              </span>
+              <span class="nav-badge" id="badge-journal-count">0</span>
             </button>
           </nav>
         </div>
@@ -2030,7 +2078,269 @@
           </section>
         </div><!-- /sub-stats-news -->
       </div>
+
+      <!-- TAB 6 (MANAGEMENT): JURNALING TRADE -->
+      <div class="tab-pane" id="tab-journal">
+        <section class="card" style="padding:12px 14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+            <div>
+              <h2 style="margin:0 0 3px;">
+                <span>Jurnaling Trade (Agent &amp; Manual)</span>
+                <span class="pill" id="jr-sync-badge">Auto-Sync MT5</span>
+              </h2>
+              <div class="kpi-sub">Terisi otomatis dari eksekusi Agent maupun order Manual MT5. Klik baris atau tombol Edit untuk melengkapi alasan entry manual &amp; evaluasi pasca-trade.</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="btn-jr-sync" onclick="syncJournalsNow()">
+                <svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                <span>Sync MT5</span>
+              </button>
+              <button type="button" onclick="exportJournalCsv()">
+                <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>Export CSV</span>
+              </button>
+              <button type="button" class="primary" onclick="openJournalModal(null)">+ Catat Manual</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="journal-kpis">
+          <div class="card" style="margin:0;">
+            <div class="kpi-label">Total Jurnal</div>
+            <div class="kpi-val" id="jr-kpi-total">0</div>
+            <div class="kpi-sub" id="jr-kpi-split">Agent 0 · Manual 0 · Open 0</div>
+          </div>
+          <div class="card" style="margin:0;">
+            <div class="kpi-label">Winrate &amp; Net PnL</div>
+            <div class="kpi-val" id="jr-kpi-pnl">0.00</div>
+            <div class="kpi-sub" id="jr-kpi-wr">WR 0.0% (0W / 0L)</div>
+          </div>
+          <div class="card" style="margin:0;">
+            <div class="kpi-label">Aktual Outcome</div>
+            <div class="kpi-val" id="jr-kpi-tp-slp" style="font-size:17px;">TP 0 · SL+ 0</div>
+            <div class="kpi-sub" id="jr-kpi-sl-man">SL 0 · BE 0 · Manual 0</div>
+          </div>
+          <div class="card" style="margin:0;">
+            <div class="kpi-label">Rata-rata Durasi &amp; R</div>
+            <div class="kpi-val" id="jr-kpi-dur">-</div>
+            <div class="kpi-sub" id="jr-kpi-rr">Avg Realized R: 0.00R</div>
+          </div>
+          <div class="card" style="margin:0;cursor:pointer;" onclick="filterUnreviewedJournals()" title="Klik untuk filter trade yang belum diisi reason">
+            <div class="kpi-label">Perlu Isi Reason</div>
+            <div class="kpi-val" id="jr-kpi-unreviewed">0</div>
+            <div class="kpi-sub">Klik untuk lengkapi catatan</div>
+          </div>
+        </div>
+
+        <section class="card">
+          <div class="journal-filters">
+            <input type="text" id="jr-search" placeholder="Cari ticket, setup, reason, bias, news..." style="flex:1;min-width:190px;" oninput="debounceLoadJournals()" />
+            <select id="jr-days" onchange="loadJournals(false)">
+              <option value="7">7 Hari</option>
+              <option value="30" selected>30 Hari</option>
+              <option value="90">90 Hari</option>
+              <option value="365">1 Tahun</option>
+              <option value="0">Semua Waktu</option>
+            </select>
+            <select id="jr-source" onchange="loadJournals(false)">
+              <option value="ALL">Semua Sumber</option>
+              <option value="AGENT">Agent (Bot)</option>
+              <option value="MANUAL">Manual Trader</option>
+            </select>
+            <select id="jr-outcome" onchange="loadJournals(false)">
+              <option value="ALL">Semua Aktual</option>
+              <option value="TP">TP</option>
+              <option value="SL+">SL+ (Profit Lock)</option>
+              <option value="BE">BE (Impasan)</option>
+              <option value="SL">SL (Loss)</option>
+              <option value="MANUAL">Manual Close</option>
+              <option value="OPEN">Masih Open</option>
+            </select>
+            <select id="jr-session" onchange="loadJournals(false)">
+              <option value="ALL">Semua Sesi</option>
+              <option value="Asia">Asia (Tokyo)</option>
+              <option value="London">London</option>
+              <option value="Overlap">London–NY Overlap</option>
+              <option value="New York">New York</option>
+              <option value="Sydney">Sydney / Late NY</option>
+            </select>
+            <label class="layer-toggle" style="margin:0;">
+              <input type="checkbox" id="jr-missing-only" onchange="loadJournals(false)" />
+              <span>Belum diisi reason</span>
+            </label>
+          </div>
+
+          <div class="scroll-box" style="max-height:560px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Waktu &amp; Sesi</th>
+                  <th>Order &amp; Sumber</th>
+                  <th>Entry / Close</th>
+                  <th>SL / TP</th>
+                  <th>Aktual &amp; PnL</th>
+                  <th>Durasi</th>
+                  <th>Bias &amp; News</th>
+                  <th>Setup &amp; Reason</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="journal-table-body">
+                <tr><td colspan="9" class="empty">Memuat data jurnaling trade...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
     </main>
+  </div>
+
+  <!-- MODAL EDIT / TAMBAH JURNAL TRADE -->
+  <div class="modal-backdrop" id="journal-modal">
+    <div class="modal-card" style="max-width:780px;">
+      <div class="modal-head">
+        <div>
+          <strong style="font-size:14.5px;" id="jr-modal-title">Edit Jurnal Trade</strong>
+          <div class="kpi-sub" id="jr-modal-sub">Lengkapi alasan entry, konteks market, hasil aktual (TP/SL/SL+), dan evaluasi pasca-trade.</div>
+        </div>
+        <button type="button" onclick="closeJournalModal()">Tutup</button>
+      </div>
+      <input type="hidden" id="jrf-id" value="" />
+      <div class="journal-form-grid">
+        <div class="journal-field">
+          <label for="jrf-source">Sumber Eksekusi</label>
+          <select id="jrf-source">
+            <option value="MANUAL">MANUAL</option>
+            <option value="AGENT">AGENT</option>
+          </select>
+        </div>
+        <div class="journal-field">
+          <label for="jrf-status">Status Trade</label>
+          <select id="jrf-status">
+            <option value="CLOSED">CLOSED</option>
+            <option value="OPEN">OPEN</option>
+          </select>
+        </div>
+        <div class="journal-field">
+          <label for="jrf-outcome">Aktual Outcome</label>
+          <select id="jrf-outcome">
+            <option value="TP">TP (Take Profit)</option>
+            <option value="SL+">SL+ (Trailing / BE+ Profit)</option>
+            <option value="BE">BE (Break Even)</option>
+            <option value="SL">SL (Stop Loss)</option>
+            <option value="MANUAL">MANUAL (Close Manual)</option>
+            <option value="OPEN">OPEN (Berjalan)</option>
+          </select>
+        </div>
+
+        <div class="journal-field">
+          <label for="jrf-symbol">Symbol</label>
+          <input type="text" id="jrf-symbol" value="XAUUSD" />
+        </div>
+        <div class="journal-field">
+          <label for="jrf-side">Arah (Side)</label>
+          <select id="jrf-side">
+            <option value="BUY">BUY</option>
+            <option value="SELL">SELL</option>
+          </select>
+        </div>
+        <div class="journal-field">
+          <label for="jrf-volume">Lot / Volume</label>
+          <input type="number" step="0.01" id="jrf-volume" value="0.01" />
+        </div>
+
+        <div class="journal-field">
+          <label for="jrf-entry">Harga Entry</label>
+          <input type="number" step="0.01" id="jrf-entry" placeholder="Misal: 3720.50" />
+        </div>
+        <div class="journal-field">
+          <label for="jrf-close">Harga Close</label>
+          <input type="number" step="0.01" id="jrf-close" placeholder="Kosong jika OPEN" />
+        </div>
+        <div class="journal-field">
+          <label for="jrf-pnl">Net PnL</label>
+          <input type="number" step="0.01" id="jrf-pnl" placeholder="Misal: 25.40 / -12.00" />
+        </div>
+
+        <div class="journal-field">
+          <label for="jrf-sl">Stop Loss (SL)</label>
+          <input type="number" step="0.01" id="jrf-sl" placeholder="Misal: 3717.00" />
+        </div>
+        <div class="journal-field">
+          <label for="jrf-tp">Take Profit (TP)</label>
+          <input type="number" step="0.01" id="jrf-tp" placeholder="Misal: 3728.00" />
+        </div>
+        <div class="journal-field">
+          <label for="jrf-duration">Durasi (detik)</label>
+          <input type="number" step="1" id="jrf-duration" placeholder="Auto dari open-close" />
+        </div>
+
+        <div class="journal-field">
+          <label for="jrf-session">Sesi Market</label>
+          <select id="jrf-session">
+            <option value="Asia (Tokyo)">Asia (Tokyo)</option>
+            <option value="London">London</option>
+            <option value="London–NY Overlap">London–NY Overlap</option>
+            <option value="New York">New York</option>
+            <option value="Sydney / Late NY">Sydney / Late NY</option>
+          </select>
+        </div>
+        <div class="journal-field">
+          <label for="jrf-bias">Bias Market (HTF/LTF)</label>
+          <input type="text" id="jrf-bias" placeholder="Misal: H1 BULLISH / M5 PULLBACK" />
+        </div>
+        <div class="journal-field">
+          <label for="jrf-news">Kondisi News</label>
+          <input type="text" id="jrf-news" placeholder="Misal: LOW · NEUTRAL / HIGH · CPI" />
+        </div>
+
+        <div class="journal-field">
+          <label for="jrf-setup">Setup / Strategi</label>
+          <input type="text" id="jrf-setup" placeholder="Misal: SMC OB+FVG / Manual SNR" />
+        </div>
+        <div class="journal-field">
+          <label for="jrf-emotion">Psikologi / Tag</label>
+          <select id="jrf-emotion">
+            <option value="">- Pilih Tag -</option>
+            <option value="A+ Setup">A+ Setup</option>
+            <option value="Disiplin">Disiplin</option>
+            <option value="Sabar">Sabar</option>
+            <option value="Early Exit">Early Exit</option>
+            <option value="FOMO">FOMO</option>
+            <option value="Overtrade">Overtrade</option>
+            <option value="Revenge">Revenge</option>
+          </select>
+        </div>
+        <div class="journal-field">
+          <label for="jrf-rating">Rating Eksekusi (1-5)</label>
+          <select id="jrf-rating">
+            <option value="0">Belum Dinilai</option>
+            <option value="5">5 / 5 — Eksekusi Sempurna</option>
+            <option value="4">4 / 5 — Baik &amp; Sesuai Plan</option>
+            <option value="3">3 / 5 — Cukup</option>
+            <option value="2">2 / 5 — Kurang Disiplin</option>
+            <option value="1">1 / 5 — Melanggar Plan</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="journal-field" style="margin-top:10px;">
+        <label for="jrf-reason">Alasan Entry (Entry Reason)</label>
+        <textarea id="jrf-reason" placeholder="Jelaskan alasan masuk posisi: struktur HTF, zona POI/SNR, konfirmasi candle, dan validasi risk-reward..."></textarea>
+      </div>
+      <div class="journal-field" style="margin-top:8px;">
+        <label for="jrf-notes">Catatan Exit &amp; Evaluasi (Pelajaran)</label>
+        <textarea id="jrf-notes" style="min-height:60px;" placeholder="Apakah exit sesuai plan? Apa yang bisa ditingkatkan untuk trade berikutnya?"></textarea>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;flex-wrap:wrap;">
+        <button type="button" class="danger" id="btn-jrf-delete" style="display:none;" onclick="deleteJournalModal()">Hapus Jurnal</button>
+        <div style="display:flex;gap:8px;margin-left:auto;">
+          <button type="button" onclick="closeJournalModal()">Batal</button>
+          <button type="button" class="primary" id="btn-jrf-save" onclick="saveJournalModal()">Simpan Jurnal</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- MODAL CATAT / EDIT EVENT NEWS (PREV / CONS / ACT) -->
@@ -2393,6 +2703,10 @@
       <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
       <span>Statistik</span>
     </button>
+    <button type="button" class="mobile-tab-btn" data-tab="journal" onclick="switchTab('journal', this)">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      <span>Jurnal</span>
+    </button>
   </nav>
 
   <div class="toast" id="toast"></div>
@@ -2518,6 +2832,8 @@
           loadStatistics(true);
           setTimeout(() => drawEquityCurve(), 60);
         }
+      } else if (tabName === "journal") {
+        loadJournals(true);
       }
     }
 
@@ -3751,6 +4067,12 @@
         tlBadge.title = `Total Trade Log Harian (${dailyStats.date}): ${dailyCount} (Exec: ${dailyStats.executed_count || 0}, Wait: ${dailyStats.wait_count || 0}, Reject: ${dailyStats.rejected_count || 0})`;
       }
       document.getElementById("badge-agents-count").textContent = latestAgents.length;
+      const jrBadge = document.getElementById("badge-journal-count");
+      if (jrBadge && data.journal_count !== undefined) {
+        jrBadge.textContent = Number(data.journal_count || 0);
+        const unrev = Number(data.journal_unreviewed || 0);
+        jrBadge.title = unrev > 0 ? `${data.journal_count} jurnal (${unrev} belum diisi reason)` : `${data.journal_count} jurnal tercatat`;
+      }
 
       // 1-line Alert Strip + Cooldown + Live Quote
       _renderReadinessBanner(data.readiness_notes || [], Boolean(data.news), cfg.symbol);
@@ -6952,6 +7274,301 @@
       }
     }
 
+    /* ================= TAB 6 (MANAGEMENT): JURNALING TRADE ================= */
+    let latestJournalEntries = [];
+    let latestJournalCurrency = "USD";
+    let journalInFlight = false;
+    let journalSearchTimer = null;
+
+    function debounceLoadJournals() {
+      clearTimeout(journalSearchTimer);
+      journalSearchTimer = setTimeout(() => loadJournals(false), 260);
+    }
+
+    function filterUnreviewedJournals() {
+      const cb = document.getElementById("jr-missing-only");
+      if (cb) {
+        cb.checked = !cb.checked;
+        loadJournals(false);
+      }
+    }
+
+    function _journalOutcomePill(outcome) {
+      const o = String(outcome || "MANUAL").toUpperCase();
+      if (o === "TP") return `<span class="pill green">TP</span>`;
+      if (o === "SL+") return `<span class="pill green">SL+</span>`;
+      if (o === "SL") return `<span class="pill red">SL</span>`;
+      if (o === "BE") return `<span class="pill">BE</span>`;
+      if (o === "OPEN") return `<span class="pill amber">OPEN</span>`;
+      return `<span class="pill amber">MANUAL</span>`;
+    }
+
+    async function loadJournals(doSync = true) {
+      if (journalInFlight) return;
+      journalInFlight = true;
+      try {
+        const days = document.getElementById("jr-days")?.value ?? "30";
+        const source = document.getElementById("jr-source")?.value ?? "ALL";
+        const outcome = document.getElementById("jr-outcome")?.value ?? "ALL";
+        const session = document.getElementById("jr-session")?.value ?? "ALL";
+        const missing = document.getElementById("jr-missing-only")?.checked ? "true" : "false";
+        const search = document.getElementById("jr-search")?.value?.trim() || "";
+        const qs = new URLSearchParams({
+          days, source, outcome, session, missing_reason: missing, search, sync: doSync ? "true" : "false",
+        });
+        const data = await apiFetch(`/api/journal?${qs.toString()}`);
+        latestJournalEntries = data.entries || [];
+        latestJournalCurrency = data.currency || accountCurrency || "USD";
+        _renderJournalView(data);
+      } catch (err) {
+        const tb = document.getElementById("journal-table-body");
+        if (tb) tb.innerHTML = `<tr><td colspan="9" class="empty">Gagal memuat jurnal: ${escapeHtml(err.message)}</td></tr>`;
+      } finally {
+        journalInFlight = false;
+      }
+    }
+
+    async function syncJournalsNow() {
+      const btn = document.getElementById("btn-jr-sync");
+      if (btn) btn.disabled = true;
+      try {
+        const days = document.getElementById("jr-days")?.value || "60";
+        const res = await apiFetch(`/api/journal/sync?days=${encodeURIComponent(Math.max(30, Number(days) || 60))}`, { method: "POST" });
+        showToast(res.mt5_connected ? `Sinkronisasi selesai (${res.synced} trade MT5/Agent diperbarui).` : `MT5 offline — ${res.synced} catatan lokal disinkronkan.`);
+        await loadJournals(false);
+      } catch (err) {
+        showToast("Gagal sync jurnal: " + err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function _renderJournalView(data) {
+      const sum = data.summary || {};
+      const cur = data.currency || latestJournalCurrency || "USD";
+      const badge = document.getElementById("jr-sync-badge");
+      if (badge) {
+        badge.textContent = data.mt5_connected ? "MT5 Auto-Sync Aktif" : "Mode Lokal (MT5 Offline)";
+        badge.className = `pill ${data.mt5_connected ? "green" : "amber"}`;
+      }
+      const navBadge = document.getElementById("badge-journal-count");
+      if (navBadge) navBadge.textContent = Number(sum.total || 0);
+
+      document.getElementById("jr-kpi-total").textContent = Number(sum.total || 0);
+      document.getElementById("jr-kpi-split").textContent = `Agent ${sum.agent_count || 0} · Manual ${sum.manual_count || 0} · Open ${sum.open_count || 0}`;
+
+      const pnlVal = Number(sum.net_pnl || 0);
+      const pnlEl = document.getElementById("jr-kpi-pnl");
+      pnlEl.textContent = `${pnlVal >= 0 ? "+" : "-"}${cur} ${Math.abs(pnlVal).toFixed(2)}`;
+      pnlEl.className = `kpi-val ${pnlVal > 0 ? "pos" : (pnlVal < 0 ? "neg" : "")}`;
+      document.getElementById("jr-kpi-wr").textContent = `WR ${Number(sum.win_rate_pct || 0).toFixed(1)}% (${sum.wins || 0}W / ${sum.losses || 0}L)`;
+
+      const oc = sum.outcome_counts || {};
+      document.getElementById("jr-kpi-tp-slp").textContent = `TP ${oc.TP || 0} · SL+ ${oc["SL+"] || 0}`;
+      document.getElementById("jr-kpi-sl-man").textContent = `SL ${oc.SL || 0} · BE ${oc.BE || 0} · Manual ${oc.MANUAL || 0}`;
+
+      document.getElementById("jr-kpi-dur").textContent = sum.avg_duration_label || "-";
+      const avgR = Number(sum.avg_rr_realized || 0);
+      document.getElementById("jr-kpi-rr").textContent = `Avg Realized R: ${avgR >= 0 ? "+" : ""}${avgR.toFixed(2)}R`;
+
+      const unrevEl = document.getElementById("jr-kpi-unreviewed");
+      unrevEl.textContent = Number(sum.unreviewed_count || 0);
+      unrevEl.className = `kpi-val ${Number(sum.unreviewed_count || 0) > 0 ? "warn" : "pos"}`;
+
+      const tb = document.getElementById("journal-table-body");
+      const rows = data.entries || [];
+      if (!rows.length) {
+        tb.innerHTML = `<tr><td colspan="9" class="empty">Belum ada catatan jurnal sesuai filter. Klik Sync MT5 atau + Catat Manual.</td></tr>`;
+        return;
+      }
+
+      tb.innerHTML = rows.map(e => {
+        const isBuy = String(e.side || "").toUpperCase() === "BUY";
+        const isAgent = String(e.source || "").toUpperCase() === "AGENT";
+        const pnl = e.net_pnl !== null && e.net_pnl !== undefined ? Number(e.net_pnl) : null;
+        const pnlCls = pnl === null ? "" : (pnl > 0 ? "pos" : (pnl < 0 ? "neg" : ""));
+        const pnlTxt = pnl === null ? "-" : `${pnl >= 0 ? "+" : "-"}${cur} ${Math.abs(pnl).toFixed(2)}`;
+        const entryTxt = e.entry_price ? Number(e.entry_price).toFixed(2) : "-";
+        const closeTxt = e.close_price ? Number(e.close_price).toFixed(2) : (e.status === "OPEN" ? "Live" : "-");
+        const slTxt = e.sl_price ? Number(e.sl_price).toFixed(2) : "-";
+        const tpTxt = e.tp_price ? Number(e.tp_price).toFixed(2) : "-";
+        const rrPlan = e.rr_planned ? `RR 1:${Number(e.rr_planned).toFixed(1)}` : "";
+        const rrReal = (e.rr_realized !== null && e.rr_realized !== undefined) ? `${Number(e.rr_realized) >= 0 ? "+" : ""}${Number(e.rr_realized).toFixed(2)}R` : "";
+        const openWib = e.opened_at_utc ? fmtTime(e.opened_at_utc) : "-";
+        const reasonClean = String(e.entry_reason || "").trim();
+        const notesClean = String(e.exit_notes || "").trim();
+        const reasonBlock = reasonClean
+          ? `<div style="color:var(--text-dim);">${escapeHtml(reasonClean.slice(0, 110))}${reasonClean.length > 110 ? "…" : ""}</div>`
+          : `<button type="button" class="journal-reason-empty" onclick="event.stopPropagation();openJournalModal('${escapeHtml(e.journal_id)}')">Isi Reason Manual</button>`;
+        const tagsLine = [
+          e.setup_name ? `<span class="pill" style="font-size:10px;padding:1px 6px;">${escapeHtml(e.setup_name)}</span>` : "",
+          e.emotion_tag ? `<span class="pill amber" style="font-size:10px;padding:1px 6px;">${escapeHtml(e.emotion_tag)}</span>` : "",
+          e.rating > 0 ? `<span class="mono" style="font-size:10px;color:var(--amber);">${e.rating}/5</span>` : "",
+        ].filter(Boolean).join(" ");
+
+        return `<tr style="cursor:pointer;" onclick="openJournalModal('${escapeHtml(e.journal_id)}')">
+          <td>
+            <div class="mono" style="font-size:11px;color:var(--text);">${escapeHtml(openWib)}</div>
+            <div style="font-size:10.5px;color:var(--muted);margin-top:2px;">${escapeHtml(e.market_session || "-")}</div>
+          </td>
+          <td>
+            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+              <span class="pill ${isBuy ? "green" : "red"}">${escapeHtml(e.side)}</span>
+              <span class="pill ${isAgent ? "" : "amber"}">${isAgent ? "AGENT" : "MANUAL"}</span>
+            </div>
+            <div class="mono" style="font-size:10.5px;color:var(--muted);margin-top:3px;">${escapeHtml(e.symbol)} · ${Number(e.volume || 0).toFixed(2)} lot${e.ticket ? ` · #${e.ticket}` : ""}</div>
+          </td>
+          <td class="mono">
+            <div>In: <b>${entryTxt}</b></div>
+            <div style="color:var(--muted);font-size:11px;">Out: ${closeTxt}</div>
+          </td>
+          <td class="mono">
+            <div style="color:var(--red);font-size:11px;">SL: ${slTxt}</div>
+            <div style="color:var(--green);font-size:11px;">TP: ${tpTxt}</div>
+            ${rrPlan ? `<div style="color:var(--muted);font-size:10px;">${rrPlan}</div>` : ""}
+          </td>
+          <td>
+            <div style="display:flex;align-items:center;gap:5px;">
+              ${_journalOutcomePill(e.actual_outcome)}
+              ${rrReal ? `<span class="mono" style="font-size:10.5px;color:var(--muted);">${rrReal}</span>` : ""}
+            </div>
+            <div class="mono ${pnlCls}" style="font-weight:600;margin-top:3px;">${pnlTxt}</div>
+          </td>
+          <td class="mono" style="font-size:11.5px;color:var(--text-dim);">${escapeHtml(e.duration_label || "-")}</td>
+          <td style="max-width:170px;white-space:normal;">
+            <div style="font-size:11px;color:var(--text);">${escapeHtml(e.market_bias || "-")}</div>
+            <div style="font-size:10.5px;color:var(--muted);margin-top:2px;">${escapeHtml(e.news_condition || "-")}</div>
+          </td>
+          <td class="journal-reason-cell">
+            ${tagsLine ? `<div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin-bottom:4px;">${tagsLine}</div>` : ""}
+            ${reasonBlock}
+            ${notesClean ? `<div style="font-size:10.5px;color:var(--muted);margin-top:2px;">Eval: ${escapeHtml(notesClean.slice(0, 75))}${notesClean.length > 75 ? "…" : ""}</div>` : ""}
+          </td>
+          <td>
+            <button type="button" style="padding:3px 9px;font-size:11px;" onclick="event.stopPropagation();openJournalModal('${escapeHtml(e.journal_id)}')">Edit</button>
+          </td>
+        </tr>`;
+      }).join("");
+    }
+
+    function openJournalModal(journalId) {
+      const modal = document.getElementById("journal-modal");
+      const entry = journalId ? latestJournalEntries.find(x => x.journal_id === journalId) : null;
+      document.getElementById("jrf-id").value = entry ? entry.journal_id : "";
+      document.getElementById("jr-modal-title").textContent = entry
+        ? `Edit Jurnal Trade ${entry.ticket ? `#${entry.ticket}` : entry.journal_id}`
+        : "Catat Jurnal Trade Manual";
+      document.getElementById("jr-modal-sub").textContent = entry
+        ? `${entry.source === "AGENT" ? "Dieksekusi oleh Agent" : "Eksekusi Manual MT5"} · Perubahan manual kamu akan tersimpan permanen dan tidak ditimpa saat Sync.`
+        : "Catat order manual beserta harga entry, close, SL, TP, aktual outcome, bias, kondisi news, dan alasan entry.";
+
+      const ovSmc = latestOverview && latestOverview.smc_state ? latestOverview.smc_state : {};
+      const defaultBias = ovSmc.h1_bias ? `H1 ${ovSmc.h1_bias} / M5 ${ovSmc.m5_bias || "NEUTRAL"}` : "";
+      const ovNews = latestOverview && latestOverview.news ? `${latestOverview.news.risk_level} · ${latestOverview.news.macro_bias}` : "LOW · NEUTRAL";
+
+      document.getElementById("jrf-source").value = entry ? (entry.source || "MANUAL") : "MANUAL";
+      document.getElementById("jrf-status").value = entry ? (entry.status || "CLOSED") : "CLOSED";
+      document.getElementById("jrf-outcome").value = entry ? (entry.actual_outcome || "MANUAL") : "TP";
+      document.getElementById("jrf-symbol").value = entry ? (entry.symbol || "XAUUSD") : (latestOverview?.symbol || "XAUUSD");
+      document.getElementById("jrf-side").value = entry ? (entry.side || "BUY") : "BUY";
+      document.getElementById("jrf-volume").value = entry ? (entry.volume ?? 0.01) : 0.01;
+      document.getElementById("jrf-entry").value = entry && entry.entry_price !== null ? entry.entry_price : "";
+      document.getElementById("jrf-close").value = entry && entry.close_price !== null ? entry.close_price : "";
+      document.getElementById("jrf-pnl").value = entry && entry.net_pnl !== null ? entry.net_pnl : "";
+      document.getElementById("jrf-sl").value = entry && entry.sl_price !== null ? entry.sl_price : "";
+      document.getElementById("jrf-tp").value = entry && entry.tp_price !== null ? entry.tp_price : "";
+      document.getElementById("jrf-duration").value = entry && entry.duration_seconds !== null ? Math.round(entry.duration_seconds) : "";
+      document.getElementById("jrf-session").value = entry && entry.market_session ? entry.market_session : "London–NY Overlap";
+      document.getElementById("jrf-bias").value = entry ? (entry.market_bias || "") : defaultBias;
+      document.getElementById("jrf-news").value = entry ? (entry.news_condition || "") : ovNews;
+      document.getElementById("jrf-setup").value = entry ? (entry.setup_name || "") : "Manual Setup";
+      document.getElementById("jrf-emotion").value = entry ? (entry.emotion_tag || "") : "";
+      document.getElementById("jrf-rating").value = entry ? String(entry.rating || 0) : "0";
+      document.getElementById("jrf-reason").value = entry ? (entry.entry_reason || "") : "";
+      document.getElementById("jrf-notes").value = entry ? (entry.exit_notes || "") : "";
+
+      document.getElementById("btn-jrf-delete").style.display = entry ? "inline-flex" : "none";
+      modal.classList.add("open");
+      if (entry && !entry.entry_reason) {
+        setTimeout(() => document.getElementById("jrf-reason").focus(), 80);
+      }
+    }
+
+    function closeJournalModal() {
+      document.getElementById("journal-modal").classList.remove("open");
+    }
+
+    async function saveJournalModal() {
+      const btn = document.getElementById("btn-jrf-save");
+      const jid = document.getElementById("jrf-id").value.trim();
+      const numOrNull = (id) => {
+        const v = document.getElementById(id).value;
+        return v === "" || v === null ? null : Number(v);
+      };
+      const payload = {
+        source: document.getElementById("jrf-source").value,
+        status: document.getElementById("jrf-status").value,
+        actual_outcome: document.getElementById("jrf-outcome").value,
+        symbol: document.getElementById("jrf-symbol").value.trim() || "XAUUSD",
+        side: document.getElementById("jrf-side").value,
+        volume: Number(document.getElementById("jrf-volume").value || 0.01),
+        entry_price: numOrNull("jrf-entry"),
+        close_price: numOrNull("jrf-close"),
+        net_pnl: numOrNull("jrf-pnl"),
+        sl_price: numOrNull("jrf-sl"),
+        tp_price: numOrNull("jrf-tp"),
+        duration_seconds: numOrNull("jrf-duration"),
+        market_session: document.getElementById("jrf-session").value,
+        market_bias: document.getElementById("jrf-bias").value.trim(),
+        news_condition: document.getElementById("jrf-news").value.trim(),
+        setup_name: document.getElementById("jrf-setup").value.trim(),
+        emotion_tag: document.getElementById("jrf-emotion").value,
+        rating: Number(document.getElementById("jrf-rating").value || 0),
+        entry_reason: document.getElementById("jrf-reason").value.trim(),
+        exit_notes: document.getElementById("jrf-notes").value.trim(),
+      };
+      btn.disabled = true;
+      btn.textContent = "Menyimpan...";
+      try {
+        if (jid) {
+          await apiFetch(`/api/journal/${encodeURIComponent(jid)}`, { method: "PUT", body: JSON.stringify(payload) });
+          showToast("Perubahan jurnal trade tersimpan.");
+        } else {
+          await apiFetch("/api/journal", { method: "POST", body: JSON.stringify(payload) });
+          showToast("Jurnal trade manual berhasil dicatat.");
+        }
+        closeJournalModal();
+        await loadJournals(false);
+      } catch (err) {
+        showToast("Gagal menyimpan jurnal: " + err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Simpan Jurnal";
+      }
+    }
+
+    async function deleteJournalModal() {
+      const jid = document.getElementById("jrf-id").value.trim();
+      if (!jid || !confirm("Hapus catatan jurnal trade ini?")) return;
+      try {
+        await apiFetch(`/api/journal/${encodeURIComponent(jid)}`, { method: "DELETE" });
+        showToast("Jurnal trade dihapus.");
+        closeJournalModal();
+        await loadJournals(false);
+      } catch (err) {
+        showToast("Gagal menghapus jurnal: " + err.message, true);
+      }
+    }
+
+    function exportJournalCsv() {
+      const days = document.getElementById("jr-days")?.value ?? "90";
+      const source = document.getElementById("jr-source")?.value ?? "ALL";
+      const outcome = document.getElementById("jr-outcome")?.value ?? "ALL";
+      const session = document.getElementById("jr-session")?.value ?? "ALL";
+      const qs = new URLSearchParams({ days, source, outcome, session });
+      window.open(`/api/journal/export.csv?${qs.toString()}`, "_blank");
+    }
+
     initBacktestControls();
     loadAuthStatus();
     loadOverview();
@@ -6966,7 +7583,10 @@
         if (document.getElementById("sub-stats-news").classList.contains("active")) loadNewsStatistics();
         else loadStatistics();
       }
-    }, 3000);
+      if (document.getElementById("tab-journal").classList.contains("active") && !document.getElementById("journal-modal").classList.contains("open")) {
+        loadJournals(true);
+      }
+    }, 5000);
     setInterval(() => {
       if (document.getElementById("tab-dashboard").classList.contains("active")) {
         if (document.getElementById("sub-dash-live").classList.contains("active")) loadMarketChart();

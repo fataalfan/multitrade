@@ -231,6 +231,30 @@ class SMCScalpingEngine:
                 hold_seconds=hold_secs,
                 exit_reason=reason,
             )
+            try:
+                self.storage.upsert_auto_journal_entry(
+                    {
+                        "ticket": ticket,
+                        "symbol": self.settings.symbol,
+                        "side": str(row.get("side") or "BUY"),
+                        "source": "AGENT",
+                        "status": "CLOSED",
+                        "volume": float(row.get("volume") or 0.0),
+                        "entry_price": float(row.get("entry_price") or 0.0),
+                        "close_price": close_price,
+                        "sl_price": float(row.get("initial_sl") or 0.0),
+                        "tp_price": float(row.get("tp") or 0.0),
+                        "net_pnl": net_pnl,
+                        "opened_at_utc": str(row.get("opened_at_utc") or ""),
+                        "closed_at_utc": now_utc.isoformat(),
+                        "duration_seconds": round(hold_secs, 1),
+                        "exit_reason": reason,
+                        "be_locked": bool(int(row.get("be_locked") or 0) == 1),
+                        "setup_name": str(row.get("strategy_category") or "smc").upper(),
+                    }
+                )
+            except Exception:
+                pass
             if reason == "SL_HIT":
                 try:
                     from agents.meta_brain_agent import MetaBrainAgent
@@ -1074,6 +1098,33 @@ class SMCScalpingEngine:
                 tp=tp_price,
                 opened_at_utc=now.isoformat(),
             )
+            try:
+                news_lbl = (
+                    f"{latest_news.risk_level} · {latest_news.macro_bias}"
+                    if latest_news
+                    else "LOW · NEUTRAL"
+                )
+                self.storage.upsert_auto_journal_entry(
+                    {
+                        "ticket": execution.ticket,
+                        "symbol": spec.name,
+                        "side": side,
+                        "source": "AGENT",
+                        "status": "OPEN",
+                        "volume": lot_size,
+                        "entry_price": float(execution.price or ref_price),
+                        "sl_price": sl_price,
+                        "tp_price": tp_price,
+                        "opened_at_utc": now.isoformat(),
+                        "market_bias": f"H1 {self._h1_struct.bias} / M5 {self._m5_struct.bias}",
+                        "news_condition": news_lbl,
+                        "setup_name": f"SmartLayering ({mode})",
+                        "entry_reason": f"[Smart Layering] {plan['reason']}",
+                        "comment": f"LAYER{plan['layer_num']}_{mode[:4]}",
+                    }
+                )
+            except Exception:
+                pass
             if is_runner_layer:
                 self._save_ticket_profile(execution.ticket, self._build_runner_ticket_profile(r_prof))
 
@@ -1642,6 +1693,34 @@ class SMCScalpingEngine:
             )
             if horizon == "RUNNER":
                 self._save_ticket_profile(execution.ticket, self._build_runner_ticket_profile(r_prof))
+            try:
+                j_news = self.storage.get_latest_news()
+                news_lbl = (
+                    f"{j_news.risk_level} · {j_news.macro_bias}"
+                    if j_news
+                    else "LOW · NEUTRAL"
+                )
+                self.storage.upsert_auto_journal_entry(
+                    {
+                        "ticket": execution.ticket,
+                        "symbol": spec.name,
+                        "side": trig.side,
+                        "source": "AGENT",
+                        "status": "OPEN",
+                        "volume": primary_lot,
+                        "entry_price": float(execution.price or ref_price),
+                        "sl_price": sl_price,
+                        "tp_price": tp_price,
+                        "opened_at_utc": now.isoformat(),
+                        "market_bias": f"H1 {self._h1_struct.bias} / M5 {self._m5_struct.bias}",
+                        "news_condition": news_lbl,
+                        "setup_name": f"{trig.category_name}{' (Runner)' if horizon == 'RUNNER' else ''}",
+                        "entry_reason": f"[{trig.category_name}] {trig.reason}",
+                        "comment": f"{order_prefix}{trig.zone_id[-14:]}",
+                    }
+                )
+            except Exception:
+                pass
 
         if can_dual_runner and (execution.executed or execution.dry_run):
             r_sl_dist, _, r_sl_px, r_tp_px = self._runner_sl_tp(

@@ -992,6 +992,143 @@ class MT5Bridge:
             )
         return sorted(records, key=lambda r: r.time_utc, reverse=True)
 
+    def get_journal_history(
+        self, days: int = 30, all_symbols: bool = False
+    ) -> list[dict[str, Any]]:
+        """Pair MT5 IN and OUT deals by position_id for complete Trade Journaling (entry, close, SL, TP, duration, reason)."""
+        cli = self.client
+        now = datetime.now(timezone.utc)
+        start = now - timedelta(days=days)
+        end = now + timedelta(days=2)
+        offset = self.get_broker_utc_offset_seconds()
+        deals = cli.history_deals_get(start, end) or []
+
+        # Optionally index historical orders by position_id to recover initial SL / TP
+        orders_by_pos: dict[int, list[Any]] = {}
+        try:
+            hist_orders = cli.history_orders_get(start, end) or []
+            for o in hist_orders:
+                pid = int(getattr(o, "position_id", 0) or 0)
+                if pid > 0:
+                    orders_by_pos.setdefault(pid, []).append(o)
+        except Exception:
+            pass
+
+        entry_in = int(getattr(cli, "DEAL_ENTRY_IN", 0))
+        entry_out = int(getattr(cli, "DEAL_ENTRY_OUT", 1))
+        entry_inout = int(getattr(cli, "DEAL_ENTRY_INOUT", 2))
+        entry_out_by = int(getattr(cli, "DEAL_ENTRY_OUT_BY", 3))
+        type_buy = int(getattr(cli, "DEAL_TYPE_BUY", 0))
+        type_sell = int(getattr(cli, "DEAL_TYPE_SELL", 1))
+        reason_sl = int(getattr(cli, "DEAL_REASON_SL", 4))
+        reason_tp = int(getattr(cli, "DEAL_REASON_TP", 5))
+        reason_so = int(getattr(cli, "DEAL_REASON_SO", 6))
+        reason_expert = int(getattr(cli, "DEAL_REASON_EXPERT", 3))
+
+        in_deals: dict[int, Any] = {}
+        out_deals: dict[int, list[Any]] = {}
+        for deal in deals:
+            dtype = int(getattr(deal, "type", -1))
+            if dtype not in (type_buy, type_sell):
+                continue
+            sym = str(getattr(deal, "symbol", "") or "")
+            if not all_symbols and self.symbol and sym != self.symbol:
+                continue
+            d_entry = int(getattr(deal, "entry", -1))
+            pid = int(getattr(deal, "position_id", 0) or getattr(deal, "order", 0) or getattr(deal, "ticket", 0))
+            if pid <= 0:
+                continue
+            if d_entry == entry_in:
+                in_deals[pid] = deal
+            elif d_entry in (entry_out, entry_inout, entry_out_by):
+                out_deals.setdefault(pid, []).append(deal)
+
+        results: list[dict[str, Any]] = []
+        for pid, outs in out_deals.items():
+            outs_sorted = sorted(outs, key=lambda d: int(getattr(d, "time", 0)))
+            last_out = outs_sorted[-1]
+            in_d = in_deals.get(pid)
+
+            symbol = str(getattr(last_out, "symbol", "") or (getattr(in_d, "symbol", "") if in_d else "") or self.symbol)
+            if in_d is not None:
+                side = "BUY" if int(getattr(in_d, "type", 0)) == type_buy else "SELL"
+                entry_price = float(getattr(in_d, "price", 0.0) or 0.0)
+                open_ts = int(getattr(in_d, "time", 0) or 0)
+            else:
+                # OUT deal side is opposite of the original position side
+                side = "SELL" if int(getattr(last_out, "type", 0)) == type_buy else "BUY"
+                entry_price = 0.0
+                open_ts = int(getattr(last_out, "time", 0) or 0)
+
+            close_ts = int(getattr(last_out, "time", 0) or 0)
+            close_price = float(getattr(last_out, "price", 0.0) or 0.0)
+            total_vol = round(sum(float(getattr(d, "volume", 0.0) or 0.0) for d in outs_sorted), 4)
+            net_pnl = round(
+                sum(
+                    float(getattr(d, "profit", 0.0) or 0.0)
+                    + float(getattr(d, "swap", 0.0) or 0.0)
+                    + float(getattr(d, "commission", 0.0) or 0.0)
+                    for d in outs_sorted
+                ),
+                2,
+            )
+            magic_in = int(getattr(in_d, "magic", 0) or 0) if in_d is not None else 0
+            magic_out = int(getattr(last_out, "magic", 0) or 0)
+            is_bot = (magic_in == self.settings.mt5_magic) or (magic_out == self.settings.mt5_magic)
+
+            sl_px = float(getattr(last_out, "sl", 0.0) or 0.0)
+            tp_px = float(getattr(last_out, "tp", 0.0) or 0.0)
+            if (sl_px <= 0 or tp_px <= 0) and pid in orders_by_pos:
+                for o in orders_by_pos[pid]:
+                    o_sl = float(getattr(o, "sl", 0.0) or 0.0)
+                    o_tp = float(getattr(o, "tp", 0.0) or 0.0)
+                    if sl_px <= 0 and o_sl > 0:
+                        sl_px = o_sl
+                    if tp_px <= 0 and o_tp > 0:
+                        tp_px = o_tp
+
+            raw_reason = int(getattr(last_out, "reason", -1))
+            if raw_reason == reason_tp:
+                close_code = "TP"
+            elif raw_reason == reason_sl:
+                close_code = "SL"
+            elif raw_reason == reason_so:
+                close_code = "SO"
+            elif raw_reason == reason_expert:
+                close_code = "EXPERT"
+            else:
+                close_code = "MANUAL"
+
+            in_cmt = str(getattr(in_d, "comment", "") or "").strip() if in_d is not None else ""
+            out_cmt = str(getattr(last_out, "comment", "") or "").strip()
+            combined_cmt = " | ".join(c for c in (in_cmt, out_cmt) if c and c != in_cmt) if (in_cmt and out_cmt and out_cmt != in_cmt) else (out_cmt or in_cmt)
+
+            opened_iso = datetime.fromtimestamp(max(0, open_ts - offset), tz=timezone.utc).isoformat()
+            closed_iso = datetime.fromtimestamp(max(0, close_ts - offset), tz=timezone.utc).isoformat()
+            dur_sec = max(0.0, float(close_ts - open_ts)) if (in_d is not None and close_ts >= open_ts) else None
+
+            results.append(
+                {
+                    "ticket": pid,
+                    "symbol": symbol,
+                    "side": side,
+                    "volume": total_vol,
+                    "entry_price": entry_price if entry_price > 0 else None,
+                    "close_price": close_price if close_price > 0 else None,
+                    "sl_price": sl_px if sl_px > 0 else None,
+                    "tp_price": tp_px if tp_px > 0 else None,
+                    "net_pnl": net_pnl,
+                    "opened_at_utc": opened_iso,
+                    "closed_at_utc": closed_iso,
+                    "duration_seconds": dur_sec,
+                    "magic": magic_in or magic_out,
+                    "is_bot": is_bot,
+                    "close_reason_code": close_code,
+                    "comment": combined_cmt,
+                }
+            )
+        return sorted(results, key=lambda r: str(r["opened_at_utc"]), reverse=True)
+
     def get_balance_operations(self, days: int = 365) -> list[dict[str, Any]]:
         """Fetch Deposit and Withdrawal balance deals (DEAL_TYPE_BALANCE) from MT5 history."""
         cli = self.client

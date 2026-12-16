@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import csv
 import hashlib
 import hmac
+import io
 import math
 import secrets
 import shutil
@@ -51,6 +53,13 @@ from cost_governor import CostGovernor, install_usage_sink
 from decision_gatekeeper import _compute_tf_atr_ema21
 from gemini_client import GeminiStructuredClient, llm_agent, resolve_provider_and_base_url
 from indicators import compute_ema_series
+from journal import (
+    build_journal_summary,
+    classify_actual_outcome,
+    classify_market_session,
+    format_duration_id,
+    parse_utc_iso,
+)
 from mt5_bridge import MT5Bridge
 from orchestrator import TradingOrchestrator
 from pattern_detectors import collect_chart_overlays
@@ -222,6 +231,59 @@ class GuardrailsUpdateRequest(BaseModel):
     gatekeeper_retrace_ttl_bars: Optional[int] = None
     gatekeeper_conflict_margin: Optional[float] = None
     gatekeeper_min_confluence_score: Optional[float] = None
+
+
+class JournalEntryCreateRequest(BaseModel):
+    ticket: Optional[int] = None
+    symbol: str = Field(default="XAUUSD", min_length=2, max_length=32)
+    side: str = Field(default="BUY", min_length=3, max_length=8)
+    source: str = Field(default="MANUAL", min_length=4, max_length=12)
+    status: str = Field(default="CLOSED", min_length=4, max_length=12)
+    volume: float = Field(default=0.01, ge=0.0)
+    entry_price: Optional[float] = None
+    close_price: Optional[float] = None
+    sl_price: Optional[float] = None
+    tp_price: Optional[float] = None
+    actual_outcome: str = Field(default="MANUAL", max_length=16)
+    net_pnl: Optional[float] = None
+    opened_at_utc: Optional[str] = None
+    closed_at_utc: Optional[str] = None
+    duration_seconds: Optional[float] = None
+    market_bias: str = Field(default="", max_length=160)
+    news_condition: str = Field(default="", max_length=200)
+    market_session: str = Field(default="", max_length=64)
+    setup_name: str = Field(default="", max_length=120)
+    entry_reason: str = Field(default="", max_length=2000)
+    exit_notes: str = Field(default="", max_length=2000)
+    emotion_tag: str = Field(default="", max_length=64)
+    rating: int = Field(default=0, ge=0, le=5)
+    comment: str = Field(default="", max_length=240)
+
+
+class JournalEntryUpdateRequest(BaseModel):
+    symbol: Optional[str] = Field(default=None, max_length=32)
+    side: Optional[str] = Field(default=None, max_length=8)
+    source: Optional[str] = Field(default=None, max_length=12)
+    status: Optional[str] = Field(default=None, max_length=12)
+    volume: Optional[float] = None
+    entry_price: Optional[float] = None
+    close_price: Optional[float] = None
+    sl_price: Optional[float] = None
+    tp_price: Optional[float] = None
+    actual_outcome: Optional[str] = Field(default=None, max_length=16)
+    net_pnl: Optional[float] = None
+    opened_at_utc: Optional[str] = None
+    closed_at_utc: Optional[str] = None
+    duration_seconds: Optional[float] = None
+    market_bias: Optional[str] = Field(default=None, max_length=160)
+    news_condition: Optional[str] = Field(default=None, max_length=200)
+    market_session: Optional[str] = Field(default=None, max_length=64)
+    setup_name: Optional[str] = Field(default=None, max_length=120)
+    entry_reason: Optional[str] = Field(default=None, max_length=2000)
+    exit_notes: Optional[str] = Field(default=None, max_length=2000)
+    emotion_tag: Optional[str] = Field(default=None, max_length=64)
+    rating: Optional[int] = Field(default=None, ge=0, le=5)
+    comment: Optional[str] = Field(default=None, max_length=240)
 
 
 _SESSION_COOKIE_NAME = "mt5_session"
@@ -1106,6 +1168,10 @@ def create_app(
             else rcfg.mt5_symbol
         ) or rcfg.mt5_symbol
 
+        journal_all = storage.list_journal_entries(limit=500)
+        journal_unreviewed = sum(
+            1 for j in journal_all if not str(j.get("entry_reason") or "").strip()
+        )
         return {
             "server_now_utc": now_utc.isoformat(),
             "symbol": resolved_symbol,
@@ -1113,6 +1179,8 @@ def create_app(
             "is_cent": is_cent,
             "account_type": account_type,
             "trading_mode": trading_mode,
+            "journal_count": len(journal_all),
+            "journal_unreviewed": journal_unreviewed,
             "paused": paused,
             "in_session": in_session,
             "max_daily_loss_pct": rcfg.max_daily_loss_pct,
@@ -2680,6 +2748,421 @@ def create_app(
                 "development", "ACTIVE", "Siap riset mandiri", last_output=f"Error: {str(exc)[:140]}"
             )
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    # ---- MANAGEMENT: TRADE JOURNALING (AUTO-SYNC AGENT & MANUAL + EDITABLE) ----
+
+    def _sync_trade_journals(days: int = 60) -> dict[str, Any]:
+        """Auto-sync open & closed trades from MT5 + local scalp_trades/cycle_runs into trade_journals."""
+        now_utc = datetime.now(timezone.utc)
+        rcfg = _runtime_cfg()
+        smc_state = storage.get_smc_state() or {}
+        h1_b = str(smc_state.get("h1_bias") or "NEUTRAL").upper()
+        m5_b = str(smc_state.get("m5_bias") or "NEUTRAL").upper()
+        live_bias = f"H1 {h1_b} / M5 {m5_b}" if (h1_b != "NEUTRAL" or m5_b != "NEUTRAL") else ""
+        latest_news = storage.get_latest_news()
+        live_news_lbl = (
+            f"{latest_news.risk_level} · {latest_news.macro_bias}"
+            + (" (Blackout)" if latest_news.block_new_trades else "")
+            if latest_news
+            else "LOW · NEUTRAL"
+        )
+        scalp_map = storage.get_scalp_trades_map(limit=600)
+        recent_cycles = storage.get_recent_cycles(limit=250)
+        cycle_by_ticket: dict[int, dict[str, Any]] = {}
+        for cyc in recent_cycles:
+            exe = cyc.get("execution") if isinstance(cyc.get("execution"), dict) else {}
+            tkt = exe.get("ticket")
+            if tkt:
+                try:
+                    cycle_by_ticket[int(tkt)] = cyc
+                except (TypeError, ValueError):
+                    pass
+
+        news_events = storage.list_news_events(
+            start_utc=(now_utc - timedelta(days=max(days, 30))).isoformat(),
+            end_utc=(now_utc + timedelta(days=2)).isoformat(),
+            limit=400,
+        )
+
+        def _news_context_for_time(ts_iso: Optional[str]) -> str:
+            dt = parse_utc_iso(ts_iso)
+            if dt is not None:
+                near: list[str] = []
+                for ev in news_events:
+                    ev_dt = parse_utc_iso(ev.get("event_time_utc"))
+                    if ev_dt and abs((dt - ev_dt).total_seconds()) <= 7200:
+                        cat = str(ev.get("category") or ev.get("title") or "NEWS")
+                        act = str(ev.get("actual") or "").strip()
+                        near.append(f"{cat} ({act})" if act else cat)
+                if near:
+                    return f"HIGH · {', '.join(near[:2])}"
+                if (now_utc - dt).total_seconds() <= 6 * 3600:
+                    return live_news_lbl
+            return "Normal / No High News"
+
+        synced_count = 0
+        mt5_connected = False
+        currency = "USD"
+        active_open_tickets: set[int] = set()
+        valid_cat_ids = {str(c.get("id") or "") for c in skill_mgr.list_categories()}
+
+        # 1. Sync from live MT5 (open positions + paired closed history for BOTH Agent and Manual orders)
+        bridge = mk_bridge(rcfg)
+        try:
+            bridge.connect()
+            mt5_connected = True
+            try:
+                acc_info = bridge.get_account_info() or {}
+                currency = str(acc_info.get("currency") or "USD").upper()
+            except Exception:
+                currency = "USD"
+
+            open_positions = bridge.get_open_positions(magic_only=False) or []
+            for pos in open_positions:
+                tkt = int(pos.get("ticket") or 0)
+                if tkt <= 0:
+                    continue
+                active_open_tickets.add(tkt)
+                sc = scalp_map.get(tkt)
+                cyc = cycle_by_ticket.get(tkt)
+                sig = (cyc.get("signal") if isinstance(cyc, dict) and isinstance(cyc.get("signal"), dict) else {})
+                is_bot = bool(pos.get("is_bot")) or (sc is not None) or (cyc is not None)
+                opened_iso = str(pos.get("time_utc") or (sc.get("opened_at_utc") if sc else "") or now_utc.isoformat())
+                dt_o = parse_utc_iso(opened_iso)
+                dur = max(0.0, (now_utc - dt_o).total_seconds()) if dt_o else 0.0
+                cmt = str(pos.get("comment") or "")
+                inferred_cat = (
+                    str(sc.get("strategy_category") or "").upper()
+                    if sc
+                    else (
+                        str(sig.get("setup_name") or "")
+                        or (
+                            _infer_category_from_comment(cmt, valid_cat_ids, default_id="manual").upper()
+                            if is_bot
+                            else "Manual Trade"
+                        )
+                    )
+                )
+                reason_txt = ""
+                if is_bot:
+                    reason_txt = str(sig.get("reasoning") or sig.get("m1_trigger") or (f"Eksekusi otomatis Agent ({inferred_cat})" if sc else cmt))
+                bias_txt = (
+                    f"H1 {sig.get('h1_bias')} / {sig.get('m5_structure')}"
+                    if sig.get("h1_bias")
+                    else live_bias
+                )
+                storage.upsert_auto_journal_entry(
+                    {
+                        "ticket": tkt,
+                        "symbol": str(pos.get("symbol") or rcfg.mt5_symbol),
+                        "side": str(pos.get("type") or "BUY").upper(),
+                        "source": "AGENT" if is_bot else "MANUAL",
+                        "status": "OPEN",
+                        "volume": float(pos.get("volume") or 0.0),
+                        "entry_price": float(pos.get("price_open") or 0.0),
+                        "close_price": float(pos.get("price_current") or 0.0) or None,
+                        "sl_price": float(pos.get("sl") or 0.0) or (float(sc["initial_sl"]) if (sc and sc.get("initial_sl")) else None),
+                        "tp_price": float(pos.get("tp") or 0.0) or (float(sc["tp"]) if (sc and sc.get("tp")) else None),
+                        "actual_outcome": "OPEN",
+                        "net_pnl": round(float(pos.get("profit") or 0.0) + float(pos.get("swap") or 0.0), 2),
+                        "opened_at_utc": opened_iso,
+                        "duration_seconds": round(dur, 1),
+                        "market_bias": bias_txt,
+                        "news_condition": _news_context_for_time(opened_iso),
+                        "market_session": classify_market_session(opened_iso),
+                        "setup_name": inferred_cat,
+                        "entry_reason": reason_txt,
+                        "comment": cmt,
+                    }
+                )
+                synced_count += 1
+
+            # Closed history: prefer paired IN/OUT `get_journal_history`, fallback to `get_closed_trades`
+            closed_items: list[dict[str, Any]] = []
+            if hasattr(bridge, "get_journal_history"):
+                closed_items = bridge.get_journal_history(days=days, all_symbols=True) or []
+            else:
+                for ct in bridge.get_closed_trades(days=days, magic_only=False, all_symbols=True) or []:
+                    closed_items.append(
+                        {
+                            "ticket": int(ct.order_id or ct.ticket),
+                            "symbol": ct.symbol,
+                            "side": ct.side,
+                            "volume": ct.volume,
+                            "entry_price": None,
+                            "close_price": ct.price,
+                            "sl_price": None,
+                            "tp_price": None,
+                            "net_pnl": ct.net_pnl,
+                            "opened_at_utc": ct.time_utc,
+                            "closed_at_utc": ct.time_utc,
+                            "duration_seconds": None,
+                            "is_bot": False,
+                            "close_reason_code": None,
+                            "comment": ct.comment,
+                        }
+                    )
+
+            for item in closed_items:
+                tkt = int(item.get("ticket") or 0)
+                if tkt <= 0:
+                    continue
+                sc = scalp_map.get(tkt)
+                cyc = cycle_by_ticket.get(tkt)
+                sig = (cyc.get("signal") if isinstance(cyc, dict) and isinstance(cyc.get("signal"), dict) else {})
+                cmt = str(item.get("comment") or "")
+                inferred_from_cmt = _infer_category_from_comment(cmt, valid_cat_ids, default_id="manual")
+                is_bot = (
+                    bool(item.get("is_bot"))
+                    or (sc is not None)
+                    or (cyc is not None)
+                    or inferred_from_cmt not in ("", "unknown", "manual")
+                )
+                opened_iso = str((sc.get("opened_at_utc") if sc else "") or item.get("opened_at_utc") or now_utc.isoformat())
+                closed_iso = str(item.get("closed_at_utc") or (sc.get("closed_at_utc") if sc else "") or opened_iso)
+                dur = item.get("duration_seconds")
+                if dur is None and sc and sc.get("hold_seconds") is not None:
+                    dur = float(sc["hold_seconds"])
+                entry_px = item.get("entry_price") or (float(sc["entry_price"]) if (sc and sc.get("entry_price")) else (sig.get("entry_price") or None))
+                sl_px = item.get("sl_price") or (float(sc["initial_sl"]) if (sc and sc.get("initial_sl")) else (sig.get("stop_loss") or None))
+                tp_px = item.get("tp_price") or (float(sc["tp"]) if (sc and sc.get("tp")) else (sig.get("take_profit") or None))
+                setup_lbl = (
+                    str(sc.get("strategy_category") or "").upper()
+                    if sc
+                    else (
+                        str(sig.get("setup_name") or "")
+                        or (inferred_from_cmt.upper() if (is_bot and inferred_from_cmt not in ("", "unknown")) else "Manual Trade")
+                    )
+                )
+                reason_txt = ""
+                if is_bot:
+                    reason_txt = str(
+                        sig.get("reasoning")
+                        or sig.get("m1_trigger")
+                        or (f"Eksekusi otomatis Agent ({setup_lbl})" if (sc or is_bot) else "")
+                    )
+                bias_txt = (
+                    f"H1 {sig.get('h1_bias')} / {sig.get('m5_structure')}"
+                    if sig.get("h1_bias")
+                    else (live_bias if (parse_utc_iso(opened_iso) and (now_utc - parse_utc_iso(opened_iso)).total_seconds() <= 6 * 3600) else "")
+                )
+                storage.upsert_auto_journal_entry(
+                    {
+                        "ticket": tkt,
+                        "symbol": str(item.get("symbol") or rcfg.mt5_symbol),
+                        "side": str((sc.get("side") if sc else "") or item.get("side") or "BUY").upper(),
+                        "source": "AGENT" if is_bot else "MANUAL",
+                        "status": "CLOSED",
+                        "volume": float(item.get("volume") or (sc.get("volume") if sc else 0.0) or 0.0),
+                        "entry_price": float(entry_px) if entry_px else None,
+                        "close_price": float(item["close_price"]) if item.get("close_price") else None,
+                        "sl_price": float(sl_px) if sl_px else None,
+                        "tp_price": float(tp_px) if tp_px else None,
+                        "net_pnl": float(item["net_pnl"]) if item.get("net_pnl") is not None else None,
+                        "opened_at_utc": opened_iso,
+                        "closed_at_utc": closed_iso,
+                        "duration_seconds": float(dur) if dur is not None else None,
+                        "exit_reason": (sc.get("exit_reason") if sc else None),
+                        "close_reason_code": item.get("close_reason_code"),
+                        "be_locked": bool(sc and int(sc.get("be_locked") or 0) == 1),
+                        "market_bias": bias_txt,
+                        "news_condition": _news_context_for_time(opened_iso),
+                        "market_session": classify_market_session(opened_iso),
+                        "setup_name": setup_lbl,
+                        "entry_reason": reason_txt,
+                        "comment": cmt,
+                    }
+                )
+                synced_count += 1
+        except Exception:
+            mt5_connected = False
+        finally:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
+
+        # 2. Also ensure local scalp_trades (Agent executions) exist in trade_journals even if MT5 is offline
+        for tkt, sc in scalp_map.items():
+            if tkt in active_open_tickets:
+                continue
+            cyc = cycle_by_ticket.get(tkt)
+            sig = (cyc.get("signal") if isinstance(cyc, dict) and isinstance(cyc.get("signal"), dict) else {})
+            st = str(sc.get("status") or "OPEN").upper()
+            opened_iso = str(sc.get("opened_at_utc") or now_utc.isoformat())
+            setup_lbl = str(sc.get("strategy_category") or "smc").upper()
+            storage.upsert_auto_journal_entry(
+                {
+                    "ticket": tkt,
+                    "symbol": rcfg.mt5_symbol,
+                    "side": str(sc.get("side") or "BUY").upper(),
+                    "source": "AGENT",
+                    "status": st,
+                    "volume": float(sc.get("volume") or 0.0),
+                    "entry_price": float(sc.get("entry_price") or 0.0) or None,
+                    "close_price": float(sc.get("close_price") or 0.0) or None,
+                    "sl_price": float(sc.get("initial_sl") or 0.0) or None,
+                    "tp_price": float(sc.get("tp") or 0.0) or None,
+                    "net_pnl": float(sc["net_pnl"]) if sc.get("net_pnl") is not None else None,
+                    "opened_at_utc": opened_iso,
+                    "closed_at_utc": sc.get("closed_at_utc"),
+                    "duration_seconds": float(sc["hold_seconds"]) if sc.get("hold_seconds") is not None else None,
+                    "exit_reason": sc.get("exit_reason"),
+                    "be_locked": bool(int(sc.get("be_locked") or 0) == 1),
+                    "market_bias": (
+                        f"H1 {sig.get('h1_bias')} / {sig.get('m5_structure')}"
+                        if sig.get("h1_bias")
+                        else live_bias
+                    ),
+                    "news_condition": _news_context_for_time(opened_iso),
+                    "market_session": classify_market_session(opened_iso),
+                    "setup_name": setup_lbl,
+                    "entry_reason": str(sig.get("reasoning") or sig.get("m1_trigger") or f"Eksekusi otomatis Agent ({setup_lbl})"),
+                }
+            )
+            synced_count += 1
+
+        if not mt5_connected:
+            pnl_snap = storage.get_latest_pnl()
+            if pnl_snap and pnl_snap.currency:
+                currency = str(pnl_snap.currency).upper()
+
+        return {
+            "synced": synced_count,
+            "mt5_connected": mt5_connected,
+            "currency": currency,
+        }
+
+    @app.get("/api/journal", dependencies=[Depends(verify_token)])
+    def get_trade_journals(
+        days: int = Query(default=30, ge=0, le=365),
+        source: str = Query(default="ALL"),
+        outcome: str = Query(default="ALL"),
+        session: str = Query(default="ALL"),
+        status: str = Query(default="ALL"),
+        missing_reason: bool = Query(default=False),
+        search: str = Query(default=""),
+        sync: bool = Query(default=True),
+        limit: int = Query(default=300, ge=10, le=1000),
+    ) -> dict[str, object]:
+        sync_meta = {"synced": 0, "mt5_connected": False, "currency": "USD"}
+        if sync:
+            sync_meta = _sync_trade_journals(days=max(days or 60, 30))
+        else:
+            pnl_snap = storage.get_latest_pnl()
+            if pnl_snap and pnl_snap.currency:
+                sync_meta["currency"] = str(pnl_snap.currency).upper()
+
+        entries = storage.list_journal_entries(
+            days=days if days > 0 else None,
+            source=source if source.upper() != "ALL" else None,
+            outcome=outcome if outcome.upper() != "ALL" else None,
+            session=session if session.upper() != "ALL" else None,
+            status=status if status.upper() != "ALL" else None,
+            missing_reason_only=missing_reason,
+            search=search or None,
+            limit=limit,
+        )
+        now_utc = datetime.now(timezone.utc)
+        for e in entries:
+            if str(e.get("status") or "").upper() == "OPEN":
+                dt_o = parse_utc_iso(e.get("opened_at_utc"))
+                if dt_o:
+                    e["duration_seconds"] = round(max(0.0, (now_utc - dt_o).total_seconds()), 1)
+            e["duration_label"] = format_duration_id(e.get("duration_seconds"))
+
+        summary = build_journal_summary(entries)
+        return {
+            "entries": entries,
+            "summary": summary,
+            "currency": sync_meta["currency"],
+            "mt5_connected": sync_meta["mt5_connected"],
+            "synced": sync_meta["synced"],
+        }
+
+    @app.post("/api/journal/sync", dependencies=[Depends(verify_token)])
+    def sync_trade_journals_endpoint(days: int = Query(default=60, ge=1, le=365)) -> dict[str, object]:
+        meta = _sync_trade_journals(days=days)
+        entries = storage.list_journal_entries(limit=300)
+        return {"ok": True, **meta, "total_journals": len(entries)}
+
+    @app.post("/api/journal", dependencies=[Depends(verify_token)])
+    def create_journal_entry_endpoint(req: JournalEntryCreateRequest) -> dict[str, object]:
+        created = storage.create_manual_journal_entry(req.model_dump())
+        created["duration_label"] = format_duration_id(created.get("duration_seconds"))
+        return {"ok": True, "entry": created}
+
+    @app.put("/api/journal/{journal_id}", dependencies=[Depends(verify_token)])
+    def update_journal_entry_endpoint(journal_id: str, req: JournalEntryUpdateRequest) -> dict[str, object]:
+        payload = {k: v for k, v in req.model_dump().items() if v is not None}
+        updated = storage.update_journal_entry(journal_id, payload)
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Jurnal '{journal_id}' tidak ditemukan.")
+        updated["duration_label"] = format_duration_id(updated.get("duration_seconds"))
+        return {"ok": True, "entry": updated}
+
+    @app.delete("/api/journal/{journal_id}", dependencies=[Depends(verify_token)])
+    def delete_journal_entry_endpoint(journal_id: str) -> dict[str, object]:
+        deleted = storage.delete_journal_entry(journal_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Jurnal '{journal_id}' tidak ditemukan.")
+        return {"ok": True}
+
+    @app.get("/api/journal/export.csv", dependencies=[Depends(verify_token)])
+    def export_journal_csv(
+        days: int = Query(default=90, ge=0, le=365),
+        source: str = Query(default="ALL"),
+        outcome: str = Query(default="ALL"),
+        session: str = Query(default="ALL"),
+    ) -> Response:
+        entries = storage.list_journal_entries(
+            days=days if days > 0 else None,
+            source=source if source.upper() != "ALL" else None,
+            outcome=outcome if outcome.upper() != "ALL" else None,
+            session=session if session.upper() != "ALL" else None,
+            limit=1000,
+        )
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "Journal ID", "Ticket", "Opened UTC", "Closed UTC", "Durasi", "Sesi Market",
+            "Sumber", "Symbol", "Side", "Lot", "Entry", "Close", "SL", "TP",
+            "Aktual", "Net PnL", "R:R Plan", "R:R Real", "Bias Market", "Kondisi News",
+            "Setup", "Alasan Entry", "Catatan Exit", "Psikologi", "Rating",
+        ])
+        for e in entries:
+            writer.writerow([
+                e.get("journal_id", ""),
+                e.get("ticket", ""),
+                e.get("opened_at_utc", ""),
+                e.get("closed_at_utc", ""),
+                format_duration_id(e.get("duration_seconds")),
+                e.get("market_session", ""),
+                e.get("source", ""),
+                e.get("symbol", ""),
+                e.get("side", ""),
+                e.get("volume", ""),
+                e.get("entry_price", ""),
+                e.get("close_price", ""),
+                e.get("sl_price", ""),
+                e.get("tp_price", ""),
+                e.get("actual_outcome", ""),
+                e.get("net_pnl", ""),
+                e.get("rr_planned", ""),
+                e.get("rr_realized", ""),
+                e.get("market_bias", ""),
+                e.get("news_condition", ""),
+                e.get("setup_name", ""),
+                e.get("entry_reason", ""),
+                e.get("exit_notes", ""),
+                e.get("emotion_tag", ""),
+                e.get("rating", 0),
+            ])
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="multitrade_journal.csv"'},
+        )
 
     @app.websocket("/ws/ticks")
     async def ws_ticks(websocket: WebSocket) -> None:
