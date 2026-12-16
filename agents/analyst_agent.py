@@ -21,7 +21,8 @@ Analytical role rules:
 4. Target Risk-to-Reward >= {min_rr:.2f} whenever structure supports it (and always >= 1.2).
 5. For BUY: entry_price = current Ask, stop_loss < entry_price, take_profit > entry_price.
 6. For SELL: entry_price = current Bid, stop_loss > entry_price, take_profit < entry_price.
-7. Respect Stop Loss placement logic based on structure and ATR (never ridiculously tight < $1.50 on Gold)."""
+7. Respect Stop Loss placement logic based on structure and ATR (never ridiculously tight < $1.50 on Gold).
+8. Always return non-null strings for `setup_name` (use 'NO_SETUP' when action='WAIT'), `m5_structure`, `m1_trigger`, and `reasoning`."""
 
 STRICT_ADDON = (
     "\n6. STRICT EXECUTION RULES is currently ENABLED: validate H4 macro bias (EMA 50/200 & ATR filter) -> "

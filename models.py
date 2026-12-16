@@ -63,6 +63,29 @@ class NewsAssessment(BaseModel):
         description="Concise summary of current macro/gold catalysts and why risk_level was chosen."
     )
 
+    @field_validator("risk_level", mode="before")
+    @classmethod
+    def _coerce_risk_level(cls, value: Any) -> str:
+        s = str(value or "LOW").strip().upper()
+        return s if s in ("LOW", "MEDIUM", "HIGH", "BLACKOUT") else "LOW"
+
+    @field_validator("macro_bias", mode="before")
+    @classmethod
+    def _coerce_macro_bias(cls, value: Any) -> str:
+        s = str(value or "NEUTRAL").strip().upper()
+        if s in ("BULLISH", "BUY", "UP"):
+            return "BULLISH"
+        if s in ("BEARISH", "SELL", "DOWN"):
+            return "BEARISH"
+        return "NEUTRAL"
+
+    @field_validator("sources_summary", mode="before")
+    @classmethod
+    def _coerce_sources_summary(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return value if isinstance(value, str) else str(value)
+
     @field_validator("upcoming_events", mode="before")
     @classmethod
     def _coerce_upcoming_events(cls, value: Any) -> list[str]:
@@ -105,15 +128,18 @@ class TradeSignal(BaseModel):
     """Structured output from the Market Analyst Agent."""
 
     action: Literal["BUY", "SELL", "WAIT"] = Field(
-        description="Trading decision. Choose WAIT unless H1, M5, and M1 align clearly."
+        default="WAIT",
+        description="Trading decision. Choose WAIT unless H1, M5, and M1 align clearly.",
     )
     confidence: float = Field(
+        default=0.0,
         ge=0.0,
         le=1.0,
         description="Confidence score from 0.0 to 1.0.",
     )
     setup_name: str = Field(
-        description="Short name of the setup from the active skill, e.g. 'H1_Trend_M5_Pullback_M1_Rejection'."
+        default="NO_SETUP",
+        description="Short name of the setup from the active skill, e.g. 'H1_Trend_M5_Pullback_M1_Rejection' (use 'NO_SETUP' when WAIT, never null).",
     )
     entry_price: Optional[float] = Field(
         default=None,
@@ -127,10 +153,69 @@ class TradeSignal(BaseModel):
         default=None,
         description="Proposed Take Profit price level (null if WAIT).",
     )
-    h1_bias: Literal["BULLISH", "BEARISH", "NEUTRAL"]
-    m5_structure: str = Field(description="Brief assessment of M5 structure/pullback.")
-    m1_trigger: str = Field(description="Brief assessment of M1 entry trigger.")
-    reasoning: str = Field(description="Concise explanation referencing H1, M5, M1, and news context.")
+    h1_bias: Literal["BULLISH", "BEARISH", "NEUTRAL"] = "NEUTRAL"
+    m5_structure: str = Field(default="", description="Brief assessment of M5 structure/pullback.")
+    m1_trigger: str = Field(default="", description="Brief assessment of M1 entry trigger.")
+    reasoning: str = Field(default="", description="Concise explanation referencing H1, M5, M1, and news context.")
+
+    @field_validator("action", mode="before")
+    @classmethod
+    def _coerce_action(cls, value: Any) -> str:
+        s = str(value or "WAIT").strip().upper()
+        return s if s in ("BUY", "SELL", "WAIT") else "WAIT"
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _coerce_confidence(cls, value: Any) -> float:
+        if value in (None, ""):
+            return 0.0
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return 0.0
+        if 1.0 < v <= 100.0:
+            v = v / 100.0
+        return max(0.0, min(1.0, v))
+
+    @field_validator("setup_name", mode="before")
+    @classmethod
+    def _coerce_setup_name(cls, value: Any) -> str:
+        if value is None:
+            return "NO_SETUP"
+        s = str(value).strip()
+        return s if s else "NO_SETUP"
+
+    @field_validator("h1_bias", mode="before")
+    @classmethod
+    def _coerce_h1_bias(cls, value: Any) -> str:
+        s = str(value or "NEUTRAL").strip().upper()
+        if s in ("BULLISH", "BUY", "UP", "UPTREND"):
+            return "BULLISH"
+        if s in ("BEARISH", "SELL", "DOWN", "DOWNTREND"):
+            return "BEARISH"
+        return "NEUTRAL"
+
+    @field_validator("m5_structure", "m1_trigger", "reasoning", mode="before")
+    @classmethod
+    def _coerce_text_fields(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (list, tuple)):
+            return "; ".join(str(x) for x in value if x not in (None, ""))
+        return str(value)
+
+    @field_validator("entry_price", "stop_loss", "take_profit", mode="before")
+    @classmethod
+    def _coerce_opt_prices(cls, value: Any) -> Optional[float]:
+        if value in (None, "", "null", "None"):
+            return None
+        try:
+            v = float(value)
+            return v if v > 0 else None
+        except (TypeError, ValueError):
+            return None
 
 
 class RiskDecision(BaseModel):
@@ -218,5 +303,24 @@ class SkillProposal(BaseModel):
         description="Optional suggested tuning notes for .env risk/session parameters (human must apply).",
     )
     expected_impact: str = Field(
-        description="Expected effect on win rate, drawdown, or trade frequency."
+        default="",
+        description="Expected effect on win rate, drawdown, or trade frequency.",
     )
+
+    @field_validator("diagnosis", "hypothesis", "proposed_skill_markdown", "expected_impact", mode="before")
+    @classmethod
+    def _coerce_proposal_text(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return value if isinstance(value, str) else str(value)
+
+    @field_validator("suggested_parameter_notes", mode="before")
+    @classmethod
+    def _coerce_param_notes(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value.strip()] if value.strip() else []
+        if isinstance(value, (list, tuple)):
+            return [str(x).strip() for x in value if x not in (None, "")]
+        return [str(value)]

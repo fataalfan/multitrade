@@ -333,6 +333,34 @@ class TestNewsStatisticsAPI(unittest.TestCase):
             ],
         )
 
+    def test_trade_signal_coerces_null_setup_and_llm_quirks(self) -> None:
+        from models import TradeSignal
+
+        sig = TradeSignal.model_validate(
+            {
+                "action": "wait",
+                "confidence": 72,
+                "setup_name": None,
+                "entry_price": "null",
+                "stop_loss": "",
+                "take_profit": 0,
+                "h1_bias": "RANGING",
+                "m5_structure": None,
+                "m1_trigger": None,
+                "reasoning": None,
+            }
+        )
+        self.assertEqual(sig.action, "WAIT")
+        self.assertAlmostEqual(sig.confidence, 0.72, places=2)
+        self.assertEqual(sig.setup_name, "NO_SETUP")
+        self.assertIsNone(sig.entry_price)
+        self.assertIsNone(sig.stop_loss)
+        self.assertIsNone(sig.take_profit)
+        self.assertEqual(sig.h1_bias, "NEUTRAL")
+        self.assertEqual(sig.m5_structure, "")
+        self.assertEqual(sig.m1_trigger, "")
+        self.assertEqual(sig.reasoning, "")
+
 
 if __name__ == "__main__":
     unittest.main()
