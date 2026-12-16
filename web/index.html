@@ -2852,14 +2852,6 @@
       if (subId === "stats-news") loadNewsStatistics(true);
     }
 
-    (function restoreTab() {
-      const saved = localStorage.getItem("mt5_active_tab");
-      if (saved && document.getElementById(`tab-${saved}`)) {
-        const btn = document.querySelector(`.nav-btn[data-tab="${saved}"]`);
-        if (btn) switchTab(saved, btn);
-      }
-    })();
-
     function escapeHtml(str) {
       return String(str ?? "")
         .replace(/&/g, "&amp;")
@@ -3683,18 +3675,33 @@
     }
 
     async function apiFetch(url, opts = {}) {
-      const res = await fetch(url, { ...opts, headers: { ...getHeaders(), ...(opts.headers || {}) } });
-      if (res.status === 401) {
-        if (window.__passwordLoginEnabled) {
-          window.location.href = "/";
-          throw new Error("Sesi login berakhir (401).");
+      const timeoutMs = Number(opts.timeoutMs || 15000);
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl && timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        const fetchOpts = { ...opts, headers: { ...getHeaders(), ...(opts.headers || {}) } };
+        if (ctrl && !fetchOpts.signal) fetchOpts.signal = ctrl.signal;
+        delete fetchOpts.timeoutMs;
+        const res = await fetch(url, fetchOpts);
+        if (res.status === 401) {
+          if (window.__passwordLoginEnabled) {
+            window.location.href = "/";
+            throw new Error("Sesi login berakhir (401).");
+          }
+          document.getElementById("token-bar").style.display = "flex";
+          throw new Error("Token dashboard diperlukan (401).");
         }
-        document.getElementById("token-bar").style.display = "flex";
-        throw new Error("Token dashboard diperlukan (401).");
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        return data;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          throw new Error(`Request timeout (${Math.round(timeoutMs / 1000)}s): ${url}`);
+        }
+        throw err;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-      return data;
     }
 
     function fmtMoney(v, withSign = false) {
@@ -7581,6 +7588,15 @@
     }
 
     initBacktestControls();
+    (function restoreTab() {
+      try {
+        const saved = localStorage.getItem("mt5_active_tab");
+        if (saved && document.getElementById(`tab-${saved}`)) {
+          const btn = document.querySelector(`.nav-btn[data-tab="${saved}"]`);
+          if (btn) switchTab(saved, btn);
+        }
+      } catch (_) {}
+    })();
     loadAuthStatus();
     loadOverview();
     loadMarketChart();

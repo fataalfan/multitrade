@@ -242,7 +242,7 @@ class _RemoteRatesList(list):
 class _RPyCMT5Client:
     """Thread-safe JSON-over-RPyC client speaking to Windows Python + MetaTrader5 inside Wine."""
 
-    def __init__(self, host: str, port: int = 8001, timeout: int = 25) -> None:
+    def __init__(self, host: str, port: int = 8001, timeout: int = 10) -> None:
         if rpyc is None:
             raise RuntimeError("Package 'rpyc' belum terinstall untuk koneksi MT5 Linux.")
         self.host = host
@@ -281,9 +281,12 @@ class _RPyCMT5Client:
                     conn = self._ensure_conn()
                     fn = conn.namespace[fn_name]
                     return fn(*args)
-                except Exception:
+                except TimeoutError:
                     self._close_conn()
-                    if attempt == 1:
+                    raise
+                except Exception as exc:
+                    self._close_conn()
+                    if attempt == 1 or "timed out" in str(exc).lower():
                         raise
 
     def __getattr__(self, name: str) -> Any:
@@ -447,9 +450,12 @@ class MT5Bridge:
             pass
         return self._broker_offset_sec if self._broker_offset_sec is not None else 7200
 
-    def connect(self) -> None:
+    def connect(self, lock_timeout: float = 5.0) -> None:
         """Initialize connection to the local MT5 terminal or remote Linux RPyC bridge."""
-        with _MT5_CONNECT_LOCK:
+        acquired = _MT5_CONNECT_LOCK.acquire(timeout=max(0.5, float(lock_timeout)))
+        if not acquired:
+            raise TimeoutError("Terminal MT5 sedang sibuk memproses koneksi/login lain.")
+        try:
             cli = self.client
 
             base_kwargs: dict[str, Any] = {}
@@ -535,6 +541,8 @@ class MT5Bridge:
             self._connected = True
             self._enforce_demo_guardrail()
             self._resolved_symbol = self._resolve_symbol(self.settings.mt5_symbol)
+        finally:
+            _MT5_CONNECT_LOCK.release()
 
     def shutdown(self) -> None:
         if self._connected:

@@ -373,25 +373,37 @@ def _build_period_buckets(
     }
 
 
-def _read_mt5_live(
+def _run_with_timeout(fn: Callable[[], Any], timeout_sec: float, timeout_msg: str) -> Any:
+    """Execute a blocking bridge call in a daemon thread so stalled MT5/RPyC never hangs HTTP handlers."""
+    result_box: dict[str, Any] = {}
+    err_box: dict[str, BaseException] = {}
+    done = threading.Event()
+
+    def _target() -> None:
+        try:
+            result_box["value"] = fn()
+        except BaseException as exc:
+            err_box["exc"] = exc
+        finally:
+            done.set()
+
+    t = threading.Thread(target=_target, daemon=True)
+    t.start()
+    if not done.wait(timeout=max(0.5, float(timeout_sec))):
+        raise TimeoutError(timeout_msg)
+    if "exc" in err_box:
+        raise err_box["exc"]
+    return result_box.get("value")
+
+
+def _read_mt5_live_sync(
     cfg: Settings,
     bridge_factory: Callable[[Settings], Any],
     storage: Optional[BotStorage] = None,
     *,
     light: bool = False,
     closed_cache: Optional[dict[str, Any]] = None,
-    switch_in_progress: Optional[threading.Event] = None,
 ) -> dict[str, Any]:
-    if switch_in_progress is not None and switch_in_progress.is_set():
-        return {
-            "connected": False,
-            "error": "Sedang berpindah akun MT5...",
-            "account": None,
-            "open_positions": [],
-            "closed_trades": [],
-            "live_pnl": None,
-            "market": None,
-        }
     bridge = bridge_factory(cfg)
     try:
         bridge.connect()
@@ -526,6 +538,46 @@ def _read_mt5_live(
             "live_pnl": live_pnl,
             "market": market_info,
         }
+    finally:
+        try:
+            bridge.shutdown()
+        except Exception:
+            pass
+
+
+def _read_mt5_live(
+    cfg: Settings,
+    bridge_factory: Callable[[Settings], Any],
+    storage: Optional[BotStorage] = None,
+    *,
+    light: bool = False,
+    closed_cache: Optional[dict[str, Any]] = None,
+    switch_in_progress: Optional[threading.Event] = None,
+    timeout_sec: float = 5.0,
+) -> dict[str, Any]:
+    if switch_in_progress is not None and switch_in_progress.is_set():
+        return {
+            "connected": False,
+            "error": "Sedang berpindah akun MT5...",
+            "account": None,
+            "open_positions": [],
+            "closed_trades": [],
+            "live_pnl": None,
+            "market": None,
+        }
+
+    try:
+        return _run_with_timeout(
+            lambda: _read_mt5_live_sync(
+                cfg,
+                bridge_factory,
+                storage,
+                light=light,
+                closed_cache=closed_cache,
+            ),
+            timeout_sec=timeout_sec,
+            timeout_msg=f"Koneksi MT5 timeout (>{timeout_sec:.0f}s) — dashboard tetap dimuat dari cache.",
+        )
     except Exception as exc:
         return {
             "connected": False,
@@ -536,11 +588,6 @@ def _read_mt5_live(
             "live_pnl": None,
             "market": None,
         }
-    finally:
-        try:
-            bridge.shutdown()
-        except Exception:
-            pass
 
 
 def _compute_scheduler_status(heartbeat_iso: Optional[str]) -> dict[str, Any]:
@@ -1714,21 +1761,30 @@ def create_app(
         if timeframe not in {"M1", "M5", "M15", "H1", "H4"}:
             raise HTTPException(status_code=400, detail="Timeframe harus M1, M5, M15, H1, atau H4.")
 
-        bridge = mk_bridge(_runtime_cfg())
+        def _fetch_chart_mt5() -> tuple[Any, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+            bridge = mk_bridge(_runtime_cfg())
+            try:
+                bridge.connect()
+                spec = bridge.get_symbol_spec()
+                tick = bridge.get_tick(spec)
+                fetch_bars = bars + (160 if timeframe == "H4" else 30)
+                raw_rates = bridge.get_rates(timeframe, bars=fetch_bars)
+                open_positions = bridge.get_open_positions(magic_only=False)
+                return spec, tick, raw_rates, open_positions
+            finally:
+                try:
+                    bridge.shutdown()
+                except Exception:
+                    pass
+
         try:
-            bridge.connect()
-            spec = bridge.get_symbol_spec()
-            tick = bridge.get_tick(spec)
-            fetch_bars = bars + (160 if timeframe == "H4" else 30)
-            raw_rates = bridge.get_rates(timeframe, bars=fetch_bars)
-            open_positions = bridge.get_open_positions(magic_only=False)
+            spec, tick, raw_rates, open_positions = _run_with_timeout(
+                _fetch_chart_mt5,
+                timeout_sec=5.5,
+                timeout_msg="Chart MT5 timeout (>5.5s).",
+            )
         except Exception as exc:
             return {"connected": False, "error": str(exc), "timeframe": timeframe}
-        finally:
-            try:
-                bridge.shutdown()
-            except Exception:
-                pass
 
         visible = raw_rates[-bars:]
         closes = [float(r["close"]) for r in raw_rates]

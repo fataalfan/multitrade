@@ -20,6 +20,19 @@ from models import (
 )
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """Close SQLite connection deterministically when exiting a ``with`` block."""
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            try:
+                self.close()
+            except Exception:
+                pass
+
+
 class BotStorage:
     """Lightweight SQLite store for audit logs, PnL curve, and skill evolution."""
 
@@ -29,7 +42,7 @@ class BotStorage:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10.0)
+        conn = sqlite3.connect(self.db_path, timeout=10.0, factory=_ClosingConnection)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA busy_timeout=5000;")

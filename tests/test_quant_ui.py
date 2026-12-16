@@ -484,6 +484,51 @@ class TestQuantDarkUIRedesign(unittest.TestCase):
             ):
                 self.assertIn(marker, html)
 
+    def test_restore_tab_after_let_declarations_and_mt5_timeout_resilience(self) -> None:
+        import time
+        from web_app import _read_mt5_live
+
+        html = (Path(__file__).resolve().parent.parent / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("AbortController", html)
+        # restoreTab MUST execute after all module-level `let` declarations (prevents journalInFlight TDZ crash)
+        pos_journal_let = html.find("let journalInFlight = false;")
+        pos_restore_tab = html.find("(function restoreTab()")
+        self.assertGreater(pos_journal_let, 0)
+        self.assertGreater(pos_restore_tab, pos_journal_let)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = Settings(
+                base_dir=root,
+                data_dir=root / "data",
+                db_path=root / "data" / "timeout.db",
+                skills_dir=root / "skills",
+                active_skill_path=root / "skills" / "xauusd_h1_m5_m1_active.md",
+                proposals_dir=root / "skills" / "proposals",
+                backups_dir=root / "skills" / "backups",
+                web_dir=Path(__file__).resolve().parent.parent / "web",
+                gemini_api_key="",
+            )
+            settings.ensure_dirs()
+            settings.active_skill_path.write_text("# Active\n", encoding="utf-8")
+
+            class _HangingBridge:
+                def __init__(self, _cfg: Any) -> None:
+                    pass
+
+                def connect(self) -> None:
+                    time.sleep(2.5)
+
+                def shutdown(self) -> None:
+                    pass
+
+            t0 = time.monotonic()
+            res = _read_mt5_live(settings, _HangingBridge, timeout_sec=0.5)
+            elapsed = time.monotonic() - t0
+            self.assertFalse(res["connected"])
+            self.assertIn("timeout", str(res["error"]).lower())
+            self.assertLess(elapsed, 1.8)
+
 
 if __name__ == "__main__":
     unittest.main()
