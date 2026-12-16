@@ -7359,7 +7359,18 @@
 
       const pnlVal = Number(sum.net_pnl || 0);
       const pnlEl = document.getElementById("jr-kpi-pnl");
-      pnlEl.textContent = `${pnlVal >= 0 ? "+" : "-"}${cur} ${Math.abs(pnlVal).toFixed(2)}`;
+      const fmtJrMoney = (v) => {
+        if (v === null || v === undefined || Number.isNaN(Number(v))) return "-";
+        if (cur === accountCurrency && typeof fmtMoney === "function") return fmtMoney(v, true);
+        const n = Number(v);
+        const sign = n > 0 ? "+" : (n < 0 ? "-" : "");
+        const absN = Math.abs(n);
+        if (cur === "IDR") {
+          return `${sign}Rp ${absN.toLocaleString("id-ID", { minimumFractionDigits: 0, maximumFractionDigits: Number.isInteger(absN) ? 0 : 2 })}`;
+        }
+        return `${sign}${cur} ${absN.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      };
+      pnlEl.textContent = fmtJrMoney(pnlVal);
       pnlEl.className = `kpi-val ${pnlVal > 0 ? "pos" : (pnlVal < 0 ? "neg" : "")}`;
       document.getElementById("jr-kpi-wr").textContent = `WR ${Number(sum.win_rate_pct || 0).toFixed(1)}% (${sum.wins || 0}W / ${sum.losses || 0}L)`;
 
@@ -7387,14 +7398,14 @@
         const isAgent = String(e.source || "").toUpperCase() === "AGENT";
         const pnl = e.net_pnl !== null && e.net_pnl !== undefined ? Number(e.net_pnl) : null;
         const pnlCls = pnl === null ? "" : (pnl > 0 ? "pos" : (pnl < 0 ? "neg" : ""));
-        const pnlTxt = pnl === null ? "-" : `${pnl >= 0 ? "+" : "-"}${cur} ${Math.abs(pnl).toFixed(2)}`;
+        const pnlTxt = pnl === null ? "-" : fmtJrMoney(pnl);
         const entryTxt = e.entry_price ? Number(e.entry_price).toFixed(2) : "-";
         const closeTxt = e.close_price ? Number(e.close_price).toFixed(2) : (e.status === "OPEN" ? "Live" : "-");
         const slTxt = e.sl_price ? Number(e.sl_price).toFixed(2) : "-";
         const tpTxt = e.tp_price ? Number(e.tp_price).toFixed(2) : "-";
         const rrPlan = e.rr_planned ? `RR 1:${Number(e.rr_planned).toFixed(1)}` : "";
         const rrReal = (e.rr_realized !== null && e.rr_realized !== undefined) ? `${Number(e.rr_realized) >= 0 ? "+" : ""}${Number(e.rr_realized).toFixed(2)}R` : "";
-        const openWib = e.opened_at_utc ? fmtTime(e.opened_at_utc) : "-";
+        const openWib = e.opened_at_utc ? fmtTimeLocal(e.opened_at_utc) : "-";
         const reasonClean = String(e.entry_reason || "").trim();
         const notesClean = String(e.exit_notes || "").trim();
         const reasonBlock = reasonClean

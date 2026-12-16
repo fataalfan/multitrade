@@ -313,8 +313,10 @@ class TestJournalAPIAndAutoSync(unittest.TestCase):
             "loadJournals(",
             "saveJournalModal()",
             "exportJournalCsv()",
+            "fmtTimeLocal(e.opened_at_utc)",
         ):
             self.assertIn(needle, html)
+        self.assertNotIn("fmtTime(", html)
 
 
 if __name__ == "__main__":
